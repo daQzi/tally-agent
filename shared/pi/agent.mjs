@@ -156,12 +156,16 @@ async function runDaemon() {
       const reqId = msg.reqId;
       const sendForReq = (ev) => stdoutWrite({ reqId, ...ev });
       const receiveForReq = async () => {
-        const { value: v, done: d } = await input.next();
-        if (d) throw new Error('Disconnected');
-        const parsed = JSON.parse(v);
-        if (parsed.type === 'shutdown') throw new Error('Shutdown');
-        if (parsed.reqId !== reqId || parsed.type !== 'response') throw new Error('Protocol mismatch');
-        return parsed.payload ?? {};
+        while (true) {
+          const { value: v, done: d } = await input.next();
+          if (d) throw new Error('Disconnected');
+          const parsed = JSON.parse(v);
+          if (parsed.type === 'shutdown') throw new Error('Shutdown');
+          // A native/tool reply may arrive after its turn was cancelled.
+          if (parsed.reqId !== reqId && ['response', 'cancel'].includes(parsed.type)) continue;
+          if (parsed.reqId !== reqId || parsed.type !== 'response') throw new Error('Protocol mismatch');
+          return parsed.payload ?? {};
+        }
       };
 
       const deadline = setTimeout(() => {

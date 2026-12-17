@@ -177,5 +177,19 @@
       "Status: Build failed",
       "12:31:05 3 tests failed"
     ]
+  },
+  {
+    "template": "coding",
+    "keyword": "",
+    "focus": "",
+    "frames": ["", "Process exited with code 0", "Stop", "Tests failed", "Tests failed"],
+    "alerts": ["Tests failed"]
+  },
+  {
+    "template": "coding",
+    "keyword": "",
+    "focus": "",
+    "frames": ["", "Interrupted", "Process exited with code 0", "Tests passed", "Tests passed"],
+    "alerts": ["Tests passed"]
   }
 ]

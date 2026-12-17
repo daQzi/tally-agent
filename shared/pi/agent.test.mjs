@@ -170,6 +170,27 @@ test('Pi --daemon reuses one worker across requests without leaking keys or stat
   assert.equal(status, 0, stderr);
 });
 
+test('a cancelled native turn cannot answer the next turn in the same workspace', { timeout: 15000 }, async t => {
+  const child = spawn(existsSync(binary) ? binary : process.execPath, [`${dir}/agent.mjs`, '--daemon'], {
+    stdio: ['pipe', 'pipe', 'pipe'], env: {},
+  });
+  t.after(() => child.kill());
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const send = (reqId, type, payload = {}) => child.stdin.write(JSON.stringify({ reqId, type, payload }) + '\n');
+  const receive = async () => JSON.parse((await lines.next()).value);
+  const payload = { provider: 'native', model: 'local', prompt: 'same repo' };
+  send('old', 'request', payload);
+  assert.deepEqual(await receive(), { reqId: 'old', type: 'native' });
+  send('old', 'cancel');
+  assert.equal((await receive()).type, 'error');
+  send('new', 'request', payload);
+  assert.deepEqual(await receive(), { reqId: 'new', type: 'native' });
+  send('old', 'response', { text: 'Tests passed' });
+  send('new', 'response', { text: 'Tests failed' });
+  assert.deepEqual(await receive(), { reqId: 'new', type: 'delta', text: 'Tests failed' });
+  assert.equal((await receive()).type, 'done');
+});
+
 test('Pi never misparses :443 or connection failure as HTTP 443', async t => {
   // Bind and immediately close an ephemeral local server to get a guaranteed refused port,
   // and also test a server returning an error body/message mentioning port :443.
