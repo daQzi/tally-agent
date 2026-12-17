@@ -43,4 +43,4 @@ Thank you for your interest in contributing to **Tally**!
 
 ## License
 
-By submitting a contribution to Tally, you agree that your contribution will be licensed under the [MIT License](LICENSE).
+By submitting a contribution to Tally, you agree that your contribution will be licensed under the [Apache License 2.0](LICENSE).

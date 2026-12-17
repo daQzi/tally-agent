@@ -8,7 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/version-v1.0.0-E8392B?style=flat-square" alt="Version v1.0.0" />
-  <img src="https://img.shields.io/badge/license-MIT-1E2022?style=flat-square" alt="License MIT" />
+  <img src="https://img.shields.io/badge/license-Apache%202.0-1E2022?style=flat-square" alt="License Apache 2.0" />
   <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Android%20%C2%B7%20iOS%20%C2%B7%20Web-141515?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/i18n-10%20Languages-4A4E52?style=flat-square" alt="10 Languages" />
 </p>
@@ -65,7 +65,7 @@ Works across **macOS**, **Windows** (with Service mode for lock-screen and eleva
 
 ## Open-Source Craft, Locales & Roadmap
 
-Ships with **10 system-following locales** (`zh-Hans`, `zh-Hant`, `en`, `ja`, `ko`, `de`, `es`, `fr`, `pt-BR`, `ru`), zero licensing gates, zero hardcoded IPs or private keys, and **100% free, community-maintained MIT open source**. While `v1.0.0` cements the five-platform engineering foundation, future releases advance toward unified multi-task entry, cross-app ticket loops, and visual/voice desktop co-driving.
+Ships with **10 system-following locales** (`zh-Hans`, `zh-Hant`, `en`, `ja`, `ko`, `de`, `es`, `fr`, `pt-BR`, `ru`), no hardcoded IPs or private keys, and **free, community-maintained source code under Apache-2.0**. While `v1.0.0` cements the five-platform engineering foundation, future releases advance toward unified multi-task entry, cross-app ticket loops, and visual/voice desktop co-driving.
 
 ![Tally Open-Source Foundation and Product Roadmap](assets/showcase/en/06-craft-roadmap.png)
 
@@ -176,4 +176,4 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 
 ## License
 
-Licensed under the [MIT License](LICENSE) — 100% free and community-maintained with zero commercial licensing or cloud lock-in. Third-party software notices are preserved in [`NOTICE`](NOTICE) and [`THIRD_PARTY_LICENSES/`](THIRD_PARTY_LICENSES/).
+Tally’s original code is licensed under the [Apache License 2.0](LICENSE). You may use it commercially, modify it, and redistribute it under the license terms. Third-party software notices are preserved in [`NOTICE`](NOTICE) and [`THIRD_PARTY_LICENSES/`](THIRD_PARTY_LICENSES/).

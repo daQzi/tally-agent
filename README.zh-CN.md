@@ -8,7 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/version-v1.0.0-E8392B?style=flat-square" alt="Version v1.0.0" />
-  <img src="https://img.shields.io/badge/license-MIT-1E2022?style=flat-square" alt="License MIT" />
+  <img src="https://img.shields.io/badge/license-Apache%202.0-1E2022?style=flat-square" alt="License Apache 2.0" />
   <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Android%20%C2%B7%20iOS%20%C2%B7%20Web-141515?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/i18n-10%20Languages-4A4E52?style=flat-square" alt="10 Languages" />
 </p>
@@ -65,7 +65,7 @@
 
 ## 开源底线、多语种与演进路线（Roadmap）
 
-内置 `简体中文`、`繁體中文`、`English`、`日本語`、`한국어`、`Deutsch`、`Español`、`Français`、`Português (BR)`、`Русский` **10 语种系统跟随**，无任何授权限制、付费门槛、生产 IP 或私有密钥，以 **MIT 协议完全免费开源、社区共同维护**；`v1.0.0` 已验证五端工程底座，后续将面向**「一处入口 · 几件事并行 · 人机共驾」**继续演进。
+内置 `简体中文`、`繁體中文`、`English`、`日本語`、`한국어`、`Deutsch`、`Español`、`Français`、`Português (BR)`、`Русский` **10 语种系统跟随**，无付费门槛、生产 IP 或私有密钥，采用 **Apache-2.0 协议开源，由社区共同维护**；`v1.0.0` 已验证五端工程底座，后续将面向**「一处入口 · 几件事并行 · 人机共驾」**继续演进。
 
 ![Tally 开源架构与产品演进路线图](assets/showcase/zh/06-craft-roadmap.png)
 
@@ -176,4 +176,4 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 
 ## 开源协议
 
-本项目基于 [MIT License](LICENSE) 完全免费开源，无商业收费或授权限制，由开源社区共同维护。第三方依赖版权与许可声明保留于 [`NOTICE`](NOTICE) 与 [`THIRD_PARTY_LICENSES/`](THIRD_PARTY_LICENSES/)。
+Tally 的原创代码采用 [Apache License 2.0](LICENSE) 开源，允许商用、修改和再分发。再分发时请附上协议，保留适用的版权与归属声明，并在修改过的文件中注明改动。第三方依赖版权与许可声明保留于 [`NOTICE`](NOTICE) 与 [`THIRD_PARTY_LICENSES/`](THIRD_PARTY_LICENSES/)。

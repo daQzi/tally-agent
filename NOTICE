@@ -1,6 +1,9 @@
 Tally
 Copyright 2026 Tally Contributors
 
+Original Tally code is licensed under the Apache License, Version 2.0.
+Third-party components retain their respective licenses.
+
 This product includes or incorporates third-party open-source software,
 whose license texts are retained in THIRD_PARTY_LICENSES/:
 
