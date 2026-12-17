@@ -1262,7 +1262,7 @@ private struct BotRuleSettings: View {
                     host.bots.quick.show("已更新后续提醒")
                 }.disabled(run.profile.supports("spokenName") && keyword.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            Toggle("同步提醒到已配对手机", isOn: Binding(get: { run.phoneSyncEnabled }, set: run.setPhoneSharing))
+            Toggle("同步提醒到已配对手机", isOn: Binding(get: { run.phoneSyncEnabled }, set: { run.setPhoneSharing($0) }))
                 .disabled(run.finishing)
             if run.profile.mode != "realtime" {
                 if host.hasConfiguredAIModel {
