@@ -352,14 +352,22 @@ public final class LocalKnowledgeFTSStore: @unchecked Sendable {
         }
     }
 
-    public func listMeetingSessions(limit: Int = 30) throws -> [MeetingSessionRecord] {
+    public func listMeetingSessions(limit: Int = 30, after: MeetingSessionRecord? = nil, id: String? = nil) throws -> [MeetingSessionRecord] {
         try lock.withLock {
             var sessions: [MeetingSessionRecord] = []
-            try withPreparedStatementLocked(
-                "SELECT id, started_at, ended_at, window_title, app_bundle_id, mode_id, summary_md, COALESCE(notepad_text, '') FROM meeting_sessions ORDER BY started_at DESC LIMIT ?;"
-            ) { stmt in
-                sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
-                while sqlite3_step(stmt) == SQLITE_ROW {
+            let sql = """
+                SELECT id, started_at, ended_at, window_title, app_bundle_id, mode_id, summary_md, COALESCE(notepad_text, '')
+                FROM meeting_sessions WHERE (?1 IS NULL OR id = ?1) AND (?2 IS NULL OR (started_at, id) < (?2, ?3))
+                ORDER BY started_at DESC, id DESC LIMIT ?4;
+                """
+            try withPreparedStatementLocked(sql) { stmt in
+                if let id { bindText(stmt, index: 1, value: id) }
+                if let after {
+                    sqlite3_bind_double(stmt, 2, after.startedAt.timeIntervalSince1970)
+                    bindText(stmt, index: 3, value: after.id)
+                }
+                sqlite3_bind_int(stmt, 4, Int32(clamping: max(1, limit)))
+                while try nextRowLocked(stmt) {
                     let endedAt: Date? = sqlite3_column_type(stmt, 2) == SQLITE_NULL
                         ? nil
                         : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))
@@ -417,7 +425,7 @@ public final class LocalKnowledgeFTSStore: @unchecked Sendable {
 
             if !ftsExpression.isEmpty {
                 let ftsSQL = """
-                SELECT t.session_id, COALESCE(s.window_title, '历史会议'), COALESCE(s.started_at, 0), t.speaker, t.timestamp_sec, t.content
+                SELECT t.session_id, COALESCE(s.window_title, '历史会议'), COALESCE(s.started_at, 0), t.speaker, t.timestamp_sec, t.content, t.rowid
                 FROM meeting_transcript_fts t
                 LEFT JOIN meeting_sessions s ON s.id = t.session_id
                 WHERE meeting_transcript_fts MATCH ? AND (? IS NULL OR t.session_id != ?)
@@ -433,12 +441,12 @@ public final class LocalKnowledgeFTSStore: @unchecked Sendable {
                         sqlite3_bind_null(stmt, 3)
                     }
                     sqlite3_bind_int(stmt, 4, Int32(limit * 2))
-                    while sqlite3_step(stmt) == SQLITE_ROW {
+                    while try nextRowLocked(stmt) {
                         let sid = columnText(stmt, 0)
                         let sec = sqlite3_column_double(stmt, 4)
                         let content = columnText(stmt, 5)
                         let spkMeta = Self.decodeStoredSpeaker(columnText(stmt, 3))
-                        let key = "\(sid)-\(Int(sec))-\(content.prefix(24))"
+                        let key = String(sqlite3_column_int64(stmt, 6))
                         hitsByKey[key] = PastMeetingHit(
                             id: key,
                             sessionId: sid,
@@ -456,7 +464,7 @@ public final class LocalKnowledgeFTSStore: @unchecked Sendable {
             if hitsByKey.count < limit && !cappedTerms.isEmpty {
                 let likeClauses = cappedTerms.map { _ in "t.content LIKE ?" }.joined(separator: " OR ")
                 let likeSQL = """
-                SELECT t.session_id, COALESCE(s.window_title, '历史会议'), COALESCE(s.started_at, 0), t.speaker, t.timestamp_sec, t.content
+                SELECT t.session_id, COALESCE(s.window_title, '历史会议'), COALESCE(s.started_at, 0), t.speaker, t.timestamp_sec, t.content, t.rowid
                 FROM meeting_transcript_fts t
                 LEFT JOIN meeting_sessions s ON s.id = t.session_id
                 WHERE (\(likeClauses)) AND (? IS NULL OR t.session_id != ?)
@@ -476,12 +484,12 @@ public final class LocalKnowledgeFTSStore: @unchecked Sendable {
                         sqlite3_bind_null(stmt, baseIdx + 2)
                     }
                     sqlite3_bind_int(stmt, baseIdx + 3, Int32(limit))
-                    while sqlite3_step(stmt) == SQLITE_ROW {
+                    while try nextRowLocked(stmt) {
                         let sid = columnText(stmt, 0)
                         let sec = sqlite3_column_double(stmt, 4)
                         let content = columnText(stmt, 5)
                         let spkMeta = Self.decodeStoredSpeaker(columnText(stmt, 3))
-                        let key = "\(sid)-\(Int(sec))-\(content.prefix(24))"
+                        let key = String(sqlite3_column_int64(stmt, 6))
                         if hitsByKey[key] == nil {
                             hitsByKey[key] = PastMeetingHit(
                                 id: key,
@@ -576,7 +584,7 @@ public final class LocalKnowledgeFTSStore: @unchecked Sendable {
                 "SELECT rowid, speaker, timestamp_sec, content FROM meeting_transcript_fts WHERE session_id = ?;"
             ) { stmt in
                 bindText(stmt, index: 1, value: sessionId)
-                while sqlite3_step(stmt) == SQLITE_ROW {
+                while try nextRowLocked(stmt) {
                     let rowid = sqlite3_column_int64(stmt, 0)
                     let rawSpeaker = columnText(stmt, 1)
                     let decoded = Self.decodeStoredSpeaker(rawSpeaker)
@@ -612,15 +620,36 @@ public final class LocalKnowledgeFTSStore: @unchecked Sendable {
         }
     }
 
-    public func fetchTranscriptLines(sessionId: String, limit: Int = 200) throws -> [TranscriptEntry] {
+    /// Resolve a hit in the same order used by the transcript reader, even for simultaneous speakers.
+    public func transcriptOffset(for hit: PastMeetingHit) throws -> Int {
+        try lock.withLock {
+            let sql = """
+                SELECT COUNT(t.rowid) FROM meeting_transcript_fts h LEFT JOIN meeting_transcript_fts t
+                ON t.session_id = h.session_id AND (CAST(t.timestamp_sec AS REAL), t.rowid) < (CAST(h.timestamp_sec AS REAL), h.rowid)
+                WHERE h.session_id = ? AND h.rowid = ? AND h.content = ? GROUP BY h.rowid;
+                """
+            var offset: Int?
+            try withPreparedStatementLocked(sql) { stmt in
+                bindText(stmt, index: 1, value: hit.sessionId)
+                sqlite3_bind_int64(stmt, 2, Int64(hit.id) ?? -1)
+                bindText(stmt, index: 3, value: hit.content)
+                if try nextRowLocked(stmt) { offset = Int(sqlite3_column_int64(stmt, 0)) }
+            }
+            guard let offset else { throw LocalKnowledgeStoreError.stepFailed("原文已变化，请重新搜索") }
+            return offset
+        }
+    }
+
+    public func fetchTranscriptLines(sessionId: String, limit: Int = 200, offset: Int = 0) throws -> [TranscriptEntry] {
         try lock.withLock {
             var rows: [TranscriptEntry] = []
             try withPreparedStatementLocked(
-                "SELECT speaker, timestamp_sec, content FROM meeting_transcript_fts WHERE session_id = ? ORDER BY timestamp_sec ASC LIMIT ?;"
+                "SELECT speaker, timestamp_sec, content FROM meeting_transcript_fts WHERE session_id = ? ORDER BY CAST(timestamp_sec AS REAL), rowid LIMIT ? OFFSET ?;"
             ) { stmt in
                 bindText(stmt, index: 1, value: sessionId)
-                sqlite3_bind_int(stmt, 2, Int32(max(1, limit)))
-                while sqlite3_step(stmt) == SQLITE_ROW {
+                sqlite3_bind_int(stmt, 2, Int32(clamping: max(1, limit)))
+                sqlite3_bind_int64(stmt, 3, Int64(max(0, offset)))
+                while try nextRowLocked(stmt) {
                     let rawSpeaker = columnText(stmt, 0)
                     let spk = Self.decodeStoredSpeaker(rawSpeaker)
                     let elapsed = sqlite3_column_double(stmt, 1)
@@ -733,6 +762,14 @@ public final class LocalKnowledgeFTSStore: @unchecked Sendable {
         }
         defer { sqlite3_finalize(stmt) }
         try body(stmt)
+    }
+
+    private func nextRowLocked(_ stmt: OpaquePointer) throws -> Bool {
+        switch sqlite3_step(stmt) {
+        case SQLITE_ROW: return true
+        case SQLITE_DONE: return false
+        default: throw LocalKnowledgeStoreError.stepFailed(currentErrorMessage())
+        }
     }
 
     private func stepDoneLocked(_ stmt: OpaquePointer) throws {

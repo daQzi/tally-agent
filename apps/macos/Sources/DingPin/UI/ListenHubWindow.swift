@@ -357,7 +357,7 @@ private struct HubPastMeetingsView: View {
                 .textFieldStyle(.roundedBorder)
                 .help("跨历史会议全文检索过往对话")
                 Button("刷新") {
-                    coordinator.reloadPastSessions()
+                    coordinator.retryHistory()
                 }
                 .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
             }
@@ -365,6 +365,14 @@ private struct HubPastMeetingsView: View {
 
             Divider()
 
+            if let error = coordinator.saveError { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
+            if let error = coordinator.historyError {
+                HStack {
+                    Text(error).foregroundStyle(.red).textSelection(.enabled)
+                    Button("重试") { coordinator.retryHistory() }
+                }
+            }
+            if coordinator.loadingLines || coordinator.loadingSessions { ProgressView().controlSize(.small) }
             if !coordinator.pastSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 List(coordinator.pastSearchHits) { hit in
                     VStack(alignment: .leading, spacing: 3) {
@@ -376,6 +384,7 @@ private struct HubPastMeetingsView: View {
                                 .padding(.vertical, 1)
                                 .background(hit.speaker == "我" ? Color.mint.opacity(0.2) : Color.purple.opacity(0.2), in: Capsule())
                             Spacer()
+                            Button("查看原文") { coordinator.openHit(hit) }.buttonStyle(.borderless)
                             Text(formatDate(hit.startedAt))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -388,42 +397,47 @@ private struct HubPastMeetingsView: View {
                 }
             } else {
                 HSplitView {
-                    List(coordinator.pastSessions, selection: Binding(
+                    List(selection: Binding(
                         get: { coordinator.selectedPastSessionID },
                         set: { newID in
                             if let newID, let found = coordinator.pastSessions.first(where: { $0.id == newID }) {
                                 coordinator.selectPastSession(found)
                             }
                         }
-                    )) { sess in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(sess.windowTitle)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .lineLimit(1)
-                                Text(formatDate(sess.startedAt))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                    )) {
+                        ForEach(coordinator.pastSessions) { sess in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(sess.windowTitle)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .lineLimit(1)
+                                    Text(formatDate(sess.startedAt))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button {
+                                    coordinator.deletePastSession(id: sess.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("删除该场历史会议与转写数据")
                             }
-                            Spacer()
-                            Button {
-                                coordinator.deletePastSession(id: sess.id)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .help("删除该场历史会议与转写数据")
+                            .tag(sess.id)
                         }
-                        .tag(sess.id)
+                        if coordinator.moreSessions {
+                            Button("加载更多会议") { coordinator.reloadPastSessions(more: true) }
+                                .disabled(coordinator.loadingSessions)
+                        }
                     }
                     .frame(minWidth: 210, maxWidth: 250)
 
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
-                            if let selectedID = coordinator.selectedPastSessionID,
-                               let session = coordinator.pastSessions.first(where: { $0.id == selectedID }) {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            if let session = coordinator.selectedRecord {
                                 Text("会议完整记录 · \(session.windowTitle)")
                                     .font(.headline)
 
@@ -446,7 +460,10 @@ private struct HubPastMeetingsView: View {
 
                                 Divider()
 
-                                if coordinator.selectedPastSessionTranscripts.isEmpty {
+                                if coordinator.lineOffset > 0 {
+                                    Button("上一页") { coordinator.pageLines(back: true) }
+                                }
+                                if coordinator.selectedPastSessionTranscripts.isEmpty && coordinator.historyError == nil && !coordinator.loadingLines {
                                     Text("该场会议暂无入库语音转写条目。")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
@@ -465,9 +482,13 @@ private struct HubPastMeetingsView: View {
                                                 .font(.caption)
                                                 .textSelection(.enabled)
                                         }
+                                        .background(row.id == coordinator.highlightedLine ? Color.yellow.opacity(0.22) : .clear)
+                                    }
+                                    if coordinator.moreLines {
+                                        Button("下一页") { coordinator.pageLines(back: false) }
                                     }
                                 }
-                            } else {
+                            } else if !coordinator.loadingLines && coordinator.historyError == nil {
                                 Text("点击左侧任意一场历史会议即可查阅完整对方/我对话记录与速记。")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -477,6 +498,7 @@ private struct HubPastMeetingsView: View {
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .id(coordinator.selectedPastSessionTranscripts.first?.id)
                 }
             }
         }

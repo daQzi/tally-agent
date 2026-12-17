@@ -262,7 +262,7 @@ public final class ListenSessionCoordinator {
                 summaryMarkdown: cards.last?.markdownAnswer ?? "",
                 notepadText: userNotepadText
             )
-            if onFinalBotUtterance == nil { try? knowledgeStore.saveMeetingSession(sessionRecord) }
+            if onFinalBotUtterance == nil { saveHistory { try $0.saveMeetingSession(sessionRecord) } }
             micEnabled = false
             activeEngineBadge = "无声副驾"
             isListening = true
@@ -318,7 +318,7 @@ public final class ListenSessionCoordinator {
                 summaryMarkdown: cards.last?.markdownAnswer ?? "",
                 notepadText: userNotepadText
             )
-            if onFinalBotUtterance == nil { try? knowledgeStore.saveMeetingSession(sessionRecord) }
+            if onFinalBotUtterance == nil { saveHistory { try $0.saveMeetingSession(sessionRecord) } }
 
             wireSpeechCallbacks()
             if LocalONNXModelManager.isSpeakerModelInstalled() {
@@ -474,7 +474,7 @@ public final class ListenSessionCoordinator {
             summaryMarkdown: summary,
             notepadText: userNotepadText
         )
-        try? knowledgeStore.saveMeetingSession(endedRecord)
+        saveHistory { try $0.saveMeetingSession(endedRecord) }
         reloadPastSessions()
     }
 
@@ -647,11 +647,8 @@ public final class ListenSessionCoordinator {
         }
 
         let sid = currentSessionID
-        let store = knowledgeStore
-        transcriptWrites.async {
-            try? store.updateSpeakerNameInSession(sessionId: sid, clusterID: targetCluster, newName: clean)
-        }
-        exportFeedback = "已将说话人「\(clean)」同步至本场同声纹全部记录"
+        saveHistory { try $0.updateSpeakerNameInSession(sessionId: sid, clusterID: targetCluster, newName: clean) }
+        exportFeedback = "已将说话人「\(clean)」应用于本场同声纹全部记录"
     }
 
     public func toggleAutoAnswer() {
@@ -907,39 +904,142 @@ public final class ListenSessionCoordinator {
         updateListenConfig { $0.customActionButtons = snapshot }
     }
 
-    public func reloadPastSessions() {
-        pastSessions = (try? knowledgeStore.listMeetingSessions(limit: 30)) ?? []
+    public private(set) var historyError: String?
+    public private(set) var saveError: String?
+    public private(set) var moreSessions = false
+    public private(set) var moreLines = false
+    public private(set) var lineOffset = 0
+    public private(set) var highlightedLine: UUID?
+    public private(set) var loadingLines = false
+    public private(set) var loadingSessions = false
+    public private(set) var selectedRecord: MeetingSessionRecord?
+    private var searchTask: Task<Void, Never>?
+    private var listGeneration = 0
+    private var lineGeneration = 0
+
+    // Queue reads behind pending writes, including the last utterance at stop.
+    private func historyOperation<T: Sendable>(
+        _ work: @escaping @Sendable (LocalKnowledgeFTSStore) throws -> T,
+        completion: @escaping @MainActor (Result<T, Error>) -> Void
+    ) {
+        let store = knowledgeStore
+        transcriptWrites.async {
+            let result = Result { try work(store) }
+            Task { @MainActor in completion(result) }
+        }
+    }
+
+    private func saveHistory(_ work: @escaping @Sendable (LocalKnowledgeFTSStore) throws -> Void) {
+        historyOperation(work) { [weak self] result in
+            if case let .failure(error) = result {
+                self?.saveError = "保存失败，请先导出当前记录：\(error.localizedDescription)"
+                self?.exportFeedback = self?.saveError
+            }
+        }
+    }
+
+    public func reloadPastSessions(more: Bool = false) {
+        if more && (loadingSessions || !moreSessions) { return }
+        loadingSessions = true
+        historyError = nil
+        listGeneration += 1
+        let generation = listGeneration
+        let cursor = more ? pastSessions.last : nil
+        historyOperation({ try $0.listMeetingSessions(limit: 31, after: cursor) }) { [weak self] result in
+            guard let self, generation == self.listGeneration else { return }
+            self.loadingSessions = false
+            do {
+                let records = try result.get()
+                self.moreSessions = records.count > 30
+                self.pastSessions = (more ? self.pastSessions : []) + Array(records.prefix(30))
+            } catch { self.historyError = error.localizedDescription }
+        }
     }
 
     public func searchPastMeetings(_ query: String) {
+        searchTask?.cancel()
         pastSearchQuery = query
+        pastSearchHits = []
+        historyError = nil
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            pastSearchHits = []
-            return
+        guard !trimmed.isEmpty else { return }
+        searchTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+            self?.historyOperation({ try $0.searchAcrossPastMeetings(query: trimmed, limit: 12) }) { [weak self] result in
+                guard let self, self.pastSearchQuery == query else { return }
+                do { self.pastSearchHits = try result.get() }
+                catch { self.historyError = error.localizedDescription }
+            }
         }
-        pastSearchHits = (try? knowledgeStore.searchAcrossPastMeetings(
-            query: trimmed,
-            excludingSessionId: nil,
-            limit: 12
-        )) ?? []
     }
 
     public func deletePastSession(id: String) {
-        try? knowledgeStore.deleteMeetingSession(id: id)
-        if selectedPastSessionID == id {
-            selectedPastSessionID = nil
-            selectedPastSessionTranscripts = []
-        }
-        reloadPastSessions()
-        if !pastSearchQuery.isEmpty {
-            searchPastMeetings(pastSearchQuery)
+        historyOperation({ try $0.deleteMeetingSession(id: id) }) { [weak self] result in
+            guard let self else { return }
+            if case let .failure(error) = result { self.historyError = error.localizedDescription; return }
+            if self.selectedPastSessionID == id {
+                self.lineGeneration += 1
+                self.loadingLines = false
+                self.selectedPastSessionID = nil
+                self.selectedRecord = nil
+                self.selectedPastSessionTranscripts = []
+            }
+            self.reloadPastSessions()
+            self.searchPastMeetings(self.pastSearchQuery)
         }
     }
 
     public func selectPastSession(_ session: MeetingSessionRecord) {
-        selectedPastSessionID = session.id
-        selectedPastSessionTranscripts = (try? knowledgeStore.fetchTranscriptLines(sessionId: session.id, limit: 250)) ?? []
+        loadLines(id: session.id)
+    }
+
+    public func openHit(_ hit: PastMeetingHit) {
+        searchPastMeetings("")
+        loadLines(id: hit.sessionId, hit: hit)
+    }
+
+    public func pageLines(back: Bool) {
+        guard let id = selectedPastSessionID, !loadingLines else { return }
+        loadLines(id: id, offset: back ? max(0, lineOffset - 250) : lineOffset + 250)
+    }
+
+    public func retryHistory() {
+        reloadPastSessions()
+        if !pastSearchQuery.isEmpty { searchPastMeetings(pastSearchQuery) }
+        else if let id = selectedPastSessionID { loadLines(id: id, offset: lineOffset) }
+    }
+
+    private func loadLines(id: String, offset: Int = 0, hit: PastMeetingHit? = nil) {
+        historyError = nil
+        lineGeneration += 1
+        let generation = lineGeneration
+        loadingLines = true
+        if selectedPastSessionID != id {
+            selectedRecord = nil
+            selectedPastSessionTranscripts = []
+            lineOffset = 0
+        }
+        selectedPastSessionID = id
+        historyOperation({ store in
+            guard let session = try store.listMeetingSessions(limit: 1, id: id).first else {
+                throw LocalKnowledgeStoreError.stepFailed("会议已删除，请刷新")
+            }
+            let target = try hit.map { try store.transcriptOffset(for: $0) }
+            let start = target.map { max(0, $0 - 4) } ?? offset
+            let rows = try store.fetchTranscriptLines(sessionId: id, limit: 251, offset: start)
+            return (session, start, rows, target.map { $0 - start })
+        }) { [weak self] result in
+            guard let self, self.lineGeneration == generation else { return }
+            self.loadingLines = false
+            do {
+                let (session, start, rows, index) = try result.get()
+                self.selectedRecord = session
+                self.lineOffset = start
+                self.moreLines = rows.count > 250
+                self.selectedPastSessionTranscripts = Array(rows.prefix(250))
+                self.highlightedLine = index.flatMap { rows.indices.contains($0) ? rows[$0].id : nil }
+            } catch { self.historyError = error.localizedDescription }
+        }
     }
 
     public func pushSummaryToWebhook() {
@@ -1294,10 +1394,7 @@ public final class ListenSessionCoordinator {
             lastCommittedBubbleUpdatedAt = now
             let updatedEntry = entries[lastIndex]
             let sid = currentSessionID
-            let store = knowledgeStore
-            transcriptWrites.async {
-                try? store.updateTranscriptLineText(sessionId: sid, entry: updatedEntry)
-            }
+            saveHistory { try $0.updateTranscriptLineText(sessionId: sid, entry: updatedEntry) }
             return
         }
 
@@ -1308,10 +1405,7 @@ public final class ListenSessionCoordinator {
             entries.removeFirst(entries.count - 400)
         }
         let sid = currentSessionID
-        let store = knowledgeStore
-        transcriptWrites.async {
-            try? store.appendTranscriptLine(sessionId: sid, entry: entry)
-        }
+        saveHistory { try $0.appendTranscriptLine(sessionId: sid, entry: entry) }
     }
 
     private func startTickerLoop() {
@@ -1712,7 +1806,7 @@ public final class ListenSessionCoordinator {
                             summaryMarkdown: parsed.cleanMarkdown,
                             notepadText: self.userNotepadText
                         )
-                        try? self.knowledgeStore.saveMeetingSession(summaryRecord)
+                        self.saveHistory { try $0.saveMeetingSession(summaryRecord) }
                         if persistSummaryOnFinish { self.onSummary?(parsed.cleanMarkdown) }
                         self.reloadPastSessions()
                     }

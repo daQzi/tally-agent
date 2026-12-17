@@ -329,6 +329,38 @@ struct ListenAndKnowledgeTests {
         #expect(MermaidDiagramParser.parse("这不是流程图只是一段普通文字") == nil)
     }
 
+    @Test("History pages keep tied sessions, simultaneous speakers and late search hits after reopening")
+    func historyPages() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = dir.appendingPathComponent("history.db")
+        do {
+            let store = try LocalKnowledgeFTSStore(databaseURL: db)
+            let start = Date()
+            for i in 0...30 {
+                try store.saveMeetingSession(MeetingSessionRecord(id: String(i), startedAt: start, windowTitle: "例会", appBundleId: "app", modeId: "meeting"))
+            }
+            for i in 0...250 {
+                try store.appendTranscriptLine(sessionId: "0", entry: TranscriptEntry(elapsedSeconds: Double(min(i, 249)),
+                    speaker: i == 250 ? .mic : .window, text: i >= 249 ? "网关延迟" : "发言 \(i)", isFinal: true))
+            }
+        }
+        let store = try LocalKnowledgeFTSStore(databaseURL: db)
+        let first = try store.listMeetingSessions()
+        #expect(first.count == 30)
+        #expect(try store.listMeetingSessions(after: first.last).map(\.id) == ["0"])
+        let hits = try store.searchAcrossPastMeetings(query: "网关延迟")
+        #expect(hits.count == 2)
+        #expect(try hits.map { try store.transcriptOffset(for: $0) }.sorted() == [249, 250])
+        let hit = try #require(hits.first)
+        #expect(try store.listMeetingSessions(id: hit.sessionId).first?.id == "0")
+        let tail = try store.fetchTranscriptLines(sessionId: hit.sessionId, offset: 250)
+        #expect(tail.count == 1 && tail.first?.speaker == .mic)
+        try store.deleteMeetingSession(id: hit.sessionId)
+        #expect(try store.searchAcrossPastMeetings(query: "网关延迟").isEmpty)
+        #expect(throws: LocalKnowledgeStoreError.self) { try store.transcriptOffset(for: hit) }
+    }
+
     @Test("LocalKnowledgeFTSStore supports cross-meeting RAG search, listing, and deletion")
     func crossMeetingHistorySearch() throws {
         let store = try LocalKnowledgeFTSStore(inMemory: true)
