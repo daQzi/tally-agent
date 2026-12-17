@@ -34,6 +34,8 @@ jobs:
 
       - name: Verify 10-language catalogs, versions, and brand hygiene
         run: |
+          python3 scripts/sync_stun.py --check
+          python3 -m unittest discover -s scripts -p test_prepare_release.py
           python3 scripts/sync_i18n.py --check
           python3 scripts/sync_version.py --check
           python3 scripts/sync_brushed_reel.py --check
@@ -205,6 +207,9 @@ jobs:
       - name: Replay Windows Bot rules and shortcut grants
         run: dotnet run --project tests/WindowsBots/WindowsBots.csproj
 
+      - name: Replay Windows Listen history and transcription
+        run: dotnet run --project tests/WindowsListen/WindowsListen.csproj
+
       - name: Build dingpin_transport.dll, dingpin_win_media.dll & publish WPF host
         shell: pwsh
         run: |
@@ -265,6 +270,7 @@ jobs:
 
           cd apps/android
           chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon
           if [[ -n "${TALLY_KEYSTORE_BASE64:-}" && -n "${TALLY_KEYSTORE_PASSWORD:-}" && -n "${TALLY_KEY_ALIAS:-}" && -n "${TALLY_KEY_PASSWORD:-}" ]]; then
             echo "$TALLY_KEYSTORE_BASE64" | base64 --decode > /tmp/tally-release.jks
             export TALLY_KEYSTORE_FILE=/tmp/tally-release.jks
@@ -285,6 +291,14 @@ jobs:
           printf '{"name":"%s","signer_sha256":"%s","version_code":%s}\n' "$APK_NAME" "$APK_CERT" "$APK_VERSION_CODE" > ../../dist/android-install.json
           ls -lh ../../dist/
 
+
+      - name: Upload failed Android unit test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-unit-test-reports
+          path: apps/android/app/build/reports/tests/testDebugUnitTest
+          if-no-files-found: ignore
 
   build-web:
     name: Browser Web Client (WASM)

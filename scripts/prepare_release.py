@@ -12,6 +12,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -62,13 +63,23 @@ def write_feed(folder, archive, plist, key, notes, now):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('packages', type=Path)
+    parser.add_argument('packages', type=Path, nargs='?')
     parser.add_argument('output', type=Path, help='Release root, including any previously published versions')
-    parser.add_argument('--notes', required=True)
-    parser.add_argument('--key', type=Path, required=True)
-    parser.add_argument('--android-tools', type=Path, required=True, help='SDK build-tools directory')
+    parser.add_argument('--notes')
+    parser.add_argument('--key', type=Path)
+    parser.add_argument('--android-tools', type=Path, help='SDK build-tools directory')
     parser.add_argument('--ios-install-url', default='')
+    parser.add_argument('--rebuild-indexes', action='store_true', help='Recreate root indexes from complete versions')
     args = parser.parse_args()
+    if args.rebuild_indexes:
+        rebuild_indexes(args.output)
+        return
+    if any(value is None for value in (args.packages, args.notes, args.key, args.android_tools)):
+        parser.error('packages, --notes, --key and --android-tools are required to prepare a release')
+    prepare(args)
+
+
+def prepare(args):
     plist = plistlib.loads((ROOT / 'apps/macos/Resources/Info.plist').read_bytes())
     version = plist['CFBundleShortVersionString']
     tag = f'v{version}'
@@ -78,8 +89,29 @@ def main():
     if ipa.exists():
         verify_unsigned_ipa(ipa, version, plist['CFBundleVersion'])
         names.append('iOS-unsigned.ipa')
-    dest = args.output / tag
-    dest.mkdir(parents=True, exist_ok=False)
+    final = args.output / tag
+    if final.exists() or final.is_symlink():
+        raise FileExistsError(f'{final} already exists; use --rebuild-indexes to repair indexes')
+    for name in names:
+        source = args.packages / (prefix + name)
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        if not source.stat().st_size:
+            raise ValueError(f'Empty package: {source.name}')
+    args.output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.output, prefix='.release-') as tmp:
+        dest = Path(tmp) / tag
+        dest.mkdir()
+        stage_version(args, plist, names, dest)
+        dest.rename(final)
+    rebuild_indexes(args.output)
+    print(f'{tag}: verified Sparkle signature, APK signer and checksums')
+
+
+def stage_version(args, plist, names, dest):
+    tag = dest.name
+    version = plist['CFBundleShortVersionString']
+    prefix = f'Tally-{tag}-'
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     for name in names:
         shutil.copyfile(args.packages / (prefix + name), dest / (prefix + name))
@@ -112,12 +144,25 @@ def main():
                  published_at=now.isoformat(), draft=False, prerelease='-' in version, assets=assets,
                  minimum_supported_versions=policy, ios_install_url=args.ios_install_url or None)
     write_json(dest / 'latest.json', entry)
-    releases = [json.loads(p.read_text()) for p in args.output.glob('v*/latest.json')]
+
+
+def rebuild_indexes(output):
+    with tempfile.TemporaryDirectory(dir=output, prefix='.indexes-') as tmp:
+        stage = Path(tmp)
+        write_indexes(output, stage)
+        for path in sorted(stage.iterdir()):
+            path.replace(output / path.name)
+
+
+def write_indexes(output, stage):
+    releases = [json.loads(p.read_text()) for p in output.glob('v*/latest.json')]
+    if not releases:
+        raise ValueError("No complete releases to index")
     releases.sort(key=lambda r: version_key(r['tag_name'][1:]), reverse=True)
     stable = next((r for r in releases if not r['prerelease']), None)
     if stable:
-        write_json(args.output / 'latest.json', stable)
-        shutil.copyfile(args.output / stable['tag_name'] / 'appcast.xml', args.output / 'appcast.xml')
+        write_json(stage / 'latest.json', stable)
+        shutil.copyfile(output / stable['tag_name'] / 'appcast.xml', stage / 'appcast.xml')
     sections = []
     display_releases = [stable] if stable else releases[:1]
     for release in display_releases:
@@ -136,9 +181,8 @@ def main():
         sections.append(f'<section id="{label}"><h2>{label}</h2><p>{html.escape(release["body"])}</p>'
                         f'<ul>{links}</ul>{ios_note}<a href="{label}/SHA256SUMS.txt">SHA-256 校验文件</a></section>')
     page = (ROOT / 'shared/release/index.html').read_text().replace('<!-- releases -->', '\n'.join(sections))
-    (args.output / 'index.html').write_text(page, encoding='utf-8')
-    write_json(args.output / 'releases.json', releases)
-    print(f'{tag}: verified Sparkle signature, APK signer and {len(checksums)} checksums')
+    (stage / 'index.html').write_text(page, encoding='utf-8')
+    write_json(stage / 'releases.json', releases)
 
 
 if __name__ == '__main__':
