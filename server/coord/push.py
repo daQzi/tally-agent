@@ -261,11 +261,11 @@ class PushStore:
 
         targets = self.list_registrations(endpoint)
         if not targets:
-            return {"ok": True, "targets": 0, "dispatched": 0, "mode": "no_targets"}
+            return {"ok": True, "targets": 0, "attempted": 0, "dispatched": 0, "mode": "no_targets"}
 
         dispatcher = self.dispatch_fn
         if dispatcher is None and not self.upstream_webhook_url:
-            return {"ok": True, "targets": len(targets), "dispatched": 0, "mode": "relay_unconfigured"}
+            return {"ok": True, "targets": len(targets), "attempted": 0, "dispatched": 0, "mode": "relay_unconfigured"}
 
         dispatched = 0
         for target in targets:
@@ -281,15 +281,18 @@ class PushStore:
                 "ttl_sec": ttl_sec,
                 "collapse_key": collapse_key,
             }
-            delivered = (
-                dispatcher(envelope)
-                if dispatcher is not None
-                else _default_upstream_dispatch(self.upstream_webhook_url, envelope)
-            )
-            if delivered:
+            try:
+                accepted = (dispatcher(envelope) if dispatcher is not None
+                            else _default_upstream_dispatch(self.upstream_webhook_url, envelope))
+            except (OSError, TimeoutError):
+                accepted = False
+            if accepted:
                 dispatched += 1
 
-        return {"ok": True, "targets": len(targets), "dispatched": dispatched, "mode": "dispatched"}
+        # Dispatch means acceptance by the upstream, never display on the device.
+        mode = "dispatched" if dispatched == len(targets) else "partial" if dispatched else "failed"
+        return {"ok": dispatched > 0, "targets": len(targets), "attempted": len(targets),
+                "dispatched": dispatched, "mode": mode}
 
 
 _push_store: PushStore | None = None

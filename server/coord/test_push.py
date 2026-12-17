@@ -98,6 +98,27 @@ class BlindPushRelayTests(unittest.TestCase):
         self.assertEqual(status_unreg, 200)
         self.assertEqual(unreg_res["removed"], 1)
 
+    def test_dispatch_outcomes_are_per_target(self):
+        params = {"ciphertext_b64": "YWJj", "nonce_b64": base64.b64encode(os.urandom(12)).decode()}
+        def send():
+            return self.store.send_blind_push("host", params=params)
+
+        self.assertEqual(send()["mode"], "no_targets")
+        targets = [dict(provider="apns", platform="ios", token=t, blind_key_id="key") for t in ("a", "b")]
+        with patch.object(self.store, "list_registrations", return_value=targets):
+            self.store.dispatch_fn = None
+            self.store.upstream_webhook_url = ""
+            self.assertEqual(send()["mode"], "relay_unconfigured")
+            self.store.dispatch_fn = lambda _: False
+            self.assertEqual(send()["mode"], "failed")
+            def dispatch(item):
+                if item["token"] == "a":
+                    raise TimeoutError()
+                return True
+            self.store.dispatch_fn = dispatch
+            result = send()
+            self.assertEqual((result["mode"], result["attempted"], result["dispatched"]), ("partial", 2, 1))
+
     def test_rejects_plaintext_fields_and_bad_signature(self):
         cipher = base64.b64encode(b"encrypted-bytes").decode("ascii")
         nonce_b64 = base64.b64encode(os.urandom(12)).decode("ascii")
