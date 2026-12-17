@@ -1256,7 +1256,7 @@ public partial class MainWindow : Window
         {
             2 => ("http://localhost:11434", ""),
             1 => ("https://api.anthropic.com", ""),
-            _ => ("https://api.openai.com/v1", "gpt-4o-mini")
+            _ => (AiProviderConfig.DefaultBaseUrl, "gpt-4o-mini")
         };
     }
 

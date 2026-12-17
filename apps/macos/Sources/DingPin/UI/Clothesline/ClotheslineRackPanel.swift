@@ -424,9 +424,11 @@ public final class ClotheslineRackController: NSObject {
             decorated.isAlertHighlighted = item.isAlertHighlighted || activeAlertPinIDs.contains(item.id)
             return decorated
         }
+        let count = Double(decoratedItems.count)
         let sorted = decoratedItems.enumerated().sorted { a, b in
-            (a.element.customT ?? (Double(a.offset) + 0.5) / Double(decoratedItems.count)) <
-                (b.element.customT ?? (Double(b.offset) + 0.5) / Double(decoratedItems.count))
+            let left = a.element.customT ?? (Double(a.offset) + 0.5) / count
+            let right = b.element.customT ?? (Double(b.offset) + 0.5) / count
+            return left < right
         }.map(\.element)
         if model.items != sorted { model.items = sorted }
         relayoutPanelFrames()

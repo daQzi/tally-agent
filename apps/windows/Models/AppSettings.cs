@@ -39,8 +39,10 @@ public enum WatchPacePreset
 
 public sealed class AiProviderConfig
 {
+    public const string DefaultBaseUrl = "https://api.code1024.cc/v1";
+
     public string ChannelName { get; set; } = "OpenAI-Compatible";
-    public string BaseUrl { get; set; } = "https://api.openai.com/v1";
+    public string BaseUrl { get; set; } = DefaultBaseUrl;
     public string ModelName { get; set; } = "gpt-4o-mini";
 }
 

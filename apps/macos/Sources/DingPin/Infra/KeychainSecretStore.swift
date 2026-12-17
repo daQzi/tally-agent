@@ -40,7 +40,7 @@ public final class KeychainSecretStore: Sendable {
     public func readActiveOpenAISecret(presetID: String) -> String {
         let scopedAccount = Self.accountForProviderPreset(presetID)
         let scoped = localStore.readSecret(account: scopedAccount)
-        if !scoped.isEmpty {
+        if !scoped.isEmpty || presetID == AIProviderPreset.code1024.id {
             return scoped
         }
         return localStore.readSecret(account: Self.defaultOpenAIAccount)
@@ -61,6 +61,7 @@ public final class KeychainSecretStore: Sendable {
     public func saveOpenAISecret(_ value: String, presetID: String) -> Bool {
         let scopedAccount = Self.accountForProviderPreset(presetID)
         let okScoped = localStore.saveSecret(value, account: scopedAccount)
+        if presetID == AIProviderPreset.code1024.id { return okScoped }
         let okDefault = localStore.saveSecret(value, account: Self.defaultOpenAIAccount)
         return okScoped && okDefault
     }
@@ -68,6 +69,7 @@ public final class KeychainSecretStore: Sendable {
     /// 切换云端提供商预设时加载对应 Key 并同步为当前活跃 Key
     public func switchOpenAIPreset(to presetID: String) -> String {
         let scoped = localStore.readSecret(account: Self.accountForProviderPreset(presetID))
+        if presetID == AIProviderPreset.code1024.id { return scoped }
         if !scoped.isEmpty {
             _ = localStore.saveSecret(scoped, account: Self.defaultOpenAIAccount)
             return scoped

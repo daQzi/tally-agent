@@ -34,7 +34,7 @@ This directory provides the lightweight FastAPI coordination service (`app.py`) 
    ```
    Or adapt [`docker-compose.example.yml`](docker-compose.example.yml) behind Caddy / Nginx with HTTPS termination.
 
-2. In Tally desktop & mobile **Settings -> Network**, enter your `https://coord.example.com` and `https://relay.example.com` URLs (or inject them at build time via `TALLY_COORD_URL` / `TALLY_RELAY_URL`).
+2. In Tally desktop & mobile click the current version ten times in **About / Updates** to open **Operations & Diagnostics**; then, enter your `https://coord.example.com` and `https://relay.example.com` URLs (or inject them at build time via `TALLY_COORD_URL` / `TALLY_RELAY_URL`). Save and restart both clients.
 
 ## Unit Tests
 

@@ -1206,42 +1206,41 @@ pub(crate) fn rank_healthy_relay_probes(mut probed: Vec<(usize, u128, RelayConfi
     probed.into_iter().map(|(_, _, cfg)| cfg).collect()
 }
 
-fn uses_custom_ip_ca(url: &str) -> bool {
-    if CUSTOM_IP_CA.is_none() {
-        return false;
-    }
-    let Ok(url) = reqwest::Url::parse(url) else {
-        return false;
-    };
-    if url.scheme() != "https" || url.domain().is_some() || url.host().is_none() {
-        return false;
-    }
+const TALLY_ORIGIN: &str = "https://61.184.23.186";
+const TALLY_ORIGIN_CA: &[u8] = include_bytes!("../../../../../shared/network/tally-origin.crt");
 
+fn ip_ca_for(url: &str) -> Option<&'static [u8]> {
+    let url = reqwest::Url::parse(url).ok()?;
+    if url.scheme() != "https" || url.domain().is_some() || url.host().is_none() {
+        return None;
+    }
+    if url.origin().ascii_serialization() == TALLY_ORIGIN {
+        return Some(TALLY_ORIGIN_CA);
+    }
     let defaults = WanConfig::default();
     [defaults.coord_url, defaults.relay_url]
         .iter()
-        .filter(|configured| !configured.trim().is_empty())
         .filter_map(|configured| reqwest::Url::parse(configured).ok())
         .any(|configured| configured.origin() == url.origin())
+        .then_some(CUSTOM_IP_CA)
+        .flatten()
 }
 
-fn add_custom_ip_ca(
-    builder: reqwest::ClientBuilder,
-    trust_custom_ip: bool,
-) -> reqwest::ClientBuilder {
-    if trust_custom_ip {
-        if let Some(pem) = CUSTOM_IP_CA {
-            let ca = reqwest::Certificate::from_pem(pem).expect("valid custom IP CA");
-            return builder.add_root_certificate(ca);
-        }
+fn relay_ca(relays: &[RelayUrl]) -> Option<&'static [u8]> {
+    let first = ip_ca_for(relays.first()?.as_str())?;
+    relays.iter().all(|url| ip_ca_for(url.as_str()) == Some(first)).then_some(first)
+}
+
+fn add_custom_ip_ca(builder: reqwest::ClientBuilder, ca: Option<&[u8]>) -> reqwest::ClientBuilder {
+    match ca {
+        Some(pem) => builder.add_root_certificate(reqwest::Certificate::from_pem(pem).expect("valid IP CA")),
+        None => builder,
     }
-    builder
 }
 
-fn custom_relay_tls() -> Option<CaTlsConfig> {
-    let pem = CUSTOM_IP_CA?;
-    let ca = CertificateDer::from_pem_slice(pem).expect("valid custom IP CA");
-    Some(CaTlsConfig::embedded().with_extra_roots([ca]))
+fn custom_relay_tls(pem: &[u8]) -> CaTlsConfig {
+    let ca = CertificateDer::from_pem_slice(pem).expect("valid IP CA");
+    CaTlsConfig::embedded().with_extra_roots([ca])
 }
 
 pub(crate) fn redact_managed_server_addresses(text: &str) -> Cow<'_, str> {
@@ -1276,8 +1275,8 @@ async fn probe_reachable_relay_configs(
         .connect_timeout(Duration::from_millis(2500))
         .user_agent(concat!("Tally/", env!("CARGO_PKG_VERSION")))
         .danger_accept_invalid_certs(allow_insecure_tls);
-    let trust_custom_ip = relays.iter().all(|url| uses_custom_ip_ca(url.as_str()));
-    let Ok(client) = add_custom_ip_ca(builder, trust_custom_ip).build() else {
+    let custom_ca = relay_ca(relays);
+    let Ok(client) = add_custom_ip_ca(builder, custom_ca).build() else {
         return relays
             .iter()
             .cloned()
@@ -1376,7 +1375,7 @@ pub(crate) async fn check_network_endpoints(settings: &WanConfig) -> i32 {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(3))
             .connect_timeout(Duration::from_secs(2));
-        let Ok(client) = add_custom_ip_ca(builder, uses_custom_ip_ca(base)).build() else {
+        let Ok(client) = add_custom_ip_ca(builder, ip_ca_for(base)).build() else {
             return false;
         };
         let Ok(response) = client.get(format!("{base}/health")).send().await else {
@@ -1399,10 +1398,8 @@ pub(crate) async fn check_network_endpoints(settings: &WanConfig) -> i32 {
             .clear_address_lookup()
             .clear_ip_transports()
             .relay_mode(RelayMode::Custom(RelayMap::from_iter([relay])));
-        if uses_custom_ip_ca(base) {
-            if let Some(tls) = custom_relay_tls() {
-                builder = builder.ca_tls_config(tls);
-            }
+        if let Some(ca) = ip_ca_for(base) {
+            builder = builder.ca_tls_config(custom_relay_tls(ca));
         }
         let Ok(Ok(endpoint)) = tokio::time::timeout(Duration::from_secs(3), builder.bind()).await else {
             return false;
@@ -1500,12 +1497,9 @@ pub async fn bind_iroh_endpoint_with_port(
             builder = builder.ca_tls_config(CaTlsConfig::custom_server_cert_verifier(Arc::new(
                 |_provider| Ok(Arc::new(InsecureRelayTlsVerifier)),
             )));
-        } else if !disable_relay
-            && !custom_relays.is_empty()
-            && custom_relays.iter().all(|url| uses_custom_ip_ca(url.as_str()))
-        {
-            if let Some(tls) = custom_relay_tls() {
-                builder = builder.ca_tls_config(tls);
+        } else if !disable_relay {
+            if let Some(ca) = relay_ca(&custom_relays) {
+                builder = builder.ca_tls_config(custom_relay_tls(ca));
             }
         }
 
@@ -1769,7 +1763,7 @@ pub fn build_coord_signing_message(
     }
 }
 
-fn build_http_client(allow_insecure_tls: bool, trust_custom_ip: bool) -> Result<reqwest::Client> {
+fn build_http_client(allow_insecure_tls: bool, custom_ca: Option<&[u8]>) -> Result<reqwest::Client> {
     init_crypto();
     let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -1777,12 +1771,12 @@ fn build_http_client(allow_insecure_tls: bool, trust_custom_ip: bool) -> Result<
         .connect_timeout(Duration::from_secs(8))
         .user_agent(concat!("Tally/", env!("CARGO_PKG_VERSION")))
         .danger_accept_invalid_certs(allow_insecure_tls);
-    add_custom_ip_ca(builder, trust_custom_ip)
+    add_custom_ip_ca(builder, custom_ca)
         .build()
         .map_err(|e| OpenUUError::Wan(format!("http client init failed: {e}")))
 }
 
-fn build_http_client_v4(allow_insecure_tls: bool, trust_custom_ip: bool) -> Result<reqwest::Client> {
+fn build_http_client_v4(allow_insecure_tls: bool, custom_ca: Option<&[u8]>) -> Result<reqwest::Client> {
     init_crypto();
     let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -1791,7 +1785,7 @@ fn build_http_client_v4(allow_insecure_tls: bool, trust_custom_ip: bool) -> Resu
         .connect_timeout(Duration::from_secs(6))
         .user_agent(concat!("Tally/", env!("CARGO_PKG_VERSION")))
         .danger_accept_invalid_certs(allow_insecure_tls);
-    add_custom_ip_ca(builder, trust_custom_ip)
+    add_custom_ip_ca(builder, custom_ca)
         .build()
         .map_err(|e| OpenUUError::Wan(format!("http v4 client init failed: {e}")))
 }
@@ -1847,12 +1841,12 @@ pub(crate) async fn send_coord_request_with_v4_fallback<F>(
 where
     F: Fn(&reqwest::Client) -> reqwest::RequestBuilder,
 {
-    let trust_custom_ip = uses_custom_ip_ca(coord_url);
-    let client = build_http_client(allow_insecure_tls, trust_custom_ip)?;
+    let custom_ca = ip_ca_for(coord_url);
+    let client = build_http_client(allow_insecure_tls, custom_ca)?;
     match build_req(&client).send().await {
         Ok(resp) => Ok(resp),
         Err(first_err) if first_err.is_connect() || first_err.is_timeout() => {
-            if let Ok(v4_client) = build_http_client_v4(allow_insecure_tls, trust_custom_ip) {
+            if let Ok(v4_client) = build_http_client_v4(allow_insecure_tls, custom_ca) {
                 match build_req(&v4_client).send().await {
                     Ok(resp) => return Ok(resp),
                     Err(v4_err) => {
@@ -2111,7 +2105,7 @@ pub async fn coord_fetch_bootstrap(
         .connect_timeout(Duration::from_millis(2000))
         .user_agent(concat!("Tally/", env!("CARGO_PKG_VERSION")))
         .danger_accept_invalid_certs(allow_insecure_tls);
-    let client = add_custom_ip_ca(builder, uses_custom_ip_ca(base))
+    let client = add_custom_ip_ca(builder, ip_ca_for(base))
         .build()
         .map_err(|e| OpenUUError::Wan(format!("http client init failed: {e}")))?;
 
@@ -2417,21 +2411,20 @@ mod tests {
     }
 
     #[test]
-    fn custom_ip_ca_is_disabled_by_default_and_ignores_unconfigured_origins() {
-        let defaults = WanConfig::default();
-        assert!(defaults.coord_url.is_empty());
-        assert!(defaults.relay_url.is_empty());
-        assert!(CUSTOM_IP_CA.is_none());
-        assert!(!uses_custom_ip_ca("http://203.0.113.10"));
-        assert!(!uses_custom_ip_ca("https://203.0.113.10"));
-        assert!(!uses_custom_ip_ca("https://203.0.113.10:8443"));
-        assert!(!uses_custom_ip_ca("https://relay.example.org"));
-        assert!(custom_relay_tls().is_none());
+    fn tally_ca_is_limited_to_its_exact_https_origin() {
+        let ca = ip_ca_for(TALLY_ORIGIN).unwrap();
+        assert!(add_custom_ip_ca(reqwest::Client::builder(), Some(ca)).build().is_ok());
+        let _ = custom_relay_tls(ca);
+        for other in ["http://61.184.23.186", "https://61.184.23.186:8443", "https://relay.example.org", "https://203.0.113.10"] {
+            assert_ne!(ip_ca_for(other), Some(ca));
+        }
+        let relays = parse_custom_relay_urls(&format!("{TALLY_ORIGIN},https://relay.example.org"));
+        assert!(relay_ca(&relays).is_none());
     }
 
     #[test]
     fn coord_http_status_classification_separates_block_from_auth_error() {
-        assert!(build_http_client(false, false).is_ok());
+        assert!(build_http_client(false, None).is_ok());
         assert!(check_coord_http_status(200).is_ok());
         assert!(matches!(
             check_coord_http_status(404),
@@ -2470,7 +2463,7 @@ mod tests {
 
     #[tokio::test]
     async fn format_reqwest_error_unwraps_underlying_connect_source() {
-        let client = build_http_client(false, false).unwrap();
+        let client = build_http_client(false, None).unwrap();
         let err = client
             .get("http://127.0.0.1:1/unreachable")
             .send()

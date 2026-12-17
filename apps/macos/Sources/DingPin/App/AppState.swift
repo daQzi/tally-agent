@@ -170,7 +170,7 @@ public final class AppState {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !legacyDefault.isEmpty {
                 let activeID = migratedLoaded.listenConfig.aiProviderPresetID.trimmingCharacters(in: .whitespacesAndNewlines)
-                let targetID = activeID.isEmpty ? "openai" : activeID
+                let targetID = activeID.isEmpty || activeID == AIProviderPreset.code1024.id ? "openai" : activeID
                 if migratedLoaded.listenConfig.openAIAPIKeysByPreset[targetID]?.isEmpty ?? true {
                     migratedLoaded.listenConfig.openAIAPIKeysByPreset[targetID] = legacyDefault
                 }

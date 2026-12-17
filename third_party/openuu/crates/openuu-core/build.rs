@@ -13,6 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("cargo:rerun-if-env-changed={env_key}");
     }
 
+    println!("cargo:rerun-if-changed=../../../../shared/network/default_endpoints.json");
     let out_dir = PathBuf::from(std::env::var("OUT_DIR")?);
     let custom_ca_rs = out_dir.join("custom_ip_ca.rs");
     if let Ok(ca_path) = std::env::var("TALLY_CUSTOM_CA_PEM") {

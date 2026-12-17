@@ -15,7 +15,7 @@ If you discover a security vulnerability in Tally, please do **not** open a publ
 
 ## Build-Time Secret & Endpoint Injection
 
-The open-source repository contains **zero** embedded production endpoints, relay bearer tokens, private CA certificates, or signing keystores. All deployment-specific configuration is injected via build/runtime environment variables (or ignored local overrides such as `.env` and `shared/network/default_endpoints.local.json`):
+The public defaults are `https://61.184.23.186` for coordination and relay, and `https://api.code1024.cc/v1` for desktop AI. The public CA certificate in `shared/network/tally-origin.crt` is scoped to the Tally HTTPS origin. No CA private key, API key, relay token or signing keystore is bundled. Custom builds may use these overrides:
 
 | Variable | Scope | Purpose |
 |---|---|---|

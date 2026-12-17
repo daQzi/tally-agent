@@ -1000,7 +1000,7 @@ private struct AIModelSettingsView: View {
                             Text("Base URL")
                                 .font(.system(size: 12.5, weight: .medium))
                                 .frame(width: 84, alignment: .leading)
-                            TextField("https://api.openai.com/v1", text: Binding(
+                            TextField(AIProviderPreset.code1024.baseURL, text: Binding(
                                 get: { appState.persisted.listenConfig.openAIBaseURL },
                                 set: {
                                     appState.persisted.listenConfig.openAIBaseURL = $0

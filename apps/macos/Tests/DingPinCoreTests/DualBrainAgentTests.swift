@@ -219,6 +219,21 @@ struct DualBrainAgentTests {
         #expect(fastPrompt.citedSourceTitles == ["个人简历.md"])
     }
 
+    @Test("Code1024 and legacy providers do not inherit each other's API key")
+    func code1024KeyIsolation() throws {
+        var config = ListenSettingsConfig()
+        config.setOpenAIAPIKey("legacy", for: "openai")
+        #expect(config.resolvedOpenAIAPIKey().isEmpty)
+        config.setOpenAIAPIKey("personal")
+        #expect(config.resolvedOpenAIAPIKey() == "personal")
+        #expect(config.resolvedOpenAIAPIKey(for: "openai") == "legacy")
+        config.setOpenAIAPIKey("")
+        #expect(config.resolvedOpenAIAPIKey().isEmpty)
+        let legacy = try JSONDecoder().decode(ListenSettingsConfig.self, from: Data(#"{"openAIAPIKeysByPreset":{"default":"old"}}"#.utf8))
+        #expect(legacy.openAIBaseURL == "https://api.openai.com/v1")
+        #expect(legacy.resolvedOpenAIAPIKey() == "old")
+    }
+
     @Test("ListenSettingsConfig persists per-preset OpenAI & STT API keys in state JSON and decodes legacy JSON")
     func listenConfigAPIKeyPersistence() throws {
         var config = ListenSettingsConfig()

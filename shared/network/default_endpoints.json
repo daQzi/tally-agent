@@ -1,6 +1,6 @@
 {
-  "coord_url": "",
-  "relay_url": "",
+  "coord_url": "https://61.184.23.186",
+  "relay_url": "https://61.184.23.186",
   "relay_auth_token": "",
   "direct_domains": []
 }

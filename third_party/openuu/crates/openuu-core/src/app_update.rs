@@ -81,6 +81,13 @@ struct Asset {
 }
 
 #[derive(Deserialize)]
+struct AndroidInstall {
+    name: String,
+    #[serde(flatten)]
+    apk: AndroidApk,
+}
+
+#[derive(Deserialize)]
 struct AndroidApk {
     signer_sha256: String,
     version_code: u64,
@@ -152,15 +159,24 @@ async fn check_releases(request: &Request) -> Result<Option<Release>, String> {
                 if sha256.is_none() {
                     continue;
                 }
-                if let Some(apk) = asset.android.as_ref() {
-                    if apk.version_code <= request.build
-                        || !apk
-                            .signer_sha256
-                            .eq_ignore_ascii_case(&request.android_signer)
-                    {
+                // GitHub lists the metadata file separately from the APK.
+                let metadata;
+                let apk = if let Some(apk) = asset.android.as_ref() {
+                    apk
+                } else {
+                    let Some(marker) = release_asset(release, "android-install.json") else {
+                        continue;
+                    };
+                    metadata = get_asset(&client, marker).await?
+                        .json::<AndroidInstall>().await.map_err(|e| e.to_string())?;
+                    if metadata.name != asset.name {
                         continue;
                     }
-                } else {
+                    &metadata.apk
+                };
+                if apk.version_code <= request.build || apk.signer_sha256.len() != 64
+                    || !apk.signer_sha256.eq_ignore_ascii_case(&request.android_signer)
+                {
                     continue;
                 }
             }

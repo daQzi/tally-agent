@@ -335,7 +335,16 @@ public struct AIProviderPreset: Sendable, Identifiable, Equatable {
         self.badge = badge
     }
 
+    public static let code1024 = AIProviderPreset(
+        id: "code1024",
+        name: "Code1024",
+        baseURL: "https://api.code1024.cc/v1",
+        defaultModel: "gpt-4o-mini",
+        badge: "默认"
+    )
+
     public static let catalog: [AIProviderPreset] = [
+        code1024,
         AIProviderPreset(
             id: "deepseek",
             name: "DeepSeek",
@@ -607,7 +616,7 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
         silenceTailMs: Int = 2500,
         autoAnswerCooldownSeconds: Double = 15.0,
         stealthShareHidden: Bool = false,
-        openAIBaseURL: String = "https://api.openai.com/v1",
+        openAIBaseURL: String = AIProviderPreset.code1024.baseURL,
         openAIModel: String = "gpt-4o-mini",
         ollamaBaseURL: String = "http://127.0.0.1:11434",
         ollamaModel: String = "qwen2.5:7b",
@@ -629,7 +638,7 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
         localONNXDownloadMirror: String = "",
         ambientNoAudioMode: Bool = false,
         preferredMicDeviceUID: String = "",
-        aiProviderPresetID: String = "openai",
+        aiProviderPresetID: String = AIProviderPreset.code1024.id,
         fallbackProviderEnabled: Bool = true,
         autoDetectMeetingType: Bool = true,
         includeSpeakerLabelsInNotes: Bool = true,
@@ -759,6 +768,7 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
            !scoped.isEmpty {
             return scoped
         }
+        guard targetID != AIProviderPreset.code1024.id else { return "" }
         return openAIAPIKeysByPreset["default"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
@@ -768,10 +778,14 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             openAIAPIKeysByPreset.removeValue(forKey: effectiveID)
-            openAIAPIKeysByPreset.removeValue(forKey: "default")
+            if effectiveID != AIProviderPreset.code1024.id {
+                openAIAPIKeysByPreset.removeValue(forKey: "default")
+            }
         } else {
             openAIAPIKeysByPreset[effectiveID] = trimmed
-            openAIAPIKeysByPreset["default"] = trimmed
+            if effectiveID != AIProviderPreset.code1024.id {
+                openAIAPIKeysByPreset["default"] = trimmed
+            }
         }
     }
 

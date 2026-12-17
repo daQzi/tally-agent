@@ -96,7 +96,9 @@ Tally/
 
 ## Quick Start & Self-Hosted Configuration
 
-By default, open-source builds leave remote coordination, relay servers, and custom CAs unconfigured (`""`), so LAN discovery, local Watch/Listen workflows, local knowledge Q&A, and direct IP/Tailscale connections work offline with zero external dependencies.
+All four clients use `https://61.184.23.186` for device lookup and encrypted relay when needed. The bundled public CA certificate applies only to that HTTPS origin. No relay token is included. Click the current version ten times in About or Updates to edit or clear both addresses, then save and restart. LAN, direct IP and Tailscale connections do not require these services.
+
+Desktop clients default to the OpenAI-compatible endpoint `https://api.code1024.cc/v1` with an empty API key. Updates use GitHub Releases.
 
 When building custom distributions or self-hosted deployments, set compile-time environment hooks instead of editing tracked source files:
 
