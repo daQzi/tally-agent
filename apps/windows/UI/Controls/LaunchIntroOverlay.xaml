@@ -1,0 +1,26 @@
+<UserControl x:Class="DingPin.Windows.UI.Controls.LaunchIntroOverlay"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctrl="clr-namespace:DingPin.Windows.UI.Controls"
+             xmlns:svc="clr-namespace:DingPin.Windows.Services"
+             ClipToBounds="True"
+             MouseLeftButtonDown="OnSurfaceClicked">
+    <Grid Background="{DynamicResource DpSkyBrush}">
+        <ctrl:BrushedGrain IsHitTestVisible="False" />
+        <StackPanel VerticalAlignment="Center" Margin="24,0,24,68">
+            <Viewbox Stretch="Uniform" MaxWidth="334" MaxHeight="214" Margin="0,0,0,20">
+                <ctrl:LaunchCamera x:Name="Camera" Width="320" Height="205" />
+            </Viewbox>
+            <TextBlock Text="Tally" FontSize="38" FontWeight="Medium" TextAlignment="Center"
+                       Foreground="{DynamicResource DpInkBrush}" />
+            <TextBlock Text="{Binding [app.tagline], Source={x:Static svc:L10nService.Instance}}"
+                       FontSize="16" TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,0"
+                       Foreground="{DynamicResource DpMutedBrush}" />
+        </StackPanel>
+
+        <Button Style="{StaticResource FluidGhostButtonStyle}"
+                Content="{Binding [intro.skip_desktop], Source={x:Static svc:L10nService.Instance}}"
+                HorizontalAlignment="Center" VerticalAlignment="Bottom" MinHeight="44"
+                Margin="24,0,24,24" Click="OnSkipClicked" />
+    </Grid>
+</UserControl>

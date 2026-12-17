@@ -1,0 +1,9 @@
+*
+!server/
+!server/coord/
+!server/coord/app.py
+!server/coord/push.py
+!server/coord/requirements.txt
+!shared/
+!shared/network/
+!shared/network/default_endpoints.json

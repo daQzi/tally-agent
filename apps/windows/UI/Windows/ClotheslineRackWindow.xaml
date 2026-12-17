@@ -1,0 +1,73 @@
+<Window x:Class="DingPin.Windows.UI.Windows.ClotheslineRackWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:ctrl="clr-namespace:DingPin.Windows.UI.Controls"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        Height="54">
+    <Grid>
+        <Canvas x:Name="RackCanvas">
+            <Popup x:Name="WindowIsland" Placement="AbsolutePoint" AllowsTransparency="True" StaysOpen="True">
+                <Canvas x:Name="IslandCanvas" Width="300" Height="384" ClipToBounds="True">
+                    <Path x:Name="IslandBody" Fill="{DynamicResource DpIslandBgBrush}" Stroke="{DynamicResource DpBorderBrush}" StrokeThickness="1.2" />
+                    <Canvas x:Name="CardsCanvas" Width="300" Height="384" />
+                    <Border x:Name="DropHintBanner" Canvas.Left="60" Canvas.Top="125" Visibility="Collapsed"
+                            IsHitTestVisible="False" Padding="16,7" CornerRadius="14" Background="Black">
+                        <TextBlock Text="松手放入侧边栏" Foreground="White" FontSize="13" FontWeight="SemiBold" />
+                    </Border>
+                </Canvas>
+            </Popup>
+            <Border x:Name="CapsuleControl"
+                    Panel.ZIndex="20"
+                    Background="{DynamicResource DpIslandBgBrush}"
+                    BorderBrush="{DynamicResource DpIslandBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="16"
+                    Cursor="Hand"
+                    ToolTip="点击展开工作台 · 按住拖动">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="3" ShadowDepth="1" Opacity="0.20" Color="Black" />
+                </Border.Effect>
+                <Grid>
+                    <Border Height="2" VerticalAlignment="Top" Margin="12,-1,12,0" CornerRadius="1">
+                        <Border.Background>
+                            <RadialGradientBrush x:Name="EdgeLight" RadiusX="0.32" RadiusY="1" Center="-1,0.5" GradientOrigin="-1,0.5">
+                                <GradientStop Color="#F0FFFFFF" Offset="0"/><GradientStop Color="#0BFFFFFF" Offset="1"/>
+                            </RadialGradientBrush>
+                        </Border.Background>
+                    </Border>
+                    <Grid Margin="7,0,10,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="30" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="9" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
+                            <Grid Width="6" Height="10" Margin="0,0,2.5,0">
+                                <Border Background="White" CornerRadius="3" />
+                                <Ellipse Width="3" Height="3" Fill="#34C759" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0.5,0,0,0" />
+                            </Grid>
+                            <Grid Width="6" Height="10" Margin="0,0,4,0">
+                                <Border Background="White" CornerRadius="3" />
+                                <Ellipse Width="3" Height="3" Fill="#34C759" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0.5,0,0,0" />
+                            </Grid>
+                            <Ellipse x:Name="CapsuleLamp" Width="5.5" Height="5.5" Fill="{DynamicResource DpIslandMutedBrush}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <Border Grid.Column="1" ClipToBounds="True" Margin="2,0,4,0">
+                            <TextBlock x:Name="CapsuleStatusText" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource DpIslandInkBrush}" FontSize="11"
+                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                        </Border>
+                        <Path Grid.Column="2" HorizontalAlignment="Center" VerticalAlignment="Center"
+                              Data="M 0,0 L 3,3 L 6,0" Stroke="{DynamicResource DpIslandMutedBrush}"
+                              StrokeThickness="1" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                    </Grid>
+                </Grid>
+            </Border>
+        </Canvas>
+    </Grid>
+</Window>

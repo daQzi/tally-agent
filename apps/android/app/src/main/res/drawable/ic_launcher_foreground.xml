@@ -1,0 +1,6 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <!-- Monochrome notification silhouette: camera body, lens and tally lamp. -->
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M3,6 H4 V4 H8 V6 H16 V4 H20 V6 H21 Q23,6 23,8 V18 Q23,20 21,20 H3 Q1,20 1,18 V8 Q1,6 3,6 Z M7,13 A5,5 0,1 0,17,13 A5,5 0,1 0,7,13 Z M9,13 A3,3 0,1 0,15,13 A3,3 0,1 0,9,13 Z M18,8 H21 V10 H18 Z" />
+</vector>

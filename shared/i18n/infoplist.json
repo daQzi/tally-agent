@@ -1,0 +1,110 @@
+{
+  "CFBundleDisplayName": {
+    "en": "Tally",
+    "zh-Hans": "Tally",
+    "zh-Hant": "Tally",
+    "ja": "Tally",
+    "ko": "Tally",
+    "de": "Tally",
+    "es": "Tally",
+    "fr": "Tally",
+    "pt-BR": "Tally",
+    "ru": "Tally"
+  },
+  "CFBundleName": {
+    "en": "Tally",
+    "zh-Hans": "Tally",
+    "zh-Hant": "Tally",
+    "ja": "Tally",
+    "ko": "Tally",
+    "de": "Tally",
+    "es": "Tally",
+    "fr": "Tally",
+    "pt-BR": "Tally",
+    "ru": "Tally"
+  },
+  "NSScreenCaptureUsageDescription": {
+    "en": "Tally uses Screen Recording to preview the windows or displays you choose, detect changes and show them on your connected devices.",
+    "zh-Hans": "Tally 需要屏幕录制权限，才能预览你选择的窗口或显示器、检测画面变化，并在连接的设备上显示画面。",
+    "zh-Hant": "Tally 需要螢幕錄製權限，才能預覽你選擇的視窗或顯示器、偵測畫面變化，並在連線的裝置上顯示畫面。",
+    "ja": "Tally は選択したウィンドウやディスプレイのプレビュー、変化の検出、接続したデバイスでの表示に画面収録を使用します。",
+    "ko": "Tally는 선택한 창이나 디스플레이를 미리 보고 변경 사항을 감지하며 연결된 기기에 표시하기 위해 화면 기록 권한을 사용합니다.",
+    "de": "Tally nutzt die Bildschirmaufnahme für die Vorschau ausgewählter Fenster oder Displays, die Erkennung von Änderungen und die Anzeige auf verbundenen Geräten.",
+    "es": "Tally usa la grabación de pantalla para mostrar las ventanas o pantallas elegidas, detectar cambios y verlas en tus dispositivos conectados.",
+    "fr": "Tally utilise l’enregistrement de l’écran pour afficher les fenêtres ou écrans choisis, détecter les changements et les afficher sur vos appareils connectés.",
+    "pt-BR": "O Tally usa a gravação de tela para visualizar as janelas ou telas escolhidas, detectar alterações e exibi-las nos dispositivos conectados.",
+    "ru": "Tally использует запись экрана для просмотра выбранных окон или экранов, обнаружения изменений и показа изображения на подключённых устройствах."
+  },
+  "NSMicrophoneUsageDescription": {
+    "en": "Tally only accesses your microphone when you explicitly enable dual-track Smart Listen to transcribe your voice and cancel speaker bleed.",
+    "zh-Hans": "Tally 仅在您主动开启“实时听窗”且启用麦克风双轨混音时采集麦克风音频，用于识别您的实时提问与回声门控，不会在后台静默录音或上传。",
+    "zh-Hant": "Tally 僅在您主動開啟「即時聽窗」並啟用麥克風混音時擷取音訊，用於辨識提問與回音門控，絕不背景偷錄。",
+    "ja": "Tally は、ライブ聴取でマイクを有効にした場合のみ音声を取得し、発話認識とエコー抑制に使用します。",
+    "ko": "Tally은 실시간 청취에서 마이크 믹싱을 직접 켠 경우에만 오디오를 입력받아 발화 인식 및 에코 제거에 사용합니다.",
+    "de": "Tally greift nur auf Ihr Mikrofon zu, wenn Sie das Zweispur-Mithören explizit aktivieren, um Ihre Stimme zu transkribieren und Echos auszublenden.",
+    "es": "Tally solo accede a tu micrófono cuando activas explícitamente la escucha dual para transcribir tu voz y cancelar el eco.",
+    "fr": "Tally accède à votre microphone uniquement lorsque vous activez l'écoute double piste pour transcrire votre voix et annuler l'écho.",
+    "pt-BR": "O Tally acessa seu microfone apenas quando você ativa a escuta de duas faixas para transcrever sua voz e cancelar ecos.",
+    "ru": "Tally обращается к микрофону только при явном включении двухканального прослушивания для распознавания речи и подавления эха."
+  },
+  "NSSpeechRecognitionUsageDescription": {
+    "en": "Tally uses Speech Recognition only while Smart Listen is active to transcribe pinned window audio locally for your notes.",
+    "zh-Hans": "Tally 仅在您主动开启“实时听窗”时使用语音识别将窗口声音与提问实时转为字幕，供本地 AI 副驾分析与速记导出。",
+    "zh-Hant": "Tally 僅在您主動開啟「即時聽窗」時使用語音辨識轉換即時字幕，供本機 AI 副駕分析與筆記匯出。",
+    "ja": "Tally は、ライブ聴取が有効な間のみ音声認識を使用し、ローカルのメモ作成のために字幕を生成します。",
+    "ko": "Tally은 실시간 청취를 켠 상태에서만 음성 인식을 사용하여 로컬 자막과 회의 요약을 생성합니다.",
+    "de": "Tally nutzt die Spracherkennung nur bei aktivem Live-Mithören, um Fensteraudio lokal für Ihre Notizen zu transkribieren.",
+    "es": "Tally usa el reconocimiento de voz solo mientras la escucha activa está encendida para transcribir el audio localmente.",
+    "fr": "Tally utilise la reconnaissance vocale uniquement lorsque l'écoute en direct est active afin de transcrire l'audio localement.",
+    "pt-BR": "O Tally usa o reconhecimento de fala apenas com a escuta ativa para transcrever o áudio da janela localmente.",
+    "ru": "Tally использует распознавание речи только во время активного прослушивания для локальной расшифровки звука окна."
+  },
+  "NSCalendarsUsageDescription": {
+    "en": "Tally reads your local calendar meeting titles, times, and attendees read-only to offer one-click pre-meeting listening and context briefs without modifying or uploading events.",
+    "zh-Hans": "Tally 仅在本地只读读取您的系统日历会议标题、时间与参会人，用于在开会前提供「一键开听」提醒并自动填充会前背景卡。不会修改日历或上传日程。",
+    "zh-Hant": "Tally 僅在本機唯讀讀取您的系統行事曆會議標題、時間與與會者，用於會前提供「一鍵開聽」提醒與背景摘要，不會修改或上傳行事曆。",
+    "ja": "Tally は会議タイトル・日時・参加者をローカルで読み取り専用参照し、会議前のワンクリック聴取と事前ブリーフに利用します。予定の変更や外部送信は行いません。",
+    "ko": "Tally은 회의 제목·시간·참석자 정보를 로컬에서 읽기 전용으로 불러와 회의 시작 전 원클릭 청취 알림과 사전 브리핑에만 사용합니다.",
+    "de": "Tally liest Ihre lokalen Kalendereinträge schreibgeschützt, um vor Besprechungen Ein-Klick-Mithören und Briefings anzubieten, ohne Termine zu ändern oder hochzuladen.",
+    "es": "Tally lee tus eventos del calendario en modo solo lectura para ofrecer escucha rápida y resúmenes previos sin modificar ni subir nada.",
+    "fr": "Tally lit votre calendrier local en lecture seule pour proposer l'écoute en un clic avant les réunions, sans rien modifier ni envoyer.",
+    "pt-BR": "O Tally lê seus eventos de calendário em modo somente leitura para oferecer escuta rápida pré-reunião sem alterar ou enviar dados.",
+    "ru": "Tally читает локальный календарь только для чтения, чтобы предлагать запуск прослушивания перед встречами без изменения или отправки событий."
+  },
+  "NSCalendarsFullAccessUsageDescription": {
+    "en": "Tally reads your local calendar meeting titles, times, and attendees read-only to offer one-click pre-meeting listening and context briefs without modifying or uploading events.",
+    "zh-Hans": "Tally 仅在本地只读读取您的系统日历会议标题、时间与参会人，用于在开会前提供「一键开听」提醒并自动填充会前背景卡。不会修改日历或上传日程。",
+    "zh-Hant": "Tally 僅在本機唯讀讀取您的系統行事曆會議標題、時間與與會者，用於會前提供「一鍵開聽」提醒與背景摘要，不會修改或上傳行事曆。",
+    "ja": "Tally は会議タイトル・日時・参加者をローカルで読み取り専用参照し、会議前のワンクリック聴取と事前ブリーフに利用します。予定の変更や外部送信は行いません。",
+    "ko": "Tally은 회의 제목·시간·참석자 정보를 로컬에서 읽기 전용으로 불러와 회의 시작 전 원클릭 청취 알림과 사전 브리핑에만 사용합니다.",
+    "de": "Tally liest Ihre lokalen Kalendereinträge schreibgeschützt, um vor Besprechungen Ein-Klick-Mithören und Briefings anzubieten, ohne Termine zu ändern oder hochzuladen.",
+    "es": "Tally lee tus eventos del calendario en modo solo lectura para ofrecer escucha rápida y resúmenes previos sin modificar ni subir nada.",
+    "fr": "Tally lit votre calendrier local en lecture seule pour proposer l'écoute en un clic avant les réunions, sans rien modifier ni envoyer.",
+    "pt-BR": "O Tally lê seus eventos de calendário em modo somente leitura para oferecer escuta rápida pré-reunião sem alterar ou enviar dados.",
+    "ru": "Tally читает локальный календарь только для чтения, чтобы предлагать запуск прослушивания перед встречами без изменения или отправки событий."
+  },
+  "NSLocalNetworkUsageDescription": {
+    "en": "Tally uses the local network only for LAN discovery and encrypted peer-to-peer remote streaming enabled by you.",
+    "zh-Hans": "Tally 仅在您主动启用局域网加密协同或远控连接时访问本地网络，绝不后台扫描或擅自上传桌面数据。",
+    "zh-Hant": "Tally 僅在您主動啟用區域網路協同或遠控連線時使用區域網路。",
+    "ja": "Tally は、ローカル探索やユーザーが明示的に開始したローカル暗号化リモート接続でのみローカルネットワークを使用します。",
+    "ko": "Tally은 사용자가 직접 시작한 로컬 네트워크 검색 및 암호화 원격 연결에만 로컬 네트워크를 사용합니다.",
+    "de": "Tally nutzt das lokale Netzwerk nur für LAN-Erkennung und verschlüsseltes P2P-Streaming, das Sie selbst starten.",
+    "es": "Tally usa la red local solo para detección en LAN y transmisión P2P cifrada activada por ti.",
+    "fr": "Tally utilise le réseau local uniquement pour la découverte LAN et le streaming P2P chiffré activé par vos soins.",
+    "pt-BR": "O Tally usa a rede local apenas para descoberta na LAN e transmissão P2P criptografada ativada por você.",
+    "ru": "Tally использует локальную сеть только для обнаружения устройств в LAN и шифрованного P2P-потока, запущенного вами."
+  },
+  "NSCameraUsageDescription": {
+    "en": "Tally uses your camera only to scan pairing QR codes shown on your computer.",
+    "zh-Hans": "Tally 仅在您扫码连接电脑时调用相机识别配对二维码。",
+    "zh-Hant": "Tally 僅在您掃碼連線電腦時使用相機識別配對 QR Code。",
+    "ja": "Tally は、パソコン画面のペアリング QR コードを読み取る場合にのみカメラを使用します。",
+    "ko": "Tally은 컴퓨터와 페어링할 QR 코드를 스캔할 때만 카메라를 사용합니다.",
+    "de": "Tally nutzt Ihre Kamera nur zum Scannen von Kopplungs-QR-Codes auf Ihrem Computer.",
+    "es": "Tally usa tu cámara solo para escanear códigos QR de vinculación mostrados en tu ordenador.",
+    "fr": "Tally utilise votre caméra uniquement pour scanner les codes QR d'appairage affichés sur votre ordinateur.",
+    "pt-BR": "O Tally usa sua câmera apenas para escanear códigos QR de pareamento exibidos no seu computador.",
+    "ru": "Tally использует камеру только для сканирования QR-кодов сопряжения, показанных на вашем компьютере."
+  }
+}

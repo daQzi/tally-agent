@@ -1,0 +1,191 @@
+{
+  "name": "Brushed Reel",
+  "version": "1.0.0",
+  "source": "https://stringers.io/styles/cards/brushed-reel.md",
+  "reference": "https://stringers.io/styles/refs/brushed-reel.jpg",
+  "appearance": {
+    "light": {
+      "plateTop": "#F6F8FB",
+      "plateBottom": "#EDF1F6",
+      "plateMid": "#F4F6F9",
+      "engraveDark": "#DCE2EC",
+      "engraveLight": "#FFFFFF",
+      "strip": "#111827",
+      "stripRaised": "#1F2937",
+      "stripDim": "#334155",
+      "readout": "#F8FAFC",
+      "readoutDim": "#94A3B8",
+      "ink": "#0F172A",
+      "label": "#475569",
+      "secondary": "#64748B",
+      "tertiary": "#94A3B8",
+      "ledOff": "#334155",
+      "signal": "#EF4444",
+      "knobLow": "#E2E8F0",
+      "sleeve": "#CBD5E1"
+    },
+    "dark": {
+      "plateTop": "#111620",
+      "plateBottom": "#090C11",
+      "plateMid": "#0D1117",
+      "engraveDark": "#242C3B",
+      "engraveLight": "#1B2230",
+      "strip": "#0B0F17",
+      "stripRaised": "#161B26",
+      "stripDim": "#252E3F",
+      "readout": "#F8FAFC",
+      "readoutDim": "#8B97AD",
+      "ink": "#F1F5F9",
+      "label": "#94A3B8",
+      "secondary": "#7B879B",
+      "tertiary": "#556175",
+      "ledOff": "#232B3A",
+      "signal": "#F87171",
+      "knobLow": "#1E2534",
+      "sleeve": "#334155"
+    }
+  },
+  "type": {
+    "timecodeHero": {
+      "fontFamily": "SF Pro",
+      "fontSize": 64,
+      "fontWeight": 300,
+      "lineHeight": 1.0,
+      "letterSpacing": -1.0
+    },
+    "timecode": {
+      "fontFamily": "SF Pro",
+      "fontSize": 34,
+      "fontWeight": 300,
+      "lineHeight": 1.0,
+      "letterSpacing": -0.4
+    },
+    "pageTitle": {
+      "fontFamily": "SF Pro",
+      "fontSize": 30,
+      "fontWeight": 300,
+      "lineHeight": 1.1,
+      "letterSpacing": -0.5
+    },
+    "rowTitle": {
+      "fontFamily": "SF Pro",
+      "fontSize": 18,
+      "fontWeight": 400,
+      "lineHeight": 1.2,
+      "letterSpacing": -0.2
+    },
+    "body": {
+      "fontFamily": "SF Pro",
+      "fontSize": 16,
+      "fontWeight": 400,
+      "lineHeight": 1.4
+    },
+    "stripLabel": {
+      "fontFamily": "SF Pro",
+      "fontSize": 13,
+      "fontWeight": 500,
+      "lineHeight": 1.0,
+      "letterSpacing": 1.2
+    },
+    "engravedLabel": {
+      "fontFamily": "SF Pro",
+      "fontSize": 12,
+      "fontWeight": 400,
+      "lineHeight": 1.0,
+      "letterSpacing": 0.2
+    },
+    "chipDigits": {
+      "fontFamily": "SF Pro",
+      "fontSize": 13,
+      "fontWeight": 500,
+      "lineHeight": 1.0,
+      "letterSpacing": 0.4
+    },
+    "micro": {
+      "fontFamily": "SF Pro",
+      "fontSize": 10,
+      "fontWeight": 500,
+      "lineHeight": 1.0,
+      "letterSpacing": 1.4
+    },
+    "engravedWordmark": {
+      "fontFamily": "SF Pro",
+      "fontSize": 44,
+      "fontWeight": 800,
+      "lineHeight": 1.0,
+      "letterSpacing": 3
+    }
+  },
+  "rounded": {
+    "chip": 6,
+    "plate": 12,
+    "strip": 0,
+    "card": 14,
+    "panel": 14,
+    "dock": 0
+  },
+  "spacing": {
+    "margin": 22,
+    "stripPadding": 22,
+    "knob": 44,
+    "knobGap": 30,
+    "rowHeight": 68,
+    "sectionGap": 28,
+    "hairline": 1,
+    "rowGap": 10,
+    "rowPadding": 14,
+    "cardPadding": 16,
+    "searchHeight": 44,
+    "chipHeight": 44,
+    "dockHeight": 72
+  },
+  "control": {
+    "touchTarget": 44,
+    "compactCircle": 44,
+    "pressScale": 0.99
+  },
+  "floating": {
+    "capsule": {
+      "idleWidth": 152,
+      "activeWidth": 184,
+      "height": 36
+    },
+    "workbench": {
+      "width": 400,
+      "height": 554,
+      "expandedHeight": 680
+    },
+    "snapDistance": 48,
+    "rackCollapseDelayMs": 600
+  },
+  "motion": {
+    "screenMs": 140,
+    "launchMs": 1800,
+    "respectReducedMotion": true,
+    "island": {
+      "spacing": 52,
+      "depth": 66,
+      "idleSeconds": 4,
+      "button": [260, 21],
+      "reveal": [290, 17],
+      "magnet": [320, 26],
+      "sheet": [170, 22],
+      "alert": [380, 26],
+      "contact": [500, 42],
+      "press": [600, 36],
+      "glow": [300, 30],
+      "alertDelayMs": 600,
+      "rippleMs": 550,
+      "rowHeight": 58,
+      "rowGap": 10,
+      "releaseDistance": 150,
+      "stepHz": 240
+    }
+  },
+  "brand": {
+    "appName": "Tally",
+    "artwork": "Tally.png",
+    "taglineKey": "app.tagline",
+    "storyKey": "app.story"
+  }
+}

@@ -1,0 +1,2304 @@
+import OSLog
+import CryptoKit
+import Foundation
+import Observation
+import UIKit
+import UserNotifications
+
+public enum MobileMainRoute: Equatable, Sendable {
+    case pairing
+    case home
+    case remote
+}
+
+public enum MobileDetailTab: String, CaseIterable, Sendable {
+    case watch
+    case listen
+}
+
+@MainActor
+@Observable
+public final class MobileSessionViewModel {
+    // Navigation & Intro
+    public var route: MobileMainRoute = .pairing
+    public var selectedPinDetailID: String?
+    var workspaceDrafts: [String: String] = [:]
+    var workspaceSkills: [String: String] = [:]
+    public var detailTab: MobileDetailTab = .watch
+
+    // Connection & Discovery
+    public var connectionPhase: ConnectionPhase = .idle {
+        didSet {
+            guard oldValue != connectionPhase else { return }
+            let phase: String
+            switch connectionPhase {
+            case .idle: phase = "idle"
+            case .connecting: phase = "connecting"
+            case .connected: phase = "connected"
+            case .error: phase = "error"
+            }
+            connectionLog.append("\(ISO8601DateFormatter().string(from: Date())) connection=\(phase)")
+            if connectionLog.count > 80 { connectionLog.removeFirst() }
+        }
+    }
+    public var showsPairingPinPrompt = false
+    public var hostName: String = ""
+    public var linkQuality = LinkQualityState()
+    public var discoveredPeers: [DiscoveredPeerModel] = []
+    public private(set) var isDiscoveringNearby = false
+    public var savedDevices: [DeviceBookEntry] = []
+    private(set) var otherUnread: [String: Int] = [:]
+    public var probeResults: [String: DeviceProbeResultModel] = [:]
+    public private(set) var directOnlyNoRelay = false
+    public var autoReconnectLastHost: Bool = true
+    public var appearanceMode: AppAppearanceMode = .system
+    public var updateChannel: UpdateChannel = .stable
+    public var updateState: MobileUpdateCheckState = .idle
+
+    // Host Snapshot State
+    public var allowControl: Bool = true {
+        willSet { if !newValue { releasePointer(); clearWindowPreviews() } }
+    }
+    private var hevcFailedThisSession = false
+    public var watchedPins: [CompanionPinSummary] = []
+    var follows: [FollowStatus]?
+    @ObservationIgnored private var studioDrafts: [String: StudioDraft] = [:]
+    var studio: StudioState? {
+        didSet {
+            guard let studio, let prev = oldValue else {
+                studioTarget = nil
+                studioDrafts.removeAll()
+                return
+            }
+            if prev.nonce != studio.nonce {
+                studioSerial = 0
+                for draft in studioDrafts.values {
+                    draft.pending = ""
+                    draft.serial = 0
+                    draft.failed = false
+                }
+            } else {
+                for draft in studioDrafts.values { draft.update(studio) }
+            }
+        }
+    }
+    func studioDraft(_ initial: String) -> StudioDraft {
+        if let draft = studioDrafts[initial] { return draft }
+        let draft = StudioDraft()
+        studioDrafts[initial] = draft
+        return draft
+    }
+    var studioTarget: StudioTarget?
+    var supportsChat: Bool { false }
+
+    func openChat(_ bundle: String, name: String, window: UInt32) {
+        let app = remoteApps.first { $0.bundle_id.caseInsensitiveCompare(bundle) == .orderedSame }
+        let item = StudioTarget(bundle: bundle, name: name, window: window, pid: app?.windows?.first { $0.id == window }?.ownerPID)
+        guard supportsChat, item.valid else { showToast(L10nStore.shared.t("remote.window_unavailable")); return }
+        studioTarget = item
+    }
+
+    func openChatRemote(_ item: StudioTarget) {
+        if route == .remote, activeWindowId == item.window, activeAdaptState.bundleId.lowercased() == item.key {
+            studioTarget = nil; return
+        }
+        if let app = item.resolve(remoteApps) { studioTarget = nil; openHostApp(app, windowID: item.window) }
+        else if item.pid == nil, let pin = watchedPins.first(where: item.matches) { studioTarget = nil; openWatchedPinRemote(pin) }
+        else { requestHostAppLibrary(); showToast(L10nStore.shared.t("remote.window_unavailable")) }
+    }
+
+    func sendStudio(_ item: StudioTarget, model: String, bot: String = "") {
+        let draft = studioDraft(item.key)
+        let message = StudioMessage(draft.text)
+        guard let state = studio, state.status == "trusted", !state.busy, studioTarget == item, supportsChat,
+              draft.pending.isEmpty, !message.text.isEmpty || !bot.isEmpty else { return }
+        let known = watchedPins.first(where: item.matches)
+        var fields = ["bundle": item.bundle, "window": String(item.window)]
+        if let pid = item.pid { fields["pid"] = String(pid) }
+        draft.failed = false
+        draft.pending = bot.isEmpty ? draft.text : L10nStore.shared.t("btn.start") + " Bot"
+        if bot.isEmpty { draft.text = "" }
+        draft.serial = Int.max
+        let action = !bot.isEmpty ? "start" : (message.watch || message.text == L10nStore.shared.t(item.reminder)) ? "watch" : "ask"
+        func fail() {
+            if bot.isEmpty && draft.text.isEmpty { draft.text = draft.pending }
+            draft.pending = ""; draft.failed = true
+        }
+        if known == nil {
+            guard item.resolve(remoteApps) != nil else { fail(); return }
+            studioCommand("attach", fields)
+        }
+        Task {
+            for _ in 0..<60 {
+                guard let latest = studio, state.nonce == latest.nonce, latest.status == "trusted", studioTarget == item, supportsChat else { fail(); return }
+                if let target = watchedPins.first(where: item.matches), let window = latest.windows.first(where: { $0.id == target.id }) {
+                    guard (known == nil || target.id == known?.id), window.active,
+                          window.run == (state.windows.first(where: { $0.id == known?.id })?.run ?? "") else { fail(); return }
+                    fields["pin"] = window.id; fields["run"] = window.run
+                    fields["text"] = bot.isEmpty ? message.text : ""; fields["keyword"] = message.keyword
+                    if message.text == L10nStore.shared.t("desk.done") { fields["action"] = "completed" }
+                    fields["model"] = model; fields["skill"] = draft.skill; fields["id"] = bot
+                    let serial = studioSerial + 1
+                    draft.serial = serial
+                    studioCommand(action, fields)
+                    try? await Task.sleep(for: .seconds(10))
+                    if draft.serial == serial && !draft.pending.isEmpty && (studio?.serial ?? 0) < serial { fail() }
+                    return
+                }
+                if known != nil || latest.serial > state.serial && latest.result == "failed" { break }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            fail()
+        }
+    }
+
+    private let enrollment = StudioEnrollment(defaults: .standard)
+    private func offerStudioEnrollment() {
+        guard let studio, enrollment.shouldRequest(studio, computer: bookStore.lastDeviceID,
+            canControl: connectionPhase.isConnected && allowControl && !hostScreenLocked) else { return }
+        studioCommand("request")
+    }
+
+    private var studioSerial = 0
+    private let signer = StudioSigner()
+
+    func studioCommand(_ op: String, _ fields: [String: String] = [:]) {
+        guard let studio, op == "hello" || (allowControl && !hostScreenLocked) else { return }
+        studioSerial += 1
+        var command: [String: Any] = fields
+        command["op"] = op; command["serial"] = studioSerial
+        guard let bytes = try? JSONSerialization.data(withJSONObject: command),
+              let body = String(data: bytes, encoding: .utf8), let envelope = try? signer.sign(studio.nonce, body) else {
+            showToast(L10nStore.shared.t("studio.failed")); return
+        }
+        sendExt("workspace_studio", payload: envelope)
+    }
+    public var remoteApps: [RemoteAppSummary] = []
+    public var rightClickArmed: Bool = false
+    public var pinThumbnails: [String: RemotePinThumbnail] = [:]
+    public var watchRules: [String: DingPinWatchRuleState] = [:]
+    public var candidateWindows: [DingPinCandidateWindow] = []
+    public var hostScreenLocked: Bool = false
+    public var keepAwakeActive: Bool = false
+
+    // Listen Copilot State
+    public var listenSessions: [RemoteListenSessionSummary] = []
+    public var activeListenPinId: String?
+    public var listenMeta: [String: DingPinListenMeta] = [:]
+
+    // Privacy & Adapt State
+    public var privacyCurtainEnabled: Bool = false
+    public var privacyLockOnExit: Bool = true
+    public var privacyStatusMessage: String = ""
+    public var activeAdaptState: DingPinAdaptState = .empty
+    public var splitFocus: SplitFocusMode = .rightChat
+
+    // Remote Stream & Input State
+    public var windowTopology: [WindowTopologyItem] = []
+    public var activeWindowId: UInt32 = 0 {
+        willSet { if newValue != activeWindowId { releasePointer() } }
+        didSet {
+            if oldValue != activeWindowId && connectionPhase.isConnected {
+                sendExt("mobile_focus_window", payload: ["windowId": activeWindowId])
+            }
+        }
+    }
+    public var newWindowBanner: NewWindowFollowBanner? = nil
+    public private(set) var pendingRemoteTitle: String?
+    private(set) var videoStage: RemoteVideoStage = .waiting
+    public var videoTelemetry = VideoTelemetry()
+    public var touchFeedback: DingPinTouchFeedback?
+    public var cursorPos: CGPoint = CGPoint(x: 0.5, y: 0.5)
+    @ObservationIgnored private var heldPointer: (windowID: UInt32, x: Float, y: Float, button: UInt32, clicks: UInt32)?
+    public var cursorKind: String = "arrow"
+    public var touchMode: TouchMode = .directTouch
+    public var videoFitMode: VideoFitMode = .fit
+    public var remoteBezelMode: RemoteBezelMode = .handheldBezel
+    public var fullDesktopViewMode: FullDesktopViewMode = .autoLandscape
+    public var virtualDisplayEnabled: Bool = true
+    public var streamQualityPreset: StreamQualityPreset = .stable
+    public var stickyModifiers: UInt32 = 0
+    public var audioEnabled: Bool = true
+    public var muteHostSpeakers: Bool = false
+
+    // Alerts & Toast
+    public var toastMessage: String?
+    public var inAppWatchAlert: RemoteWatchAlertPush?
+    private var pendingWatchTarget: WatchNotificationTarget?
+    private var pendingDeepLinkPinID: String?
+
+    public let videoPipeline = IOSVideoPipeline()
+    public let audioPlayer = IOSAudioStreamPlayer()
+    public let snugController = SnugViewportController()
+    public let diagStore = LinkDiagnosticsStore()
+    @ObservationIgnored private var connectionLog: [String] = []
+
+    private let bookStore = DeviceBookStore()
+    private var bridge: DingPinTransportBridge?
+    private var discoveryTask: Task<Void, Never>?
+    private var sceneIsForeground = false
+    private var snapshotPollTask: Task<Void, Never>?
+    private var toastClearTask: Task<Void, Never>?
+    public private(set) var connectionSource = ""
+    public private(set) var scannedPairing: DeviceBookEntry?
+    public private(set) var tailscaleReady = false
+    private var pendingConnection: DeviceBookEntry?
+    private var probeGeneration = 0
+    private var didAttemptAutoReconnectOnLaunch = false
+    private var usedTimeoutRetry = false
+    private var lastSyncedClipboardText: String = ""
+    private var knownNormalWindowIds: Set<UInt32> = []
+    private var previousWindowId: UInt32 = 0
+    private var pendingWindowTarget: RemoteWindowTarget?
+    private var lostWindowID: UInt32?
+    private var pendingRemotePinID: String?
+    private var pendingWindowTimeout: Task<Void, Never>?
+
+    public func exitFullscreenForSnug() {
+        var payload: [String: Any] = [:]
+        if activeWindowId != 0 {
+            payload["windowId"] = activeWindowId
+        }
+        sendExt("exit_fullscreen_for_snug", payload: payload)
+    }
+
+    private static let directOnlyPrefKey = "dingpin.wan.direct_only"
+    private static let qualityPrefKey = "dingpin.stream.quality"
+    private static let touchModePrefKey = "dingpin.touch.mode"
+    private static let bezelModePrefKey = "dingpin.remote.bezel_mode"
+    private static let fullDesktopViewModePrefKey = "dingpin.remote.full_desktop_view_mode"
+    private static let virtualDisplayPrefKey = "dingpin.remote.use_virtual_display_v2"
+    private static let updateChannelPrefKey = "dingpin.update.channel"
+    private static let requiredUpdatePrefKey = "dingpin.update.required"
+
+    public private(set) var requiredUpdate: MobileUpdateRelease?
+    public private(set) var launchUpdate: MobileUpdateRelease?
+    public private(set) var launchCheckComplete = false
+    public private(set) var introComplete = false
+    public var canUseApp: Bool {
+        launchCheckComplete && introComplete && requiredUpdate == nil && launchUpdate == nil
+    }
+
+    private var didStartLaunchCheck = false
+    private var didSetUpSession = false
+    private var pendingLaunchURL: URL?
+
+    public init() {
+        self.savedDevices = bookStore.loadEntries()
+        self.autoReconnectLastHost = bookStore.autoReconnectLastHost
+        self.appearanceMode = bookStore.appearanceMode
+        self.updateChannel = UpdateChannel(
+            rawValue: UserDefaults.standard.string(forKey: Self.updateChannelPrefKey) ?? ""
+        ) ?? .stable
+        if let data = UserDefaults.standard.data(forKey: Self.requiredUpdatePrefKey),
+           let release = try? JSONDecoder().decode(MobileUpdateRelease.self, from: data),
+           let minimum = release.minimumVersion,
+           AppUpdateService.compareSemVer(AppUpdateService.currentVersion, minimum) == .orderedAscending {
+            self.requiredUpdate = release
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.requiredUpdatePrefKey)
+        }
+        self.streamQualityPreset = StreamQualityPreset(
+            rawValue: UserDefaults.standard.string(forKey: Self.qualityPrefKey) ?? ""
+        ) ?? .stable
+        self.touchMode = TouchMode(
+            rawValue: UserDefaults.standard.string(forKey: Self.touchModePrefKey) ?? ""
+        ) ?? .directTouch
+        self.remoteBezelMode = RemoteBezelMode(
+            rawValue: UserDefaults.standard.string(forKey: Self.bezelModePrefKey) ?? ""
+        ) ?? .handheldBezel
+        self.fullDesktopViewMode = FullDesktopViewMode(
+            rawValue: UserDefaults.standard.string(forKey: Self.fullDesktopViewModePrefKey) ?? ""
+        ) ?? .autoLandscape
+        let initialVD = UserDefaults.standard.object(forKey: Self.virtualDisplayPrefKey) as? Bool ?? true
+        self.virtualDisplayEnabled = initialVD
+        self.activeAdaptState.useVirtualDisplay = initialVD
+        self.directOnlyNoRelay = UserDefaults.standard.bool(forKey: Self.directOnlyPrefKey)
+        for key in ["coord", "relay", "token", "fallback", "insecure"] {
+            UserDefaults.standard.removeObject(forKey: "dingpin.wan.\(key)")
+        }
+
+    }
+
+    public var activePinDetail: CompanionPinSummary? {
+        guard let id = selectedPinDetailID else { return nil }
+        return watchedPins.first(where: { $0.id == id })
+    }
+
+    // MARK: - Lifecycle & Discovery
+
+    public func requestNotificationPermissionIfNeeded() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    public func handleSceneDidBecomeActive() {
+        guard canUseApp else { return }
+        let returnedToForeground = !sceneIsForeground
+        sceneIsForeground = true
+        if !didSetUpSession {
+            didSetUpSession = true
+            setupMediaCallbacks()
+            setupBridge()
+            requestNotificationPermissionIfNeeded()
+        }
+        if let target = pendingWatchTarget, !connectionPhase.isConnected && !connectionPhase.isConnecting {
+            openWatchNotification(target)
+        }
+        if let url = pendingLaunchURL {
+            pendingLaunchURL = nil
+            handleIncomingURL(url)
+            didAttemptAutoReconnectOnLaunch = true
+        }
+        if returnedToForeground && route == .pairing {
+            refreshDiscovery()
+            probeSavedDevicesOnline()
+        }
+        if route == .remote {
+            videoPipeline.flushForForegroundResume()
+        }
+        attemptAutoReconnectIfEligible()
+    }
+
+    public func handleSceneDidEnterBackground() {
+        sceneIsForeground = false
+        finishNearbyDiscovery()
+    }
+
+    public func attemptAutoReconnectIfEligible() {
+        guard !didAttemptAutoReconnectOnLaunch else { return }
+        didAttemptAutoReconnectOnLaunch = true
+        guard autoReconnectLastHost,
+              case .idle = connectionPhase,
+              scannedPairing == nil,
+              route == .pairing
+        else { return }
+        let lastTarget = bookStore.lastTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let entry = savedDevices.first(where: { $0.id == bookStore.lastDeviceID })
+            ?? savedDevices.first(where: { $0.target == lastTarget }) {
+            connectToDeviceBookEntry(entry)
+        } else if !lastTarget.isEmpty {
+            connectSmart(target: lastTarget, pin: bookStore.lastPin,
+                         mode: ConnectionMode.isTailscaleAddress(lastTarget) ? .tailscale : .dingpin,
+                         port: bookStore.lastPort)
+        }
+    }
+
+    @discardableResult
+    public func refreshTailscaleState() -> Bool {
+        let ready = DingPinTransportBridge.hasTailscaleAddress()
+        if tailscaleReady != ready { tailscaleReady = ready }
+        return ready
+    }
+
+    public func refreshDiscovery() {
+        guard sceneIsForeground, route == .pairing, discoveryTask == nil, let bridge else { return }
+        refreshTailscaleState()
+        discoveredPeers = []
+        guard bridge.startDiscovery() else { return }
+        isDiscoveringNearby = true
+        discoveryTask = Task { @MainActor [weak self] in
+            for _ in 0..<5 {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled, let peers = self.bridge?.listPeers() else { return }
+                self.discoveredPeers = peers.filter { !$0.addresses.isEmpty }.sorted {
+                    let order = $0.device_name.localizedStandardCompare($1.device_name)
+                    return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+                }
+            }
+            self?.discoveryTask = nil
+            self?.finishNearbyDiscovery()
+        }
+    }
+
+    private func finishNearbyDiscovery() {
+        discoveryTask?.cancel()
+        discoveryTask = nil
+        guard isDiscoveringNearby else { return }
+        bridge?.stopDiscovery()
+        isDiscoveringNearby = false
+    }
+
+    public func probeSavedDevicesOnline() {
+        guard !savedDevices.isEmpty else { return }
+        probeGeneration += 1
+        let generation = probeGeneration
+        let queries = savedDevices.filter { !$0.connectionTarget.isEmpty }.map {
+            DeviceProbeQueryModel(
+                id: $0.id,
+                target: $0.connectionTarget,
+                pin: $0.savedPin,
+                port: $0.port,
+                mode: $0.connectionMode,
+                peer_hint: $0.peerHint,
+                cert_fingerprint: $0.certFingerprint ?? ""
+            )
+        }
+        guard !queries.isEmpty else { return }
+        bridge?.probeDevicesOnline(queries) { [weak self] results in
+            Task { @MainActor [weak self] in
+                guard let self, generation == self.probeGeneration else { return }
+                self.probeResults = Dictionary(results.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            }
+        }
+    }
+
+    public func setAppearanceMode(_ mode: AppAppearanceMode) {
+        appearanceMode = mode
+        bookStore.appearanceMode = mode
+    }
+
+    public func setAutoReconnectLastHost(_ enabled: Bool) {
+        autoReconnectLastHost = enabled
+        bookStore.autoReconnectLastHost = enabled
+    }
+
+    public func setRemoteBezelMode(_ mode: RemoteBezelMode) {
+        remoteBezelMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.bezelModePrefKey)
+    }
+
+    public func toggleRemoteBezelMode() {
+        setRemoteBezelMode(remoteBezelMode == .handheldBezel ? .frameless : .handheldBezel)
+    }
+
+    public func setFullDesktopViewMode(_ mode: FullDesktopViewMode) {
+        fullDesktopViewMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.fullDesktopViewModePrefKey)
+    }
+
+    public var hasSilentUpdateBadge: Bool {
+        if case .available = updateState { return requiredUpdate == nil }
+        return false
+    }
+
+    public func setUpdateChannel(_ channel: UpdateChannel) {
+        guard requiredUpdate == nil, updateState != .checking, updateChannel != channel else { return }
+        updateChannel = channel
+        UserDefaults.standard.set(channel.rawValue, forKey: Self.updateChannelPrefKey)
+        updateState = .idle
+    }
+
+    public func completeLaunchIntro() {
+        introComplete = true
+    }
+
+    public func startLaunchUpdateCheck() {
+        guard !didStartLaunchCheck else { return }
+        didStartLaunchCheck = true
+        performUpdateCheck(onLaunch: true)
+    }
+
+    public func checkForUpdates() {
+        performUpdateCheck(onLaunch: false)
+    }
+
+    public func dismissLaunchUpdate() {
+        launchUpdate = nil
+    }
+
+    private func performUpdateCheck(onLaunch: Bool) {
+        guard updateState != .checking else { return }
+        updateState = .checking
+        let channel = updateChannel
+        Task { @MainActor [weak self] in
+            let outcome = await AppUpdateService.checkForUpdates(channel: channel, forceRefresh: !onLaunch)
+            guard let self else { return }
+            switch outcome {
+            case .available(let release):
+                if release.minimumVersion != nil {
+                    let wasUsable = self.canUseApp
+                    self.requiredUpdate = release
+                    if let data = try? JSONEncoder().encode(release) {
+                        UserDefaults.standard.set(data, forKey: Self.requiredUpdatePrefKey)
+                    }
+                    if wasUsable { self.disconnect() }
+                } else {
+                    self.clearRequiredUpdate()
+                    if onLaunch { self.launchUpdate = release }
+                }
+            case .upToDate:
+                self.clearRequiredUpdate()
+            case .failed, .checking, .idle:
+                break
+            }
+            if onLaunch, case .failed = outcome, self.requiredUpdate == nil {
+                self.updateState = .idle
+            } else {
+                self.updateState = outcome
+            }
+            if onLaunch { self.launchCheckComplete = true }
+        }
+    }
+
+    private func clearRequiredUpdate() {
+        requiredUpdate = nil
+        UserDefaults.standard.removeObject(forKey: Self.requiredUpdatePrefKey)
+    }
+
+    public func setDirectOnlyNoRelay(_ enabled: Bool) {
+        directOnlyNoRelay = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.directOnlyPrefKey)
+        _ = bridge?.setDirectOnly(enabled)
+    }
+
+    // MARK: - Pairing & Connect
+
+    public func handleIncomingURL(_ url: URL) {
+        guard canUseApp && didSetUpSession else {
+            pendingLaunchURL = url
+            return
+        }
+        if handleDingPinActionURL(url) {
+            return
+        }
+        connectFromScannedQR(url.absoluteString)
+    }
+
+    private func handleDingPinActionURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "tally" || scheme == "dingpin",
+              let host = url.host?.lowercased(),
+              host == "alert" || host == "remote" else {
+            return false
+        }
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        var query: [String: String] = [:]
+        for item in comps?.queryItems ?? [] {
+            if let value = item.value, !value.isEmpty {
+                query[item.name] = value
+            }
+        }
+        let deviceID = query["deviceId"] ?? query["device_id"] ?? ""
+        let pinID = query["pin"] ?? query["pinId"] ?? query["pin_id"] ?? ""
+        let alertID = query["alertId"] ?? query["alert_id"] ?? ""
+        let code = (query["code"] ?? "").filter(\.isNumber)
+
+        if host == "alert", !deviceID.isEmpty, !pinID.isEmpty {
+            openWatchNotification(WatchNotificationTarget(deviceID: deviceID, pinID: pinID, alertID: alertID))
+            return true
+        }
+        if !pinID.isEmpty {
+            pendingDeepLinkPinID = pinID
+        }
+        if connectionPhase.isConnected {
+            let currentCode = savedDevices.first(where: { $0.id == bookStore.lastDeviceID })?.deviceCode
+            if code.isEmpty || currentCode == code {
+                if !pinID.isEmpty, watchedPins.contains(where: { $0.id == pinID }) {
+                    pendingDeepLinkPinID = nil
+                    openWatchedPinRemoteById(pinID)
+                }
+                return true
+            }
+        }
+        if let entry = (!code.isEmpty ? savedDevices.first(where: { $0.deviceCode == code }) : nil)
+            ?? (code.isEmpty ? (savedDevices.first(where: { $0.id == bookStore.lastDeviceID }) ?? savedDevices.first) : nil) {
+            connectToDeviceBookEntry(entry)
+            return true
+        }
+        if code.count == 9 {
+            var synthetic = DeviceBookEntry(alias: code, target: code)
+            synthetic.connectionMode = .dingpin
+            synthetic.deviceCode = code
+            connectToDeviceBookEntry(synthetic)
+            return true
+        }
+        return false
+    }
+
+    public func connectFromScannedQR(_ raw: String, fromScanner: Bool = false) {
+        guard !connectionPhase.isConnected, !connectionPhase.isConnecting else { return }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = DingPinPairUri.parse(trimmed) else {
+            if trimmed.hasPrefix("openuu://") {
+                connectSmart(target: trimmed, pin: "")
+            } else {
+                showToast(L10nStore.shared.t("pair.scan_prompt"))
+            }
+            return
+        }
+        let code = parsed.code.filter(\.isASCII).filter(\.isNumber)
+        let tailnet = !parsed.tsIp.isEmpty ? parsed.tsIp
+            : (ConnectionMode.isTailscaleAddress(parsed.lanIp) ? parsed.lanIp : "")
+        let target = parsed.dingPinTarget
+        guard !target.isEmpty || !tailnet.isEmpty else {
+            showToast(L10nStore.shared.t("pair.scan_prompt"))
+            return
+        }
+        let known = savedDevices.first {
+            let compatibleIdentity = parsed.deviceID.isEmpty || $0.remoteDeviceId.isEmpty
+            return (!parsed.deviceID.isEmpty && $0.remoteDeviceId == parsed.deviceID) ||
+                (compatibleIdentity && code.count == 9 && $0.deviceCode == code) ||
+                (compatibleIdentity && code.isEmpty && !tailnet.isEmpty &&
+                    $0.tailscaleAddress == tailnet && parsed.port == $0.port)
+        }
+        var entry = known ?? DeviceBookEntry(alias: parsed.name, target: target)
+        let directLAN = !target.isEmpty && target == parsed.lanIp && code.isEmpty && tailnet.isEmpty
+        if target.isEmpty { entry.connectionMode = .tailscale }
+        else if tailnet.isEmpty { entry.connectionMode = .dingpin }
+        if directLAN { entry.deviceCode = "" }
+        entry.target = target.isEmpty ? (code.count == 9 ? code : entry.target) : target
+        entry.port = parsed.port
+        if !parsed.pin.isEmpty { entry.savedPin = parsed.pin }
+        if !parsed.deviceID.isEmpty { entry.remoteDeviceId = parsed.deviceID }
+        if code.count == 9 { entry.deviceCode = code }
+        entry.dingPinAvailable = !target.isEmpty
+        entry.tailscaleAddress = tailnet
+        entry.lanAddress = entry.dingPinAvailable && !ConnectionMode.isTailscaleAddress(parsed.lanIp) ? parsed.lanIp : nil
+        if !parsed.certFingerprint.isEmpty { entry.certFingerprint = parsed.certFingerprint }
+        connectionPhase = .idle
+        // Commit rescanned addresses only in recordSuccessfulConnection. A URL
+        // opened outside the scanner must still show the confirmation sheet.
+        connectionSource = "scan"
+        scannedPairing = entry
+        if fromScanner, let known,
+           let trusted = bridge?.getIdentitySnapshot()?.trusted_peers.first(where: { $0.device_id == parsed.deviceID }),
+           parsed.canReconnectFromScanner(savedID: known.remoteDeviceId, trustedFingerprint: trusted.cert_fingerprint) {
+            beginConnection(entry, source: "scan")
+        }
+    }
+
+    public func dismissScannedPairing() {
+        scannedPairing = nil
+        if connectionSource == "scan", case .error = connectionPhase { connectionPhase = .idle }
+    }
+
+    public func changeConnectionMode(_ entry: DeviceBookEntry, mode: ConnectionMode, tailscale: String? = nil) {
+        var updated = entry
+        updated.connectionMode = mode
+        if let tailscale { updated.tailscaleAddress = tailscale.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if scannedPairing?.id == entry.id {
+            scannedPairing = updated
+        } else {
+            savedDevices = bookStore.upsert(updated)
+            probeResults[entry.id] = nil
+            probeSavedDevicesOnline()
+        }
+        if case .error = connectionPhase { connectionPhase = .idle }
+    }
+
+    public func connectToDiscoveredPeer(_ peer: DiscoveredPeerModel, pin: String) {
+        let lan = peer.addresses.first { !ConnectionMode.isTailscaleAddress($0) } ?? ""
+        let code = peer.device_code ?? ""
+        if let existing = savedDevices.first(where: {
+            $0.remoteDeviceId == peer.device_id ||
+                ($0.remoteDeviceId.isEmpty && !code.isEmpty && $0.deviceCode == code)
+        }) {
+            connectToDeviceBookEntry(existing)
+            return
+        }
+        let target = code.count == 9 ? code : (!lan.isEmpty ? lan : peer.endpoint_id ?? peer.device_id)
+        var entry = DeviceBookEntry(alias: peer.device_name, target: target, port: Int(peer.port),
+                                    savedPin: pin, remoteDeviceId: peer.device_id, deviceCode: code)
+        entry.lanAddress = lan
+        beginConnection(entry, source: "nearby:\(peer.device_id)")
+    }
+
+    public func connectToDeviceBookEntry(_ entry: DeviceBookEntry) {
+        beginConnection(entry, source: scannedPairing?.id == entry.id ? "scan" : entry.id)
+    }
+
+    public func connectSmart(target: String, pin: String, mode: ConnectionMode = .dingpin, port: Int = DingPinLinkConstants.defaultPort) {
+        let raw = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = raw.filter(\.isASCII).filter(\.isNumber)
+        let code = digits.count == 9 && raw.allSatisfy { $0.isNumber || $0 == " " || $0 == "-" } ? digits : ""
+        let clean = code.isEmpty ? raw : code
+        let known = savedDevices.first {
+            mode == .dingpin
+                ? ($0.target == clean || (!code.isEmpty && $0.deviceCode == code))
+                : $0.tailscaleAddress == clean
+        }
+        var entry = known ?? DeviceBookEntry(alias: clean, target: clean, port: port, deviceCode: code)
+        entry.connectionMode = mode
+        if known == nil { entry.dingPinAvailable = mode == .dingpin }
+        if mode == .tailscale { entry.tailscaleAddress = clean }
+        let cleanPin = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanPin.isEmpty { entry.savedPin = cleanPin }
+        beginConnection(entry, source: "manual")
+    }
+
+    private func beginConnection(_ entry: DeviceBookEntry, source: String, timeoutRetry: Bool = false) {
+        guard !connectionPhase.isConnected, !connectionPhase.isConnecting else { return }
+        usedTimeoutRetry = timeoutRetry
+        let l10n = L10nStore.shared
+        connectionSource = source
+        pendingConnection = entry
+        showsPairingPinPrompt = false
+        if entry.connectionMode == .tailscale {
+            if entry.tailscaleAddress.isEmpty {
+                connectionPhase = .error(l10n.t("connection.tailscale_enter"))
+                return
+            }
+            if !refreshTailscaleState() {
+                connectionPhase = .error(l10n.t("connection.tailscale_enable_phone"))
+                return
+            }
+        } else if !entry.dingPinAvailable {
+            connectionPhase = .error(l10n.t("connection.dingpin_enable_computer"))
+            return
+        }
+        guard !entry.connectionTarget.isEmpty else {
+            connectionPhase = .error(l10n.t("lobby.otp_placeholder"))
+            return
+        }
+        connectionPhase = .connecting
+        if bridge?.connect(entry) != true {
+            connectionPhase = .error(l10n.t("pair.connection_failed"))
+        }
+    }
+
+    public func retryPairing(pin: String) {
+        let pin = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pin.isEmpty, var entry = pendingConnection else { return }
+        entry.savedPin = pin
+        beginConnection(entry, source: connectionSource)
+    }
+
+    public func disconnect() {
+        endConnection(retrying: false)
+    }
+
+    private func endConnection(retrying: Bool) {
+        didAttemptAutoReconnectOnLaunch = true
+        showsPairingPinPrompt = false
+        pendingConnection = nil
+        let wasConnected = connectionPhase.isConnected
+        snapshotPollTask?.cancel()
+        snapshotPollTask = nil
+        releasePointer()
+        bridge?.disconnect()
+        audioPlayer.stop()
+        layoutWait?.cancel()
+        videoStage = .waiting
+        videoPipeline.resetForWindow(0)
+
+        connectionPhase = .idle
+        if wasConnected { connectionSource = "" }
+        route = .pairing
+        selectedPinDetailID = nil
+        hostName = ""
+        linkQuality = LinkQualityState()
+        allowControl = true
+        remoteApps = []
+        candidateWindows = []
+        hostScreenLocked = false
+        keepAwakeActive = false
+        if wasConnected, !bookStore.lastDeviceID.isEmpty {
+            otherUnread[bookStore.lastDeviceID] = watchedPins.reduce(0) { $0 + ($1.unreadAlertCount ?? 0) }
+        }
+        watchedPins = []
+        studio = nil
+        follows = nil
+        pinThumbnails = [:]
+        clearWindowPreviews()
+        watchRules = [:]
+        workspaceDrafts.removeAll()
+        workspaceSkills.removeAll()
+        listenSessions = []
+        listenMeta = [:]
+        windowTopology = []
+        clearPendingWindowSelection()
+        pendingDeepLinkPinID = nil
+        activeWindowId = 0
+        knownNormalWindowIds = []
+        previousWindowId = 0
+        newWindowBanner = nil
+        privacyCurtainEnabled = false
+        privacyLockOnExit = true
+        privacyStatusMessage = ""
+        var resetAdapt = DingPinAdaptState.empty
+        resetAdapt.useVirtualDisplay = virtualDisplayEnabled
+        activeAdaptState = resetAdapt
+        inAppWatchAlert = nil
+        pendingWatchTarget = nil
+        selectedEntryID = nil
+        if wasConnected && !retrying {
+            showToast(L10nStore.shared.t("vm.disconnected"))
+            refreshDiscovery()
+            probeSavedDevicesOnline()
+        }
+    }
+
+    public func removeSavedDevice(id: String) {
+        guard !connectionPhase.isConnected, !connectionPhase.isConnecting,
+              let entry = savedDevices.first(where: { $0.id == id }) else { return }
+        var peerID = entry.remoteDeviceId
+        if peerID.isEmpty {
+            peerID = bridge?.getIdentitySnapshot()?.trusted_peers.first {
+                (entry.deviceCode.count == 9 && $0.device_code == entry.deviceCode) ||
+                    (!entry.target.isEmpty && $0.last_ticket == entry.target)
+            }?.device_id ?? ""
+        }
+        if !peerID.isEmpty, let bridge, !bridge.removeTrustedPeer(deviceID: peerID) {
+            showToast(L10nStore.shared.t("lobby.remove_failed"))
+            return
+        }
+        enrollment.forget(id)
+        savedDevices = bookStore.remove(id: id)
+        otherUnread[id] = nil
+        probeGeneration += 1
+        probeResults[id] = nil
+        probeSavedDevicesOnline()
+        if bookStore.lastDeviceID == id { bookStore.lastDeviceID = "" }
+        if !entry.target.isEmpty && bookStore.lastTarget == entry.target {
+            bookStore.lastTarget = ""
+            bookStore.lastPin = ""
+        }
+        if connectionSource == id {
+            connectionSource = ""
+            pendingConnection = nil
+            showsPairingPinPrompt = false
+            connectionPhase = .idle
+        }
+    }
+
+    public func toggleSavedDeviceFavorite(id: String) {
+        guard var item = savedDevices.first(where: { $0.id == id }) else { return }
+        item.favorite.toggle()
+        savedDevices = bookStore.upsert(item, preserveDetails: false)
+    }
+
+    // MARK: - Home & Pin Control
+
+    func openWatchNotification(_ target: WatchNotificationTarget) {
+        pendingWatchTarget = target
+        guard canUseApp && didSetUpSession else { return }
+        if connectionPhase.isConnected {
+            requestSnapshot()
+        } else if !connectionPhase.isConnecting {
+            guard let entry = savedDevices.first(where: { $0.id == target.deviceID }) else {
+                pendingWatchTarget = nil
+                showToast(L10nStore.shared.t("remote.window_unavailable"))
+                return
+            }
+            connectToDeviceBookEntry(entry)
+        }
+    }
+
+    private func resolveWatchNotification() {
+        guard let target = pendingWatchTarget, connectionPhase.isConnected else { return }
+        pendingWatchTarget = nil
+        guard target.deviceID == bookStore.lastDeviceID,
+              watchedPins.contains(where: { $0.id == target.pinID }),
+              let item = watchRules[target.pinID]?.timelineItems.first(where: {
+                  $0.id == target.alertID || $0.id == "wa-" + target.alertID || $0.id == "wr-" + target.alertID
+              }) else {
+            showToast(L10nStore.shared.t("remote.window_unavailable"))
+            return
+        }
+        if route == .remote { exitRemoteToHome() }
+        openPinDetail(target.pinID, entryID: item.id)
+    }
+
+    private(set) var selectedEntryID: String?
+
+    func markVisibleRead(_ rows: [InboxRow]) {
+        guard allowControl, follows != nil else { return }
+        for (pin, entries) in Dictionary(grouping: rows, by: { $0.pin.id }) {
+            let ids = entries.compactMap { $0.entry?.id }
+            if !ids.isEmpty {
+                sendExt("workspace_read_items", payload: ["pinId": pin, "botId": watchRules[pin]?.live?.bot?.id ?? "", "entryIds": ids])
+            } else {
+                sendExt("workspace_read", payload: ["pinId": pin])
+            }
+        }
+    }
+
+    func markPinAllRead(_ pinId: String) {
+        guard allowControl, follows != nil else { return }
+        let rule = watchRules[pinId]
+        var seen = Set<String>()
+        var ids: [String] = []
+        for entry in rule?.live?.bot?.pending ?? [] {
+            if seen.insert(entry.id).inserted { ids.append(entry.id) }
+        }
+        for item in rule?.timelineItems ?? [] where item.unread == true {
+            if seen.insert(item.id).inserted { ids.append(item.id) }
+        }
+        if !ids.isEmpty {
+            sendExt("workspace_read_items", payload: ["pinId": pinId, "botId": rule?.live?.bot?.id ?? "", "entryIds": ids])
+        } else {
+            sendExt("workspace_read", payload: ["pinId": pinId])
+        }
+    }
+
+    private func hasUnreadAlerts(_ pin: CompanionPinSummary) -> Bool {
+        if (pin.unreadAlertCount ?? 0) > 0 { return true }
+        let rule = watchRules[pin.id]
+        if !(rule?.live?.bot?.pending.isEmpty ?? true) { return true }
+        return rule?.timelineItems.contains(where: { $0.unread == true }) == true
+    }
+
+    func markEntryRead(_ pinId: String, entryID: String) {
+        guard allowControl, follows != nil, !entryID.isEmpty else { return }
+        sendExt("workspace_read_items", payload: ["pinId": pinId, "botId": watchRules[pinId]?.live?.bot?.id ?? "", "entryIds": [entryID]])
+    }
+
+    public func openPinDetail(_ pinId: String, tab: MobileDetailTab = .watch, entryID: String? = nil) {
+        selectedEntryID = entryID
+        if let entryID, allowControl, watchRules[pinId]?.live?.bot?.pending.contains(where: { $0.id == entryID }) != true {
+            sendExt("workspace_read_item", payload: ["pinId": pinId, "entryId": entryID])
+        }
+        selectedPinDetailID = pinId
+        detailTab = tab
+    }
+
+    public func closePinDetail() {
+        selectedEntryID = nil
+        selectedPinDetailID = nil
+    }
+
+    private var pendingVisit: (pin: String, window: UInt32, bot: String, event: String)?
+    public func openWatchedPinRemote(_ pin: CompanionPinSummary, entryID: String? = nil) {
+        selectedPinDetailID = nil
+        if pin.isFullDesktop == true {
+            openFullDesktopFallback()
+            return
+        }
+
+        awaitRemoteWindow(RemoteWindowTarget(bundleID: pin.bundleID, windowID: pin.windowId ?? 0),
+                          title: pin.title.isEmpty ? pin.appName : pin.title, pinID: pin.id)
+        if let entryID, allowControl, let id = pin.windowId, id != 0, let bot = watchRules[pin.id]?.live?.bot,
+           !bot.id.isEmpty, bot.pending.contains(where: { $0.id == entryID }) {
+            pendingVisit = (pin.id, id, bot.id, entryID)
+        }
+        if allowControl && hasUnreadAlerts(pin) {
+            markPinAllRead(pin.id)
+        }
+        let wantVD = virtualDisplayEnabled
+        sendExt("start_watch_pin_remote", payload: ["pinId": pin.id, "useVirtualDisplay": wantVD])
+        if (pin.windowId ?? 0) == 0 && !remoteApps.contains(where: { $0.bundle_id == pin.bundleID && !($0.windows ?? []).isEmpty }) {
+            bridge?.requestAppList(includeInstalled: false)
+        }
+        bridge?.sendStreamQuality(preset: streamQualityPreset, disableHEVC: hevcFailedThisSession)
+        bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
+    }
+
+    public func toggleVirtualDisplayAdapt(_ enabled: Bool? = nil) {
+        let next = enabled ?? !virtualDisplayEnabled
+        virtualDisplayEnabled = next
+        UserDefaults.standard.set(next, forKey: Self.virtualDisplayPrefKey)
+        if connectionPhase.isConnected {
+            sendExt("adapt_config", payload: ["useVirtualDisplay": next])
+        }
+        var updated = activeAdaptState
+        updated.useVirtualDisplay = next
+        activeAdaptState = updated
+    }
+
+    public func requestRestoreAllHostWindows() {
+        guard connectionPhase.isConnected else { return }
+        sendExt("restore_all_windows", payload: [:])
+        showToast(L10nStore.shared.t("settings.restore_windows_sent", default: "已发送指令：正在还原电脑窗口原始分辨率"))
+    }
+
+    public func openWatchedPinRemoteById(_ pinId: String) {
+        if let pin = watchedPins.first(where: { $0.id == pinId }) {
+            openWatchedPinRemote(pin)
+        }
+    }
+
+    private func resolvePendingDeepLinkPin() {
+        guard let pinID = pendingDeepLinkPinID, connectionPhase.isConnected else { return }
+        guard let pin = watchedPins.first(where: { $0.id == pinID }) else { return }
+        pendingDeepLinkPinID = nil
+        openWatchedPinRemote(pin)
+    }
+
+    public func openFullDesktopFallback() {
+        awaitRemoteWindow(RemoteWindowTarget(bundleID: DingPinLinkConstants.fullDesktopBundleID,
+                                             windowID: DingPinLinkConstants.fullDesktopWindowID),
+                          title: L10nStore.shared.t("ws.full_desktop_title"))
+        bridge?.startRemoteSession(
+            bundleID: DingPinLinkConstants.fullDesktopBundleID,
+            windowID: DingPinLinkConstants.fullDesktopWindowID
+        )
+        bridge?.sendStreamQuality(preset: streamQualityPreset, disableHEVC: hevcFailedThisSession)
+        bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
+    }
+
+    public func exitRemoteToHome() {
+        closeRefresh?.cancel()
+        let wasRemote = route == .remote
+        clearPendingWindowSelection()
+        route = .home
+        setActiveRemoteWindow(0)
+        windowTopology = []
+        knownNormalWindowIds = []
+        previousWindowId = 0
+        newWindowBanner = nil
+        audioPlayer.stop()
+        if wasRemote {
+            bridge?.stopRemoteSession(windowID: 0)
+            requestHostAppLibrary()
+        }
+        requestSnapshot()
+    }
+
+    public func requestSnapshot() {
+        sendExt("watch_request_snapshot", payload: [:])
+    }
+
+    public func requestCandidates() {
+        sendExt("watch_list_candidates", payload: [:])
+    }
+
+    public func pinHostWindow(windowId: UInt32) {
+        sendExt("watch_pin_window", payload: ["windowId": windowId])
+    }
+
+    public func closeRemotePin(_ pinId: String) {
+        sendExt("watch_close_pin", payload: ["pinId": pinId])
+        if selectedPinDetailID == pinId {
+            selectedPinDetailID = nil
+        }
+    }
+
+    public func togglePinWatch(_ pinId: String, enabled: Bool? = nil) {
+        var body: [String: Any] = ["pinId": pinId]
+        if let enabled { body["enabled"] = enabled }
+        sendExt("watch_toggle", payload: body)
+    }
+
+    public func updatePinWatchRule(
+        pinId: String,
+        awaitingConfirmationEnabled: Bool? = nil,
+        errorAnomalyEnabled: Bool? = nil,
+        idleCompletionEnabled: Bool? = nil,
+        aiVisionEnabled: Bool? = nil,
+        aiPrompt: String? = nil
+    ) {
+        var body: [String: Any] = ["pinId": pinId]
+        if let v = awaitingConfirmationEnabled { body["awaitingConfirmationEnabled"] = v }
+        if let v = errorAnomalyEnabled { body["errorAnomalyEnabled"] = v }
+        if let v = idleCompletionEnabled { body["idleCompletionEnabled"] = v }
+        if let v = aiVisionEnabled { body["aiVisionEnabled"] = v }
+        if let v = aiPrompt { body["aiPrompt"] = v }
+        sendExt("watch_update_rule", payload: body)
+    }
+
+    public func triggerManualAIWatchAnalysis(_ pinId: String) {
+        sendExt("watch_ai_analyze_once", payload: ["pinId": pinId])
+    }
+
+    public func askWatchAgent(pinId: String, question: String, setAsGoal: Bool, attachFrame: Bool = true) {
+        let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        sendExt(
+            "watch_agent_ask",
+            payload: [
+                "pinId": pinId,
+                "question": q,
+                "setAsGoal": setAsGoal,
+                "attachFrame": attachFrame
+            ]
+        )
+    }
+
+    public func selectWatchSkill(pinId: String, skillId: String, saveAsAppDefault: Bool) {
+        sendExt(
+            "watch_skill_select",
+            payload: [
+                "pinId": pinId,
+                "skillId": skillId,
+                "saveAsAppDefault": saveAsAppDefault
+            ]
+        )
+    }
+
+    public func toggleListen(_ pinId: String, enabled: Bool? = nil) {
+        guard allowControl else { return }
+        var payload: [String: Any] = ["pinId": pinId]
+        if let enabled { payload["enabled"] = enabled }
+        sendExt("listen_toggle", payload: payload)
+    }
+
+    func workspaceAction(_ kind: String, pinId: String) {
+        guard allowControl else { return }
+        sendExt(kind, payload: ["pinId": pinId])
+    }
+
+    func follow(_ action: String, pin: String = "", botID: String = "", keyword: String = "") {
+        guard allowControl else { return }
+        let bot = watchRules[pin]?.live?.bot
+        switch action {
+        case "start": guard !hostScreenLocked, bot?.id.isEmpty == true, bot?.quickStart?.isEmpty == false else { return }
+        case "request": guard !hostScreenLocked, follows?.contains(where: { $0.id == botID && $0.canRequest == true }) == true else { return }
+        case "unshare": guard bot?.canUnshare == true, bot?.id == botID else { return }
+        default: return
+        }
+        sendExt("workspace_follow", payload: ["actionKind": action, "pinId": pin, "botId": botID,
+                                               "keyword": keyword.trimmingCharacters(in: .whitespacesAndNewlines)])
+    }
+
+    func updateLiveTask(_ pinId: String, _ action: String, value: String = "", enabled: Bool? = nil, name: String? = nil, keyword: String? = nil) {
+        guard allowControl, watchRules[pinId]?.live != nil else { return }
+        var payload: [String: Any] = ["pinId": pinId, "actionKind": action, "question": value]
+        if let enabled { payload["enabled"] = enabled }
+        if let name { payload["newName"] = name }
+        if let keyword { payload["keyword"] = keyword }
+        sendExt("workspace_task", payload: payload)
+    }
+
+    public func triggerListenQuickAction(_ pinId: String, actionKind: String) {
+        sendExt("listen_quick_action", payload: ["pinId": pinId, "actionKind": actionKind])
+    }
+
+    public func askListenQuestion(_ pinId: String, question: String) {
+        let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        sendExt("listen_ask", payload: ["pinId": pinId, "question": q])
+    }
+
+    public func updateListenConfig(_ pinId: String, micEnabled: Bool? = nil, autoAnswerEnabled: Bool? = nil) {
+        var body: [String: Any] = ["pinId": pinId]
+        if let m = micEnabled { body["micEnabled"] = m }
+        if let a = autoAnswerEnabled { body["autoAnswerEnabled"] = a }
+        sendExt("listen_config", payload: body)
+    }
+
+    public func selectListenSkill(_ pinId: String, skillId: String) {
+        sendExt("listen_skill_select", payload: ["pinId": pinId, "skillId": skillId])
+    }
+
+    public func renameListenSpeaker(pinId: String, entryId: String?, newName: String) {
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        var body: [String: Any] = ["pinId": pinId, "newName": clean]
+        if let entryId { body["entryId"] = entryId }
+        sendExt("listen_rename_speaker", payload: body)
+    }
+
+    // MARK: - Power & Privacy Curtain
+
+    public func togglePrivacyCurtain(_ enabled: Bool, lockOnExit: Bool? = nil) {
+        privacyCurtainEnabled = enabled
+        if let lock = lockOnExit {
+            privacyLockOnExit = lock
+        }
+        sendExt(
+            "privacy_toggle",
+            payload: [
+                "enabled": enabled,
+                "lockOnExit": lockOnExit ?? privacyLockOnExit
+            ]
+        )
+    }
+
+    public func toggleKeepAwake(_ enabled: Bool) {
+        keepAwakeActive = enabled
+        sendExt("keep_awake_toggle", payload: ["enabled": enabled])
+    }
+
+    public func wakeHostDisplay() {
+        sendExt("wake_display", payload: [:])
+    }
+
+    public func toggleMobileStageFit(targetWidth: Int = 430, targetHeight: Int = 840) {
+        let next = !activeAdaptState.mobileStageFitActive
+        sendExt(
+            "mobile_stage_fit",
+            payload: [
+                "enabled": next,
+                "targetWidth": targetWidth,
+                "targetHeight": targetHeight
+            ]
+        )
+    }
+
+    // MARK: - Remote Media & Input Control
+
+    public func activateWindow(_ windowId: UInt32) {
+        guard route == .remote, pendingWindowTarget == nil, windowId != activeWindowId,
+              windowTopology.contains(where: { $0.window_id == windowId }) else { return }
+        setActiveRemoteWindow(windowId)
+        if newWindowBanner?.windowId != windowId {
+            newWindowBanner = nil
+        }
+    }
+
+    public func dismissNewWindowBanner() {
+        newWindowBanner = nil
+    }
+
+    public func returnToPreviousWindow() {
+        let target = (newWindowBanner?.previousWindowId ?? 0) != 0
+            ? newWindowBanner!.previousWindowId
+            : previousWindowId
+        newWindowBanner = nil
+        if target != 0, windowTopology.contains(where: { $0.kind != 2 && $0.window_id == target }) {
+            activateWindow(target)
+        }
+    }
+
+    public func cycleTopWindow(_ step: Int) -> (item: WindowTopologyItem, index: Int, total: Int)? {
+        let topWindows = windowTopology.filter { $0.kind != 2 }
+        guard topWindows.count > 1 else { return nil }
+        let curIdx = topWindows.firstIndex(where: { $0.window_id == activeWindowId }) ?? -1
+        let delta = step >= 0 ? 1 : -1
+        let nextIdx = curIdx < 0 ? 0 : ((curIdx + delta) % topWindows.count + topWindows.count) % topWindows.count
+        let nextItem = topWindows[nextIdx]
+        newWindowBanner = nil
+        activateWindow(nextItem.window_id)
+        return (nextItem, nextIdx + 1, topWindows.count)
+    }
+
+    private var closeRefresh: Task<Void, Never>?
+
+    func requestWindowClose(_ window: AppWindowBrief) {
+        guard allowControl, route == .remote, let app = currentApp, let pid = window.ownerPID, pid > 0,
+              pendingWindowTarget == nil, switchableWindows.contains(window) else { return }
+        // Only hosts that understand targeted close may handle this. Never substitute a key press.
+        sendExt("workspace_close_window", payload: ["action": 2, "bundleId": app.bundle_id,
+                                                   "pid": pid, "windowId": window.id])
+        closeRefresh?.cancel()
+        closeRefresh = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled else { return }
+            self?.requestHostAppLibrary(includeInstalled: false)
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, self.route == .remote,
+                  self.currentApp?.bundle_id == app.bundle_id,
+                  self.switchableWindows.contains(where: { $0.id == window.id }) else { return }
+            self.showToast(L10nStore.shared.t("workspace.still_open"))
+        }
+    }
+
+    public func toggleTouchMode() {
+        touchMode = (touchMode == .directTouch) ? .trackpad : .directTouch
+        if touchMode == .trackpad {
+            rightClickArmed = false
+        }
+        UserDefaults.standard.set(touchMode.rawValue, forKey: Self.touchModePrefKey)
+        showToast(L10nStore.shared.f("ws.toast_mode", touchMode.label))
+    }
+
+    public func triggerOrArmRightClick() {
+        guard allowControl else {
+            showToast(L10nStore.shared.t("ws.adapt_readonly"))
+            return
+        }
+        if touchMode == .trackpad {
+            dispatchRightClickNormalized(nx: Float(cursorPos.x), ny: Float(cursorPos.y))
+        } else {
+            rightClickArmed.toggle()
+        }
+    }
+
+    public func dispatchRightClickNormalized(nx: Float, ny: Float) {
+        rightClickArmed = false
+        sendMouseNormalized(nx: nx, ny: ny, eventType: 0, button: 1, clickCount: 0)
+        sendMouseNormalized(nx: nx, ny: ny, eventType: 1, button: 1, clickCount: 1)
+        sendMouseNormalized(nx: nx, ny: ny, eventType: 2, button: 1, clickCount: 1)
+    }
+
+    public func requestHostAppLibrary(includeInstalled: Bool = true) {
+        bridge?.requestAppList(includeInstalled: includeInstalled)
+    }
+
+    public func performAppAction(action: Int32, bundleID: String, pid: UInt32 = 0, windowID: UInt32 = 0) {
+        guard allowControl else {
+            showToast(L10nStore.shared.t("ws.adapt_readonly"))
+            return
+        }
+        let sent = bridge?.sendAppAction(action: action, bundleID: bundleID, pid: pid, windowID: windowID) ?? false
+        if !sent {
+            sendExt("app_library_action", payload: [
+                "action": Int(action),
+                "bundleId": bundleID,
+                "pid": pid,
+                "windowId": windowID
+            ])
+        }
+        if action != 0 {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                self?.requestHostAppLibrary(includeInstalled: true)
+            }
+        }
+    }
+
+    private func clearPendingWindowSelection() {
+        pendingWindowTimeout?.cancel()
+        pendingWindowTimeout = nil
+        pendingWindowTarget = nil
+        lostWindowID = nil
+        pendingRemotePinID = nil
+        pendingRemoteTitle = nil
+    }
+
+    private func awaitRemoteWindow(_ target: RemoteWindowTarget, title: String, pinID: String? = nil) {
+        if route != .remote, target.windowID != DingPinLinkConstants.fullDesktopWindowID {
+            requestHostAppLibrary(includeInstalled: false)
+        }
+        clearPendingWindowSelection()
+        pendingWindowTarget = target
+        pendingRemotePinID = pinID
+        pendingRemoteTitle = title
+        splitFocus = .rightChat
+        activeAdaptState = .empty
+        activeAdaptState.pinId = pinID
+        activeAdaptState.bundleId = target.bundleID
+        activeAdaptState.useVirtualDisplay = virtualDisplayEnabled && target.windowID != DingPinLinkConstants.fullDesktopWindowID
+        route = .remote
+        setActiveRemoteWindow(0)
+        windowTopology = []
+        knownNormalWindowIds = []
+        previousWindowId = 0
+        newWindowBanner = nil
+        pendingWindowTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled else { return }
+            self?.showWindowUnavailable()
+        }
+    }
+
+    private func selectPendingRemoteWindow() {
+        guard let target = pendingWindowTarget,
+              let selected = target.find(in: windowTopology, apps: remoteApps) else { return }
+        knownNormalWindowIds = Set(windowTopology.lazy.filter { $0.kind != 2 }.map(\.window_id))
+        clearPendingWindowSelection()
+        setActiveRemoteWindow(selected.window_id)
+    }
+
+    private func setActiveRemoteWindow(_ windowID: UInt32) {
+        if pendingVisit?.window != windowID { pendingVisit = nil }
+        releasePointer()
+        touchFeedback = nil
+        stickyModifiers = 0
+        videoTelemetry = VideoTelemetry()
+        layoutWait?.cancel()
+        videoStage = .waiting
+        videoPipeline.resetForWindow(windowID)
+        activeWindowId = windowID
+        if windowID != 0 { bridge?.requestKeyframe(windowID: windowID) }
+    }
+
+    private func showWindowUnavailable() {
+        exitRemoteToHome()
+        showToast(L10nStore.shared.t("remote.window_unavailable", default: "The selected window is unavailable. Try opening it again."))
+    }
+
+    private func lastWindowKey(_ bundle: String) -> String {
+        "tally.lastWindow.\(bookStore.lastDeviceID).\(bundle.lowercased())"
+    }
+
+    func preferredWindow(_ app: RemoteAppSummary) -> UInt32 {
+        let last = UInt32(clamping: UserDefaults.standard.integer(forKey: lastWindowKey(app.bundle_id)))
+        let pins = watchedPins.filter { $0.bundleID.caseInsensitiveCompare(app.bundle_id) == .orderedSame }
+        return app.preferredWindow(last: last, pinned: pins.compactMap(\.windowId))
+    }
+
+    var currentApp: RemoteAppSummary? {
+        guard activeWindowId != 0, activeWindowId != DingPinLinkConstants.fullDesktopWindowID else { return nil }
+        let bundle = activeAdaptState.bundleId
+        return remoteApps.first { $0.bundle_id.caseInsensitiveCompare(bundle) == .orderedSame }
+    }
+
+    var switchableWindows: [AppWindowBrief] {
+        guard let app = currentApp else { return [] }
+        var list = app.windows ?? []
+        for item in windowTopology where item.bundle_id?.caseInsensitiveCompare(app.bundle_id) == .orderedSame {
+            if item.kind == 2 { list.removeAll { $0.id == item.id } }
+            else if !list.contains(where: { $0.id == item.id }) {
+                list.append(AppWindowBrief(window_id: item.id, title: item.displayTitle))
+            }
+        }
+        return list
+    }
+
+    private var previewRequest: String?
+    private var previews: [UInt32: AppWindowPreview] = [:]
+
+    func clearWindowPreviews() {
+        previewRequest = nil
+        previews.removeAll()
+    }
+
+    func requestWindowPreviews() {
+        clearWindowPreviews()
+        guard route == .remote, allowControl, let app = currentApp else { return }
+        let targets = switchableWindows.compactMap { window -> [String: UInt32]? in
+            guard let pid = window.ownerPID, pid > 0, !window.is_minimized else { return nil }
+            return ["pid": pid, "windowId": window.id]
+        }
+        guard !targets.isEmpty else { return }
+        let id = UUID().uuidString
+        previewRequest = id
+        sendExt("workspace_previews", payload: ["requestId": id, "bundleId": app.bundle_id,
+                                                  "previewTargets": Array(targets.prefix(12))])
+    }
+
+    func previewImage(for window: AppWindowBrief) -> String? {
+        guard let app = currentApp else { return nil }
+        if let image = previews[window.id], image.matches(request: previewRequest, app: app) { return image.imageBase64 }
+        guard let pin = watchedPins.first(where: { $0.windowId == window.id &&
+            $0.bundleID.caseInsensitiveCompare(app.bundle_id) == .orderedSame }) else { return nil }
+        return pinThumbnails[pin.id]?.imageBase64
+    }
+
+    func switchAppWindow(_ id: UInt32) {
+        guard let app = currentApp, id != activeWindowId, switchableWindows.contains(where: { $0.id == id }) else { return }
+        if windowTopology.contains(where: { $0.id == id && $0.kind != 2 && $0.bundle_id?.caseInsensitiveCompare(app.bundle_id) == .orderedSame }) {
+            previousWindowId = activeWindowId
+            activateWindow(id)
+        } else {
+            let previous = activeWindowId
+            openHostApp(app, windowID: id)
+            previousWindowId = previous
+        }
+    }
+
+    public func openHostApp(_ app: RemoteAppSummary, windowID requested: UInt32 = 0) {
+        let windowID = requested == 0 ? preferredWindow(app) : requested
+        if windowID != 0, let pin = watchedPins.first(where: {
+            $0.bundleID.caseInsensitiveCompare(app.bundle_id) == .orderedSame && $0.windowId == windowID
+        }) { openWatchedPinRemote(pin); return }
+        guard allowControl || (app.is_installed_only != true && windowID != 0) else { return }
+        selectedPinDetailID = nil
+        if allowControl {
+            for watched in watchedPins where watched.bundleID.caseInsensitiveCompare(app.bundle_id) == .orderedSame && hasUnreadAlerts(watched) {
+                markPinAllRead(watched.id)
+            }
+        }
+        awaitRemoteWindow(RemoteWindowTarget(bundleID: app.bundle_id, windowID: windowID), title: app.name)
+        if app.is_installed_only == true || windowID == 0 {
+            performAppAction(action: 0, bundleID: app.bundle_id, pid: app.pid, windowID: windowID)
+        }
+        bridge?.startRemoteSession(bundleID: app.bundle_id, windowID: windowID)
+        bridge?.sendStreamQuality(preset: streamQualityPreset, disableHEVC: hevcFailedThisSession)
+        bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
+    }
+
+    public func toggleVideoFitMode() {
+        videoFitMode = (videoFitMode == .fit) ? .fill : .fit
+    }
+
+    public func selectStreamQuality(_ preset: StreamQualityPreset) {
+        streamQualityPreset = preset
+        UserDefaults.standard.set(preset.rawValue, forKey: Self.qualityPrefKey)
+        bridge?.sendStreamQuality(preset: preset, disableHEVC: hevcFailedThisSession)
+        showToast(L10nStore.shared.f("ws.toast_quality", preset.shortLabel))
+    }
+
+    public func toggleAudio() {
+        audioEnabled.toggle()
+        audioPlayer.setMuted(!audioEnabled)
+        bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
+    }
+
+    public func toggleMuteHostSpeakers() {
+        muteHostSpeakers.toggle()
+        bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
+    }
+
+    public func toggleStickyModifier(_ bit: UInt32) {
+        if (stickyModifiers & bit) != 0 {
+            stickyModifiers &= ~bit
+        } else {
+            stickyModifiers |= bit
+        }
+    }
+
+    func sendHardwarePointer(nx: Float, ny: Float, eventType: UInt8, button: UInt32, clickCount: UInt32) {
+        guard activeWindowId != 0, allowControl else { return }
+        switch eventType {
+        case 1:
+            releasePointer()
+            heldPointer = (activeWindowId, nx, ny, button, clickCount)
+        case 2, 3:
+            // A drag may finish after its original window was closed or switched.
+            guard heldPointer?.windowID == activeWindowId, heldPointer?.button == button else { return }
+            if eventType == 2 { heldPointer = nil }
+            else { heldPointer = (activeWindowId, nx, ny, button, clickCount) }
+        default:
+            guard heldPointer == nil else { return }
+        }
+        sendMouseNormalized(nx: nx, ny: ny, eventType: eventType, button: button, clickCount: clickCount)
+    }
+
+    func releasePointer() {
+        guard let held = heldPointer else { return }
+        heldPointer = nil
+        guard held.windowID == activeWindowId else { return }
+        sendMouseNormalized(nx: held.x, ny: held.y, eventType: 2, button: held.button, clickCount: held.clicks)
+    }
+
+    public func sendMouseNormalized(
+        nx: Float,
+        ny: Float,
+        eventType: UInt8,
+        button: UInt32 = 0,
+        clickCount: UInt32 = 1
+    ) {
+        let wid = activeWindowId
+        guard wid != 0, allowControl else { return }
+        let clampedX = max(0, min(1, nx))
+        let clampedY = max(0, min(1, ny))
+        cursorPos = CGPoint(x: CGFloat(clampedX), y: CGFloat(clampedY))
+        bridge?.sendMouseEvent(
+            windowID: wid,
+            x: clampedX,
+            y: clampedY,
+            eventType: eventType,
+            button: button,
+            clickCount: clickCount,
+            modifiers: stickyModifiers
+        )
+    }
+
+    public func sendScrollNormalized(nx: Float, ny: Float, dx: Float, dy: Float) {
+        guard activeWindowId != 0, allowControl else { return }
+        bridge?.sendScrollEvent(
+            windowID: activeWindowId,
+            x: max(0, min(1, nx)),
+            y: max(0, min(1, ny)),
+            deltaX: dx,
+            deltaY: dy,
+            isContinuous: true,
+            modifiers: stickyModifiers
+        )
+    }
+
+    public func sendScrollNormalizedPhased(
+        nx: Float,
+        ny: Float,
+        dx: Float,
+        dy: Float,
+        scrollPhase: UInt32,
+        momentumPhase: UInt32
+    ) {
+        guard activeWindowId != 0, allowControl else { return }
+        bridge?.sendScrollEventPhased(
+            windowID: activeWindowId,
+            x: max(0, min(1, nx)),
+            y: max(0, min(1, ny)),
+            deltaX: dx,
+            deltaY: dy,
+            isContinuous: true,
+            modifiers: stickyModifiers,
+            scrollPhase: scrollPhase,
+            momentumPhase: momentumPhase
+        )
+    }
+
+    public func toggleSnugEnabled() {
+        snugController.toggleEnabled()
+        syncSnugViewport(forceRestoreAll: !snugController.spec.enabled)
+    }
+
+    public func setSnugDensity(_ preset: SnugDensityPreset) {
+        let delta = snugController.setDensity(preset)
+        if snugController.spec.enabled { syncSnugViewport(explicitFontZoomDelta: delta) }
+    }
+
+    public func setSnugDensityPercent(_ percent: Int) {
+        snugController.setDensityPercent(percent)
+        if snugController.spec.enabled { syncSnugViewport() }
+    }
+
+    public func stepSnugDensityPercent(_ delta: Int) {
+        snugController.stepDensityPercent(delta)
+        if snugController.spec.enabled { syncSnugViewport() }
+    }
+
+    public func toggleSnugFollowRotation() {
+        snugController.toggleFollowRotation()
+        syncSnugViewport()
+    }
+
+    public func toggleSnugExcludedBundle(_ bundleID: String) {
+        snugController.toggleExcludedBundle(bundleID)
+        syncSnugViewport()
+    }
+
+    public func setSnugDisconnectGrace(_ grace: SnugDisconnectGrace) {
+        snugController.setDisconnectGrace(grace)
+        if snugController.spec.enabled { syncSnugViewport() }
+    }
+
+    public func toggleSnugPreserveWidth() {
+        snugController.togglePreserveWidth()
+        if snugController.spec.enabled { syncSnugViewport() }
+    }
+
+    public func stepSnugFontZoom(_ delta: Int) {
+        guard let applied = snugController.stepFontZoom(delta) else { return }
+        syncSnugViewport(explicitFontZoomDelta: applied)
+    }
+
+    public func restoreSnugWindowsNow() {
+        snugController.disableForRestore()
+        syncSnugViewport(forceRestoreAll: true)
+    }
+
+    public func syncSnugViewport(
+        canvasWidthPt: Float? = nil,
+        canvasHeightPt: Float? = nil,
+        densityScale: Float? = nil,
+        isTablet: Bool? = nil,
+        explicitFontZoomDelta: Int = 0,
+        forceRestoreAll: Bool = false
+    ) {
+        if let canvasWidthPt { snugController.spec.canvasWidthPt = canvasWidthPt }
+        if let canvasHeightPt { snugController.spec.canvasHeightPt = canvasHeightPt }
+        if let densityScale { snugController.spec.densityScale = densityScale }
+        if let isTablet { snugController.spec.isTablet = isTablet }
+
+        let spec = snugController.spec
+        guard connectionPhase.isConnected || forceRestoreAll else { return }
+        if (spec.canvasWidthPt < 180 || spec.canvasHeightPt < 180) && !forceRestoreAll { return }
+
+        let isExcluded = snugController.isBundleExcluded(activeAdaptState.bundleId)
+        let isLandscapePhone = !spec.isTablet && spec.canvasWidthPt > spec.canvasHeightPt && spec.canvasHeightPt > 0
+        let blockedByRotation = !spec.followRotation && isLandscapePhone
+        let shouldEnable = spec.enabled && !forceRestoreAll && !isExcluded && !blockedByRotation
+
+        _ = bridge?.sendMobileViewport(
+            enabled: shouldEnable,
+            canvasWidthPt: max(180, spec.canvasWidthPt),
+            canvasHeightPt: max(180, spec.canvasHeightPt),
+            devicePixelRatio: max(1, spec.densityScale),
+            preferredBaseWidth: spec.preferredBaseWidth,
+            deviceKind: spec.deviceKind,
+            targetWindowID: activeWindowId,
+            fontZoomDelta: Int32(explicitFontZoomDelta),
+            hasDefaultZoomOverride: true,
+            defaultZoomSteps: Int32(spec.fontZoomSteps),
+            heightOverflowPolicy: spec.preserveWidthOnOverflow ? 1 : 0,
+            deferRestoreUntilDisconnect: spec.deferRestoreUntilDisconnect,
+            hasDisconnectGraceOverride: true,
+            disconnectGraceSecs: UInt32(spec.disconnectGrace.rawValue),
+            forceRestoreAll: forceRestoreAll
+        )
+    }
+
+    public func cycleWatchedPin(_ stepDelta: Int) {
+        let appPins = watchedPins.filter { $0.isFullDesktop != true }
+        guard !appPins.isEmpty else {
+            openFullDesktopFallback()
+            return
+        }
+        let curId = activeAdaptState.pinId
+        let curIdx = appPins.firstIndex(where: { $0.id == curId }) ?? -1
+        let nextIdx = curIdx < 0 ? 0 : ((curIdx + stepDelta) % appPins.count + appPins.count) % appPins.count
+        openWatchedPinRemote(appPins[nextIdx])
+    }
+
+    public func startLiveLinkDiagnosis() {
+        guard let bridge else {
+            diagStore.failEarly()
+            return
+        }
+        diagStore.beginRun()
+        let storeRef = diagStore
+        let ok = bridge.diagnoseActiveSession(
+            onProgress: { step in
+                Task { @MainActor in storeRef.handleProgress(step) }
+            },
+            onResult: { json in
+                Task { @MainActor in storeRef.handleResultJSON(json) }
+            }
+        )
+        if !ok {
+            diagStore.failEarly()
+        }
+    }
+
+    public var preferredDiagnosticDevice: DeviceBookEntry? {
+        savedDevices.first { $0.id == bookStore.lastDeviceID } ?? savedDevices.max { $0.lastConnectedMs < $1.lastConnectedMs }
+    }
+
+    public func startTargetLinkDiagnosis(target: String, pin: String, mode: ConnectionMode = .dingpin) {
+        let clean = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let bridge, !clean.isEmpty else {
+            diagStore.failEarly()
+            return
+        }
+        var entry = savedDevices.first { $0.connectionMode == mode && $0.connectionTarget == clean }
+            ?? DeviceBookEntry(alias: "", target: clean)
+        entry.connectionMode = mode
+        if mode == .tailscale { entry.tailscaleAddress = clean }
+        if !pin.isEmpty { entry.savedPin = pin.trimmingCharacters(in: .whitespacesAndNewlines) }
+        diagStore.beginRun()
+        let storeRef = diagStore
+        let ok = bridge.diagnoseTarget(
+            entry,
+            onProgress: { step in
+                Task { @MainActor in storeRef.handleProgress(step) }
+            },
+            onResult: { json in
+                Task { @MainActor in storeRef.handleResultJSON(json) }
+            }
+        )
+        if !ok {
+            diagStore.failEarly()
+        }
+    }
+
+    public func cancelLinkDiagnosis() {
+        bridge?.cancelDiagnosis()
+        diagStore.failEarly()
+    }
+
+    func diagnosticLog() -> String {
+        var lines = [
+            "Tally \(AppUpdateService.currentVersion) · iOS \(UIDevice.current.systemVersion)",
+            ISO8601DateFormatter().string(from: Date())
+        ]
+        lines += connectionLog
+        if let report = diagStore.report {
+            lines.append("diagnosis ok=\(report.ok) rtt=\(report.rtt_avg_ms)ms jitter=\(report.jitter_ms)ms")
+            lines.append("loss=\(report.loss_percent)% downlink=\(report.downlink_mbps)Mbps")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    public func sendKeyTap(keyCode: UInt32, modifiers: UInt32? = nil, isRepeat: Bool = false) {
+        let wid = activeWindowId
+        guard wid != 0, allowControl, videoStage == .ready, pendingWindowTarget == nil else { return }
+        let mods = modifiers ?? stickyModifiers
+        bridge?.sendKeyEvent(windowID: wid, keyCode: keyCode, isDown: true, isRepeat: isRepeat, modifiers: mods)
+        bridge?.sendKeyEvent(windowID: wid, keyCode: keyCode, isDown: false, isRepeat: false, modifiers: mods)
+        if modifiers == nil && stickyModifiers != 0 {
+            stickyModifiers = 0
+        }
+    }
+
+    public func commitImeText(_ text: String) {
+        guard !text.isEmpty, activeWindowId != 0, allowControl, videoStage == .ready, pendingWindowTarget == nil else { return }
+        if stickyModifiers != 0, text.count == 1, let ch = text.first,
+           let mapped = MacKeyCodes.asciiKey(for: ch) {
+            let mods = stickyModifiers | mapped.extraModifiers
+            stickyModifiers = 0
+            sendKeyTap(keyCode: mapped.keyCode, modifiers: mods)
+            return
+        }
+        bridge?.sendTextCommit(windowID: activeWindowId, text: text)
+    }
+
+    public func sendQuickCommand(_ command: String, pressReturn: Bool = true) {
+        guard activeWindowId != 0, allowControl, videoStage == .ready, pendingWindowTarget == nil else { return }
+        if !command.isEmpty {
+            bridge?.sendTextCommit(windowID: activeWindowId, text: command)
+        }
+        if pressReturn {
+            sendKeyTap(keyCode: MacKeyCodes.return, modifiers: 0)
+        }
+    }
+
+    public func requestKeyframe() {
+        guard activeWindowId != 0 else { return }
+        bridge?.requestKeyframe(windowID: activeWindowId)
+        showToast(L10nStore.shared.t("ws.toast_keyframe"))
+    }
+
+    public func resizeActiveWindowToViewport(_ size: CGSize) {
+        guard activeWindowId != 0, activeWindowId != DingPinLinkConstants.fullDesktopWindowID else { return }
+        bridge?.sendResizeWindow(windowID: activeWindowId, width: Float(size.width), height: Float(size.height))
+    }
+
+    public func pushClipboardTextToHost() {
+        let text = UIPasteboard.general.string ?? ""
+        guard !text.isEmpty else { return }
+        let hash = Self.sha256Hex(text)
+        lastSyncedClipboardText = text
+        bridge?.sendClipboardText(hash: hash, text: text)
+        showToast(L10nStore.shared.t("vm.clipboard_pushed"))
+    }
+
+    public func dismissInAppWatchAlert() {
+        inAppWatchAlert = nil
+    }
+
+    public func showToast(_ text: String) {
+        toastMessage = text
+        toastClearTask?.cancel()
+        toastClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.2))
+            self?.toastMessage = nil
+        }
+    }
+
+    // MARK: - Private Setup & Event Handling
+
+    private func setupBridge() {
+        let created = DingPinTransportBridge(deviceName: UIDevice.current.name)
+        created?.setDirectOnly(directOnlyNoRelay)
+
+        created?.onStatus = { [weak self] status in
+            Task { @MainActor [weak self] in
+                self?.handleStatusUpdate(status)
+            }
+        }
+        created?.onControlEvent = { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleControlEvent(event)
+            }
+        }
+        created?.onVideoFrame = { [weak self] packet in
+            self?.videoPipeline.consumeFrame(packet)
+        }
+        created?.onAudioFrame = { [weak self] packet in
+            self?.audioPlayer.consumeFrame(packet)
+        }
+
+        self.bridge = created
+    }
+
+    @ObservationIgnored private var layoutWait: Task<Void, Never>?
+    private var needsMobileLayout: Bool {
+        let spec = snugController.spec
+        return spec.enabled && activeWindowId != DingPinLinkConstants.fullDesktopWindowID &&
+            !snugController.isBundleExcluded(activeAdaptState.bundleId) &&
+            (spec.followRotation || spec.isTablet || spec.canvasWidthPt <= spec.canvasHeightPt)
+    }
+    private func firstPicture(_ id: UInt32) {
+        layoutWait?.cancel()
+        guard needsMobileLayout else { revealPicture(id); return }
+        videoStage = .adapting
+        layoutWait = Task { @MainActor [weak self] in
+            var gate = MobileLayoutGate()
+            let start = DispatchTime.now().uptimeNanoseconds
+            while !Task.isCancelled {
+                guard let self, self.activeWindowId == id, self.route == .remote, self.videoStage == .adapting else { return }
+                let spec = self.snugController.spec, frame = self.videoTelemetry
+                let elapsed = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+                if !self.needsMobileLayout || gate.ready(width: frame.width, height: frame.height, canvasWidth: spec.canvasWidthPt,
+                                                        canvasHeight: spec.canvasHeightPt, elapsed: elapsed) {
+                    self.revealPicture(id); return
+                }
+                do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+            }
+        }
+    }
+    private func revealPicture(_ id: UInt32) {
+        guard id != 0, activeWindowId == id, route == .remote else { return }
+        videoStage = .ready
+        if let visit = self.pendingVisit {
+            self.pendingVisit = nil
+            if self.route == .remote, self.allowControl, id == visit.window, self.activeAdaptState.pinId == visit.pin,
+               let bot = self.watchRules[visit.pin]?.live?.bot, bot.id == visit.bot,
+               bot.pending.contains(where: { $0.id == visit.event }) {
+                self.updateLiveTask(visit.pin, "botHandle", value: visit.bot, name: visit.event)
+            }
+        }
+        if let app = self.currentApp, app.windows?.contains(where: { $0.id == id }) == true {
+            UserDefaults.standard.set(Int(id), forKey: self.lastWindowKey(app.bundle_id))
+        }
+    }
+
+    private func setupMediaCallbacks() {
+        videoPipeline.onVideoStage = { [weak self] id, stage in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeWindowId == id else { return }
+                if stage == .waiting && [.recovering, .failed, .inTransit].contains(self.videoStage) { return }
+                if stage == .ready { self.firstPicture(id) }
+                else { self.layoutWait?.cancel(); self.videoStage = stage }
+            }
+        }
+        videoPipeline.onTelemetryUpdate = { [weak self] id, snap in
+            Task { @MainActor [weak self] in
+                guard self?.activeWindowId == id else { return }
+                self?.videoTelemetry = snap
+            }
+        }
+        videoPipeline.onHevcFailure = { [weak self] wid in
+            Task { @MainActor [weak self] in
+                guard let self, self.connectionPhase.isConnected, self.activeWindowId == wid,
+                      !self.hevcFailedThisSession else { return }
+                self.hevcFailedThisSession = true
+                self.bridge?.sendStreamQuality(preset: self.streamQualityPreset, disableHEVC: true)
+                self.bridge?.requestKeyframe(windowID: wid)
+            }
+        }
+        videoPipeline.onNeedKeyframe = { [weak self] wid in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeWindowId == wid, self.videoStage != .failed else { return }
+                self.bridge?.requestKeyframe(windowID: wid)
+            }
+        }
+    }
+
+    private func handleStatusUpdate(_ raw: String) {
+        if raw.hasPrefix("connected to host:") {
+            guard connectionPhase.isConnecting else { return }
+            let actualHost = raw.dropFirst("connected to host:".count)
+                .components(separatedBy: " (").first?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedAlias = (actualHost ?? L10nStore.shared.t("pair.computer"))
+                .replacingOccurrences(of: "openuu", with: "Tally", options: .caseInsensitive)
+            hostName = resolvedAlias
+            hevcFailedThisSession = false
+            connectionPhase = .connected(resolvedAlias)
+            finishNearbyDiscovery()
+            Logger(subsystem: "app.dingpin.remote", category: "video").info("Transport connected")
+            if route == .pairing {
+                route = .home
+            }
+            recordSuccessfulConnection(alias: resolvedAlias)
+            requestSnapshot()
+            startSnapshotPolling()
+        } else if raw.hasPrefix("disconnected") || raw.hasPrefix("closed") {
+            if case .connected = connectionPhase {
+                if raw == "disconnected from host: timeout", !usedTimeoutRetry,
+                   autoReconnectLastHost, canUseApp, sceneIsForeground, scannedPairing == nil,
+                   let saved = savedDevices.first(where: {
+                       $0.id == bookStore.lastDeviceID && !$0.remoteDeviceId.isEmpty &&
+                           $0.remoteDeviceId == pendingConnection?.remoteDeviceId && $0.port == pendingConnection?.port &&
+                           $0.connectionTarget == pendingConnection?.connectionTarget &&
+                           $0.connectionMode == pendingConnection?.connectionMode
+                   }) {
+                    endConnection(retrying: true)
+                    beginConnection(saved, source: saved.id, timeoutRetry: true)
+                } else {
+                    disconnect()
+                }
+            } else if case .connecting = connectionPhase {
+                connectionPhase = .error(L10nStore.shared.t("pair.connection_failed"))
+            }
+        } else if raw.hasPrefix("connect failed:") {
+            guard connectionPhase.isConnecting else { return }
+            let lowered = raw.lowercased()
+            let authRejected = raw.contains("设备代码不存在或访问密码错误")
+                || raw.contains(L10nStore.shared.t("home.error_bad_code_or_pin"))
+                || lowered.contains("invalid pin")
+                || lowered.contains("wrong pin")
+            let rateLimited = raw.contains("尝试次数过多")
+                || raw.contains(L10nStore.shared.t("home.error_rate_limited"))
+                || lowered.contains("too many attempts")
+                || lowered.contains("rate limit")
+            let reasonKey: String
+            if lowered.contains("tailscale unavailable") {
+                reasonKey = "connection.tailscale_enable_phone"
+            } else if lowered.contains("invalid tailscale address") {
+                reasonKey = "connection.tailscale_invalid"
+            } else if lowered.contains("select tailscale") {
+                reasonKey = "connection.select_tailscale"
+            } else {
+                if rateLimited { reasonKey = "home.error_rate_limited" }
+                else if authRejected { reasonKey = "home.error_bad_code_or_pin" }
+                else if let entry = pendingConnection, entry.connectionMode == .dingpin, entry.target == entry.lanAddress {
+                    reasonKey = "pair.lan_failed"
+                } else { reasonKey = "pair.connection_failed" }
+            }
+            if authRejected && !rateLimited && pendingConnection?.savedPin.isEmpty == true {
+                showsPairingPinPrompt = true
+            }
+            connectionPhase = .error(L10nStore.shared.t(reasonKey))
+        }
+    }
+
+    private func handleControlEvent(_ evt: ControlEventMessage) {
+        guard connectionPhase.isConnected else { return }
+        switch evt.type {
+        case "link_quality":
+            linkQuality = LinkQualityState(
+                linkMode: evt.link_mode ?? "",
+                rttMs: evt.rtt_ms ?? 0,
+                remoteAddr: evt.remote_addr ?? ""
+            )
+
+        case "list_apps_resp":
+            remoteApps = RemoteAppSummary.grouped(evt.apps ?? [])
+            if let lostWindowID, let target = pendingWindowTarget, !target.bundleID.isEmpty {
+                let app = remoteApps.first { $0.bundle_id.caseInsensitiveCompare(target.bundleID) == .orderedSame }
+                if app?.windows?.isEmpty != false { exitRemoteToHome(); return }
+                if let app, app.windows?.contains(where: { $0.id == lostWindowID }) == false {
+                    openHostApp(app)
+                    return
+                }
+            }
+            selectPendingRemoteWindow()
+
+        case "window_topology":
+            guard route == .remote else { return }
+            let prevActive = activeWindowId
+            let previousWindow = windowTopology.first(where: { $0.window_id == prevActive })
+            let rawItems = evt.windows ?? []
+            let items = rawItems.map { item -> WindowTopologyItem in
+                if item.kind == 1,
+                   item.parent_window_id != 0,
+                   (item.icon_png_b64 ?? "").isEmpty,
+                   (item.width < 200 || item.height < 200) {
+                    return WindowTopologyItem(
+                        window_id: item.window_id,
+                        parent_window_id: item.parent_window_id,
+                        kind: 2,
+                        rel_x: item.rel_x,
+                        rel_y: item.rel_y,
+                        width: item.width,
+                        height: item.height,
+                        title: item.title,
+                        icon_png_b64: nil,
+                        bundle_id: item.bundle_id
+                    )
+                }
+                return item
+            }
+            windowTopology = items
+            if pendingWindowTarget != nil {
+                selectPendingRemoteWindow()
+                return
+            }
+            let activeWindows = items.filter { $0.kind != 2 }
+            let activeIds = Set(activeWindows.map(\.window_id))
+            if !knownNormalWindowIds.isSubset(of: activeIds) { requestHostAppLibrary(includeInstalled: false) }
+            if !activeIds.contains(previousWindowId) {
+                previousWindowId = 0
+            }
+            if let curBanner = newWindowBanner, !activeIds.contains(curBanner.windowId) {
+                newWindowBanner = nil
+            }
+
+            if prevActive != 0 && prevActive != DingPinLinkConstants.fullDesktopWindowID {
+                let currentWindow = activeWindows.first(where: { $0.window_id == prevActive })
+                let appWindow = currentWindow ?? previousWindow
+                let siblings = appWindow.map { owner in activeWindows.filter { $0.isInSameApp(as: owner) } } ?? []
+                if currentWindow != nil, !knownNormalWindowIds.isEmpty,
+                   let newlyOpened = siblings.first(where: {
+                       $0.window_id != prevActive && !knownNormalWindowIds.contains($0.window_id) && $0.kind == 1
+                   }) {
+                    previousWindowId = prevActive
+                    activateWindow(newlyOpened.window_id)
+                    newWindowBanner = NewWindowFollowBanner(
+                        windowId: newlyOpened.window_id,
+                        title: newlyOpened.displayTitle,
+                        previousWindowId: prevActive
+                    )
+                } else if currentWindow == nil {
+                    let fallback = siblings.first(where: { $0.window_id == previousWindowId }) ?? siblings.first
+                    if let fallback {
+                        activateWindow(fallback.window_id)
+                    } else {
+                        let bundleID = previousWindow?.bundle_id ?? ""
+                        // A transient capture gap is not confirmation that the last window closed.
+                        awaitRemoteWindow(RemoteWindowTarget(bundleID: bundleID, windowID: prevActive),
+                                          title: previousWindow?.displayTitle ?? L10nStore.shared.t("ws.current_window"))
+                        lostWindowID = prevActive
+                        requestHostAppLibrary(includeInstalled: false)
+                        return
+                    }
+                    newWindowBanner = nil
+                }
+            }
+            knownNormalWindowIds = activeIds
+
+        case "cursor":
+            cursorKind = evt.kind ?? "arrow"
+
+        case "clipboard_sync":
+            if evt.clip_kind == 0, let text = evt.text, !text.isEmpty, text != lastSyncedClipboardText {
+                lastSyncedClipboardText = text
+                UIPasteboard.general.string = text
+            }
+
+        case "dingpin_ext":
+            handleExtensionEvent(kind: evt.kind ?? "", payloadJSON: evt.payload_json ?? "{}")
+
+        default:
+            break
+        }
+    }
+
+    private func handleExtensionEvent(kind: String, payloadJSON: String) {
+        guard let data = payloadJSON.data(using: .utf8) else { return }
+        let decoder = JSONDecoder()
+
+        switch kind {
+        case "workspace_studio_state":
+            break
+        case "capture_state":
+            guard activeWindowId != 0, let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (response["windowId"] as? NSNumber)?.uint32Value == activeWindowId else { return }
+            switch response["state"] as? String {
+            case "recovering", "failed":
+                layoutWait?.cancel()
+                videoStage = response["state"] as? String == "failed" ? .failed : .recovering
+                videoPipeline.resetForWindow(activeWindowId)
+            case "streaming" where [.waiting, .recovering, .failed].contains(videoStage):
+                let resuming = videoStage != .waiting
+                videoStage = .inTransit
+                if resuming { bridge?.requestKeyframe(windowID: activeWindowId) }
+            default: break
+            }
+
+        case "session_target_unavailable":
+            guard route == .remote,
+                  let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            let failedID = (response["windowId"] as? NSNumber)?.uint32Value ?? 0
+            let pending = pendingWindowTarget
+            if let pinID = response["pinId"] as? String {
+                if pinID == pendingRemotePinID { showWindowUnavailable() }
+            } else if failedID != 0 {
+                guard failedID == (pending?.windowID ?? activeWindowId) else { return }
+                if pending == nil, response["closed"] as? Bool == true, let app = currentApp {
+                    let remaining = switchableWindows.filter { $0.id != failedID }
+                    if let next = remaining.first(where: { $0.id == previousWindowId }) ?? remaining.first {
+                        requestHostAppLibrary(includeInstalled: false)
+                        openHostApp(app, windowID: next.id)
+                    } else {
+                        exitRemoteToHome()
+                    }
+                    return
+                }
+                showWindowUnavailable()
+            } else if let bundleID = response["bundleId"] as? String, let pending,
+                      bundleID.caseInsensitiveCompare(pending.bundleID) == .orderedSame {
+                showWindowUnavailable()
+            }
+
+        case "watch_pins_snapshot":
+            if let snap = try? decoder.decode(DingPinPinsSnapshotExt.self, from: data) {
+                if !snap.allowControl || snap.hostScreenLocked { studio = nil }
+                allowControl = snap.allowControl
+                follows = snap.follows
+                watchedPins = snap.pins.filter { ($0.sourceKind ?? "window") == "window" && $0.isFullDesktop != true }
+                let visible = Set(watchedPins.map(\.id))
+                pinThumbnails = pinThumbnails.filter { visible.contains($0.key) }
+                if let selectedPinDetailID, !visible.contains(selectedPinDetailID) { closePinDetail() }
+                if let alert = inAppWatchAlert, !visible.contains(alert.pinId) { inAppWatchAlert = nil }
+                workspaceDrafts = workspaceDrafts.filter { snap.watchRules[$0.key] != nil }
+                workspaceSkills = workspaceSkills.filter { snap.watchRules[$0.key] != nil }
+                watchRules = snap.watchRules
+                otherUnread[bookStore.lastDeviceID] = nil
+                hostScreenLocked = snap.hostScreenLocked
+                offerStudioEnrollment()
+                keepAwakeActive = snap.keepAwakeActive
+                resolveWatchNotification()
+                resolvePendingDeepLinkPin()
+            }
+
+        case "workspace_preview":
+            guard route == .remote, allowControl, let image = try? decoder.decode(AppWindowPreview.self, from: data),
+                  image.matches(request: previewRequest, app: currentApp) else { return }
+            previews[image.windowId] = image
+        case "watch_thumbnails":
+            if let ext = try? decoder.decode(DingPinThumbnailsExt.self, from: data) {
+                var updated = pinThumbnails
+                for thumb in ext.thumbnails where watchedPins.contains(where: { $0.id == thumb.pinId }) {
+                    updated[thumb.pinId] = thumb
+                }
+                pinThumbnails = updated
+            }
+
+        case "watch_candidates":
+            if let ext = try? decoder.decode(DingPinCandidatesExt.self, from: data) {
+                candidateWindows = ext.windows
+            }
+
+        case "workspace_follow_result":
+            if let status = (try? decoder.decode([String: String].self, from: data))?["status"],
+               ["started", "unshared", "requested", "shared", "declined", "unavailable"].contains(status) {
+                showToast(L10nStore.shared.t("follow." + status))
+            }
+        case "watch_pin_created":
+            if let ext = try? decoder.decode(DingPinPinCreatedExt.self, from: data) {
+                selectedPinDetailID = ext.pinId
+                requestSnapshot()
+            }
+
+        case "watch_alert_push":
+            if let push = try? decoder.decode(RemoteWatchAlertPush.self, from: data) {
+                inAppWatchAlert = push
+                deliverLocalAlertNotification(push)
+            }
+
+        case "listen_state":
+            if let ext = try? decoder.decode(DingPinListenStateExt.self, from: data) {
+                activeListenPinId = ext.activeListenPinId
+                listenSessions = ext.listenSessions
+                listenMeta = ext.listenMeta
+            }
+
+        case "privacy_state":
+            if let ext = try? decoder.decode(DingPinPrivacyStateExt.self, from: data) {
+                privacyCurtainEnabled = ext.privacyEnabled
+                privacyLockOnExit = ext.lockOnExit
+                privacyStatusMessage = ext.message
+            }
+
+        case "adapt_state":
+            if let ext = try? decoder.decode(DingPinAdaptState.self, from: data) {
+                let selectedBundle = pendingWindowTarget?.bundleID
+                    ?? windowTopology.first(where: { $0.window_id == activeWindowId })?.bundle_id
+                if let selectedBundle, !selectedBundle.isEmpty,
+                   selectedBundle.caseInsensitiveCompare(ext.bundleId) != .orderedSame { return }
+                activeAdaptState = ext
+                if ext.bundleId != DingPinLinkConstants.fullDesktopBundleID {
+                    virtualDisplayEnabled = ext.useVirtualDisplay
+                    UserDefaults.standard.set(ext.useVirtualDisplay, forKey: Self.virtualDisplayPrefKey)
+                }
+                if let name = watchedPins.first(where: { $0.id == ext.pinId })?.appName,
+                   hostName.isEmpty {
+                    hostName = name
+                }
+            }
+
+        case "touch_native_feedback":
+            if route == .remote, allowControl, let ext = try? decoder.decode(DingPinTouchFeedback.self, from: data),
+               ext.applies(to: activeWindowId) {
+                touchFeedback = ext
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func deliverLocalAlertNotification(_ alert: RemoteWatchAlertPush) {
+        let content = UNMutableNotificationContent()
+        content.title = "[\(alert.appName)] \(alert.headline)"
+        content.body = alert.summary
+        content.userInfo = ["deviceID": bookStore.lastDeviceID, "pinID": alert.pinId, "alertID": alert.alertId]
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: "watch-\(alert.alertId)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
+    }
+
+    private func startSnapshotPolling() {
+        snapshotPollTask?.cancel()
+        snapshotPollTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, self.connectionPhase.isConnected {
+                try? await Task.sleep(for: .seconds(5))
+                if !Task.isCancelled && self.route != .pairing {
+                    self.sendExt("watch_request_snapshot", payload: [:])
+                }
+            }
+        }
+    }
+
+    private func recordSuccessfulConnection(alias: String) {
+        guard var entry = pendingConnection else { return }
+        let snapshot = bridge?.getIdentitySnapshot()
+        entry.alias = alias
+        if let peerID = snapshot?.last_connected_peer, !peerID.isEmpty {
+            entry.remoteDeviceId = peerID
+            if let peer = snapshot?.trusted_peers.first(where: { $0.device_id == peerID }), !peer.device_code.isEmpty {
+                entry.deviceCode = peer.device_code
+            }
+        }
+        entry.lastConnectedMs = UInt64(Date().timeIntervalSince1970 * 1000)
+        pendingConnection = entry
+        savedDevices = bookStore.upsert(entry)
+        bookStore.lastDeviceID = savedDevices.first {
+            $0.id == entry.id || (!entry.remoteDeviceId.isEmpty && $0.remoteDeviceId == entry.remoteDeviceId)
+        }?.id ?? ""
+        if entry.connectionMode == .dingpin {
+            bookStore.lastTarget = entry.target
+            bookStore.lastPort = entry.port
+            bookStore.lastPin = entry.savedPin
+        }
+        scannedPairing = nil
+    }
+
+    private func sendExt(_ kind: String, payload: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8)
+        else { return }
+        _ = bridge?.sendDingPinExt(kind: kind, payloadJSON: json)
+    }
+
+    private static func sha256Hex(_ text: String) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}

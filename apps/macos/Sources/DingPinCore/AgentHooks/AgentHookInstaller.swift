@@ -1,0 +1,954 @@
+import Foundation
+
+public enum AgentInstallStatus: String, Sendable, Equatable {
+    case notDetected
+    case available
+    case installed
+    case needsUpdate
+
+    public var label: String {
+        switch self {
+        case .notDetected: return "未检测到"
+        case .available: return "可开启"
+        case .installed: return "已启用"
+        case .needsUpdate: return "需更新路径"
+        }
+    }
+}
+
+/// Non-destructive global hook config manager for Orca-aligned CLI/IDE agents.
+public struct AgentHookInstaller: Sendable {
+    public static let marker = "tally-hook"
+    private static let tomlBeginMarker = "# >>> tally-hook >>>"
+    private static let tomlEndMarker = "# <<< tally-hook <<<"
+
+    public let homeDirectory: URL
+    public let hookBinaryPath: String
+    private let fileExistsOverride: (@Sendable (String) -> Bool)?
+
+    public init(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        hookBinaryPath: String = AgentHookInstaller.defaultHookBinaryURL().path,
+        executableExists: (@Sendable (String) -> Bool)? = nil
+    ) {
+        self.homeDirectory = homeDirectory
+        self.hookBinaryPath = hookBinaryPath
+        self.fileExistsOverride = executableExists
+    }
+
+    public static func defaultHookBinaryURL() -> URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("Tally", isDirectory: true)
+            .appendingPathComponent("bin", isDirectory: true)
+            .appendingPathComponent("tally-hook", isDirectory: false)
+    }
+
+    public static func sampleEmitCommand(binaryPath: String = defaultHookBinaryURL().path) -> String {
+        "\"\(binaryPath)\" emit --agent custom --phase needs_attention --title \"构建任务\" --message \"等待确认\" --cwd \"$PWD\""
+    }
+
+    public static func expectedEventNames(for kind: AgentKind) -> [String] {
+        switch kind {
+        case .claudeCode:
+            return ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure"]
+        case .codex:
+            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Stop", "Interrupt"]
+        case .workBuddy:
+            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure"]
+        case .deepSeekHarness:
+            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "SubagentStop"]
+        case .antigravity:
+            return ["SessionStart", "PreInvocation", "PreToolUse", "Stop"]
+        case .geminiCLI:
+            return ["BeforeAgent", "BeforeTool", "Notification", "AfterAgent"]
+        case .cursor:
+            return ["beforeSubmitPrompt", "beforeShellExecution", "beforeMCPExecution", "stop"]
+        case .cline:
+            return ["TaskStart", "UserPromptSubmit", "PreToolUse", "TaskComplete", "TaskCancel"]
+        case .openCode:
+            return ["permission.asked", "question.asked", "session.idle", "session.error", "session.status"]
+        case .copilotCLI:
+            return ["sessionStart", "userPromptSubmitted", "preToolUse", "permissionRequest", "errorOccurred", "sessionEnd"]
+        case .kimiCode:
+            return ["UserPromptSubmit", "PreToolUse", "Notification", "Stop", "StopFailure"]
+        case .qoder:
+            return ["UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+        case .qwenCode:
+            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+        case .iFlow:
+            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+        case .augment:
+            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+        case .windsurf:
+            return ["post_response", "pre_run_command", "pre_prompt"]
+        case .trae:
+            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+        case .factoryDroid:
+            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+        case .kiro:
+            return ["userPromptSubmit", "preToolUse", "agentStop"]
+        case .custom:
+            return []
+        }
+    }
+
+    @discardableResult
+    public func autoInstallDetected(disabledAgents: Set<String> = []) -> [AgentKind] {
+        let disabled = Set(disabledAgents.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        var installedNow: [AgentKind] = []
+        for kind in AgentKind.installableCases {
+            guard !disabled.contains(kind.rawValue) else { continue }
+            let status = detectStatus(for: kind)
+            guard status == .available || status == .needsUpdate else { continue }
+            do {
+                try install(kind)
+                if detectStatus(for: kind) == .installed {
+                    installedNow.append(kind)
+                }
+            } catch {
+                continue
+            }
+        }
+        return installedNow
+    }
+
+    public func detectStatus(for kind: AgentKind) -> AgentInstallStatus {
+        guard kind != .custom else { return .available }
+        let fm = FileManager.default
+        if kind == .cline {
+            return detectClineStatus(fileManager: fm)
+        }
+        let primary = primaryConfigURL(for: kind)
+
+        if let text = try? String(contentsOf: primary, encoding: .utf8),
+           text.contains(Self.marker) {
+            if kind == .codex {
+                let tomlText = (try? String(contentsOf: codexConfigTomlURL, encoding: .utf8)) ?? ""
+                let hasFeatures = tomlText.contains("hooks = true") || tomlText.contains("codex_hooks = true")
+                if !hasFeatures {
+                    return .needsUpdate
+                }
+            } else if kind == .deepSeekHarness {
+                let patchText = (try? String(contentsOf: dshCordisPatchURL, encoding: .utf8)) ?? ""
+                if !patchText.contains("tally-agent-hooks") || !patchText.contains(primary.path) {
+                    return .needsUpdate
+                }
+            }
+            guard text.contains(hookBinaryPath) else {
+                return .needsUpdate
+            }
+            for evName in Self.expectedEventNames(for: kind) {
+                let markerToken = kind == .openCode ? "\"\(evName)\"" : "--event \(evName)"
+                if !text.contains(markerToken) {
+                    return .needsUpdate
+                }
+            }
+            return .installed
+        }
+
+        let dirExists = fm.fileExists(atPath: configDirectoryURL(for: kind).path)
+        let extraDetected = extraAgentDetected(for: kind, fileManager: fm)
+        let cliDetected = hasCLIExecutable(for: kind)
+        return (dirExists || extraDetected || cliDetected) ? .available : .notDetected
+    }
+
+    private func detectClineStatus(fileManager fm: FileManager) -> AgentInstallStatus {
+        let hooksDir = configDirectoryURL(for: .cline)
+        var tallyManagedCount = 0
+        var missingCount = 0
+        var needsUpdate = false
+
+        for evName in Self.expectedEventNames(for: .cline) {
+            let scriptURL = hooksDir.appendingPathComponent(evName, isDirectory: false)
+            if let text = try? String(contentsOf: scriptURL, encoding: .utf8) {
+                if text.contains(Self.marker) {
+                    tallyManagedCount += 1
+                    if !text.contains(hookBinaryPath) || !fm.isExecutableFile(atPath: scriptURL.path) {
+                        needsUpdate = true
+                    }
+                }
+            } else {
+                missingCount += 1
+            }
+        }
+
+        if tallyManagedCount > 0 {
+            return (needsUpdate || missingCount > 0) ? .needsUpdate : .installed
+        }
+        let dirExists = fm.fileExists(atPath: hooksDir.path)
+        let extra = extraAgentDetected(for: .cline, fileManager: fm)
+        let cli = hasCLIExecutable(for: .cline)
+        return (dirExists || extra || cli) ? .available : .notDetected
+    }
+
+    private func extraAgentDetected(for kind: AgentKind, fileManager fm: FileManager) -> Bool {
+        switch kind {
+        case .antigravity:
+            if fm.fileExists(atPath: homeDirectory.appendingPathComponent(".gemini/antigravity", isDirectory: true).path) {
+                return true
+            }
+            return fileExistsOverride == nil && fm.fileExists(atPath: "/Applications/Antigravity.app")
+        case .workBuddy:
+            return fileExistsOverride == nil && fm.fileExists(atPath: "/Applications/WorkBuddy.app")
+        case .deepSeekHarness:
+            return fileExistsOverride == nil && fm.fileExists(atPath: "/Applications/DeepSeek Harness.app")
+        case .cline:
+            if fm.fileExists(atPath: homeDirectory.appendingPathComponent("Documents/Cline", isDirectory: true).path) ||
+                fm.fileExists(atPath: homeDirectory.appendingPathComponent(".cline", isDirectory: true).path) {
+                return true
+            }
+            let vscodeCline = homeDirectory.appendingPathComponent("Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev", isDirectory: true)
+            return fileExistsOverride == nil && fm.fileExists(atPath: vscodeCline.path)
+        default:
+            return false
+        }
+    }
+
+    public func install(_ kind: AgentKind) throws {
+        guard kind != .custom else { return }
+        switch kind {
+        case .claudeCode:
+            try installMatcherHooksJSON(
+                at: primaryConfigURL(for: .claudeCode),
+                agent: .claudeCode,
+                events: [
+                    ("UserPromptSubmit", ""),
+                    ("PreToolUse", "*"),
+                    ("PermissionRequest", ""),
+                    ("Notification", ""),
+                    ("Stop", ""),
+                    ("StopFailure", "")
+                ],
+                includeTimeout: false,
+                useEventNamePrefix: false
+            )
+        case .codex:
+            try installMatcherHooksJSON(
+                at: primaryConfigURL(for: .codex),
+                agent: .codex,
+                events: [
+                    ("SessionStart", nil),
+                    ("UserPromptSubmit", nil),
+                    ("PreToolUse", nil),
+                    ("PermissionRequest", nil),
+                    ("Stop", nil),
+                    ("Interrupt", nil)
+                ],
+                includeTimeout: false,
+                useEventNamePrefix: false
+            )
+            try installCodexFeatureFlag(at: codexConfigTomlURL)
+        case .workBuddy:
+            try installMatcherHooksJSON(
+                at: primaryConfigURL(for: .workBuddy),
+                agent: .workBuddy,
+                events: [
+                    ("SessionStart", nil),
+                    ("UserPromptSubmit", nil),
+                    ("PreToolUse", "*"),
+                    ("PermissionRequest", nil),
+                    ("Notification", nil),
+                    ("Stop", nil),
+                    ("StopFailure", nil)
+                ],
+                includeTimeout: false,
+                useEventNamePrefix: false
+            )
+        case .deepSeekHarness:
+            let hooksURL = primaryConfigURL(for: .deepSeekHarness)
+            try installMatcherHooksJSON(
+                at: hooksURL,
+                agent: .deepSeekHarness,
+                events: [
+                    ("SessionStart", nil),
+                    ("UserPromptSubmit", nil),
+                    ("PreToolUse", nil),
+                    ("Stop", nil),
+                    ("SubagentStop", nil)
+                ],
+                includeTimeout: false,
+                useEventNamePrefix: false
+            )
+            try installDeepSeekCordisPatch(at: dshCordisPatchURL, hooksFilePath: hooksURL.path)
+        case .geminiCLI:
+            try installMatcherHooksJSON(
+                at: primaryConfigURL(for: .geminiCLI),
+                agent: .geminiCLI,
+                events: [
+                    ("BeforeAgent", "*"),
+                    ("BeforeTool", "*"),
+                    ("Notification", "*"),
+                    ("AfterAgent", "*")
+                ],
+                includeTimeout: true,
+                useEventNamePrefix: true
+            )
+        case .cursor:
+            try installCursorHooksJSON(at: primaryConfigURL(for: .cursor))
+        case .cline:
+            try installClineHookScripts(in: configDirectoryURL(for: .cline))
+        case .openCode:
+            try writeOpenCodePlugin(at: primaryConfigURL(for: .openCode))
+        case .copilotCLI:
+            try writeCopilotHookFile(at: primaryConfigURL(for: .copilotCLI))
+        case .kimiCode:
+            try installTOMLHooks(
+                at: primaryConfigURL(for: .kimiCode),
+                agent: .kimiCode,
+                events: Self.expectedEventNames(for: .kimiCode)
+            )
+        case .qoder:
+            try installEventArrayHooksJSON(
+                at: primaryConfigURL(for: .qoder),
+                agent: .qoder,
+                events: Self.expectedEventNames(for: .qoder)
+            )
+        case .qwenCode:
+            try installMatcherHooksJSON(
+                at: primaryConfigURL(for: .qwenCode),
+                agent: .qwenCode,
+                events: [
+                    ("SessionStart", nil),
+                    ("UserPromptSubmit", nil),
+                    ("PreToolUse", ".*"),
+                    ("Notification", nil),
+                    ("Stop", nil)
+                ],
+                includeTimeout: false,
+                useEventNamePrefix: false
+            )
+        case .iFlow:
+            try installMatcherHooksJSON(
+                at: primaryConfigURL(for: .iFlow),
+                agent: .iFlow,
+                events: [
+                    ("SessionStart", nil),
+                    ("UserPromptSubmit", nil),
+                    ("PreToolUse", "*"),
+                    ("Notification", nil),
+                    ("Stop", nil)
+                ],
+                includeTimeout: false,
+                useEventNamePrefix: false
+            )
+        case .augment:
+            try installMatcherHooksJSON(
+                at: primaryConfigURL(for: .augment),
+                agent: .augment,
+                events: [
+                    ("SessionStart", nil),
+                    ("UserPromptSubmit", nil),
+                    ("PreToolUse", "*"),
+                    ("Notification", nil),
+                    ("Stop", nil)
+                ],
+                includeTimeout: false,
+                useEventNamePrefix: false
+            )
+        case .windsurf:
+            try installWindsurfHooksJSON(at: primaryConfigURL(for: .windsurf))
+        case .antigravity:
+            try installAntigravityHooksJSON(at: primaryConfigURL(for: .antigravity))
+        case .trae:
+            try installMatcherHooksJSON(
+                at: primaryConfigURL(for: .trae),
+                agent: .trae,
+                events: [
+                    ("SessionStart", nil),
+                    ("UserPromptSubmit", nil),
+                    ("PreToolUse", "*"),
+                    ("Notification", nil),
+                    ("Stop", nil)
+                ],
+                includeTimeout: false,
+                useEventNamePrefix: false
+            )
+        case .factoryDroid:
+            try installMatcherHooksJSON(
+                at: primaryConfigURL(for: .factoryDroid),
+                agent: .factoryDroid,
+                events: [
+                    ("SessionStart", ""),
+                    ("UserPromptSubmit", ""),
+                    ("PreToolUse", "*"),
+                    ("Notification", ""),
+                    ("Stop", "")
+                ],
+                includeTimeout: false,
+                useEventNamePrefix: false
+            )
+        case .kiro:
+            try writeKiroHookFile(at: primaryConfigURL(for: .kiro))
+        case .custom:
+            break
+        }
+    }
+
+    public func uninstall(_ kind: AgentKind) throws {
+        guard kind != .custom else { return }
+        switch kind {
+        case .claudeCode, .workBuddy, .geminiCLI, .qwenCode, .iFlow, .augment, .trae, .factoryDroid:
+            try removeTaggedMatcherEntriesJSON(at: primaryConfigURL(for: kind))
+        case .codex:
+            try removeTaggedMatcherEntriesJSON(at: primaryConfigURL(for: .codex))
+            try removeManagedTOMLBlock(at: codexConfigTomlURL)
+        case .deepSeekHarness:
+            try removeManagedTOMLBlock(at: dshCordisPatchURL)
+            let hooksURL = primaryConfigURL(for: .deepSeekHarness)
+            if FileManager.default.fileExists(atPath: hooksURL.path) {
+                try FileManager.default.removeItem(at: hooksURL)
+            }
+        case .cline:
+            try removeClineHookScripts(in: configDirectoryURL(for: .cline))
+        case .antigravity:
+            try removeAntigravityHooksJSON(at: primaryConfigURL(for: .antigravity))
+        case .cursor:
+            try removeCursorEntriesJSON(at: primaryConfigURL(for: .cursor))
+        case .openCode, .copilotCLI, .kiro:
+            let url = primaryConfigURL(for: kind)
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        case .kimiCode:
+            try removeManagedTOMLBlock(at: primaryConfigURL(for: .kimiCode))
+        case .qoder:
+            try removeEventArrayEntriesJSON(at: primaryConfigURL(for: .qoder))
+        case .windsurf:
+            try removeWindsurfEntriesJSON(at: primaryConfigURL(for: .windsurf))
+        case .custom:
+            break
+        }
+    }
+
+    // MARK: - Path Resolution
+
+    private var codexConfigTomlURL: URL {
+        homeDirectory.appendingPathComponent(".codex", isDirectory: true).appendingPathComponent("config.toml")
+    }
+
+    private var dshCordisPatchURL: URL {
+        homeDirectory.appendingPathComponent(".dsh", isDirectory: true).appendingPathComponent("cordis.patch.yml")
+    }
+
+    public func configDirectoryURL(for kind: AgentKind) -> URL {
+        switch kind {
+        case .claudeCode: return homeDirectory.appendingPathComponent(".claude", isDirectory: true)
+        case .codex: return homeDirectory.appendingPathComponent(".codex", isDirectory: true)
+        case .workBuddy: return homeDirectory.appendingPathComponent(".workbuddy", isDirectory: true)
+        case .deepSeekHarness: return homeDirectory.appendingPathComponent(".dsh", isDirectory: true)
+        case .antigravity: return homeDirectory.appendingPathComponent(".gemini/config", isDirectory: true)
+        case .geminiCLI: return homeDirectory.appendingPathComponent(".gemini", isDirectory: true)
+        case .cursor: return homeDirectory.appendingPathComponent(".cursor", isDirectory: true)
+        case .cline: return homeDirectory.appendingPathComponent("Documents/Cline/Hooks", isDirectory: true)
+        case .openCode: return homeDirectory.appendingPathComponent(".config/opencode", isDirectory: true)
+        case .copilotCLI: return homeDirectory.appendingPathComponent(".copilot", isDirectory: true)
+        case .kimiCode: return homeDirectory.appendingPathComponent(".kimi-code", isDirectory: true)
+        case .qoder: return homeDirectory.appendingPathComponent(".qoder", isDirectory: true)
+        case .qwenCode: return homeDirectory.appendingPathComponent(".qwen", isDirectory: true)
+        case .iFlow: return homeDirectory.appendingPathComponent(".iflow", isDirectory: true)
+        case .augment: return homeDirectory.appendingPathComponent(".augment", isDirectory: true)
+        case .windsurf: return homeDirectory.appendingPathComponent(".codeium/windsurf", isDirectory: true)
+        case .trae: return homeDirectory.appendingPathComponent(".trae", isDirectory: true)
+        case .factoryDroid: return homeDirectory.appendingPathComponent(".factory", isDirectory: true)
+        case .kiro: return homeDirectory.appendingPathComponent(".kiro", isDirectory: true)
+        case .custom: return homeDirectory
+        }
+    }
+
+    public func primaryConfigURL(for kind: AgentKind) -> URL {
+        let dir = configDirectoryURL(for: kind)
+        switch kind {
+        case .claudeCode, .workBuddy, .geminiCLI, .qwenCode, .iFlow, .augment, .factoryDroid:
+            return dir.appendingPathComponent("settings.json")
+        case .codex, .antigravity, .cursor, .qoder, .windsurf, .trae:
+            return dir.appendingPathComponent("hooks.json")
+        case .deepSeekHarness:
+            return dir.appendingPathComponent("tally-hooks.json")
+        case .cline:
+            return dir.appendingPathComponent("TaskComplete")
+        case .openCode: return dir.appendingPathComponent("plugins/tally-hook.js")
+        case .copilotCLI: return dir.appendingPathComponent("hooks/tally-hook.json")
+        case .kiro: return dir.appendingPathComponent("hooks/tally-hook.json")
+        case .kimiCode: return dir.appendingPathComponent("config.toml")
+        case .custom: return dir
+        }
+    }
+
+    private func hasCLIExecutable(for kind: AgentKind) -> Bool {
+        let binaryName: String
+        switch kind {
+        case .claudeCode: binaryName = "claude"
+        case .codex: binaryName = "codex"
+        case .workBuddy: binaryName = "workbuddy"
+        case .deepSeekHarness: binaryName = "dsh"
+        case .antigravity: binaryName = "agy"
+        case .geminiCLI: binaryName = "gemini"
+        case .cursor: binaryName = "cursor"
+        case .cline: binaryName = "cline"
+        case .openCode: binaryName = "opencode"
+        case .copilotCLI: binaryName = "copilot"
+        case .kimiCode: binaryName = "kimi"
+        case .qoder: binaryName = "qoder"
+        case .qwenCode: binaryName = "qwen"
+        case .iFlow: binaryName = "iflow"
+        case .augment: binaryName = "auggie"
+        case .windsurf: binaryName = "windsurf"
+        case .trae: binaryName = "trae"
+        case .factoryDroid: binaryName = "droid"
+        case .kiro: binaryName = "kiro"
+        case .custom: return false
+        }
+        if let override = fileExistsOverride {
+            return override(binaryName)
+        }
+        let fm = FileManager.default
+        let searchDirs = [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            homeDirectory.appendingPathComponent(".local/bin").path,
+            homeDirectory.appendingPathComponent(".npm-global/bin").path,
+            "/Applications/Cursor.app/Contents/Resources/app/bin",
+            "/Applications/Windsurf.app/Contents/Resources/app/bin",
+            "/Applications/Antigravity.app/Contents/Resources/app/bin"
+        ]
+        return searchDirs.contains { fm.isExecutableFile(atPath: "\($0)/\(binaryName)") }
+    }
+
+    private func commandString(agent: AgentKind, event: String, forceStdoutJSON: Bool? = nil) -> String {
+        let escapedPath = hookBinaryPath.replacingOccurrences(of: "\"", with: "\\\"")
+        let useStdout = forceStdoutJSON ?? agent.expectsStdoutJSON
+        let stdoutFlag = useStdout ? " --json-stdout" : ""
+        return "\"\(escapedPath)\" --agent \(agent.rawValue) --event \(event)\(stdoutFlag)"
+    }
+
+    // Antigravity: root["tally-hook"] = { SessionStart: [...], PreInvocation: [...], PreToolUse: [{ matcher, hooks }], Stop: [...] }
+    private func installAntigravityHooksJSON(at url: URL) throws {
+        var root = try readJSONObject(at: url)
+        root[Self.marker] = [
+            "SessionStart": [
+                [
+                    "type": "command",
+                    "command": commandString(agent: .antigravity, event: "SessionStart", forceStdoutJSON: true),
+                    "timeout": 5
+                ]
+            ],
+            "PreInvocation": [
+                [
+                    "type": "command",
+                    "command": commandString(agent: .antigravity, event: "PreInvocation", forceStdoutJSON: true),
+                    "timeout": 5
+                ]
+            ],
+            "PreToolUse": [
+                [
+                    "matcher": "*",
+                    "hooks": [
+                        [
+                            "type": "command",
+                            "command": commandString(agent: .antigravity, event: "PreToolUse", forceStdoutJSON: false),
+                            "timeout": 5
+                        ]
+                    ]
+                ]
+            ],
+            "Stop": [
+                [
+                    "type": "command",
+                    "command": commandString(agent: .antigravity, event: "Stop", forceStdoutJSON: true),
+                    "timeout": 5
+                ]
+            ]
+        ]
+        try writeJSONObject(root, to: url)
+    }
+
+    private func removeAntigravityHooksJSON(at url: URL) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        var root = try readJSONObject(at: url)
+        guard root[Self.marker] != nil else { return }
+        root.removeValue(forKey: Self.marker)
+        try writeJSONObject(root, to: url)
+    }
+
+    // Kiro: { version: "v1", hooks: [ { name, enabled: true, when: { type }, then: { type: "command", command } } ] }
+    private func writeKiroHookFile(at url: URL) throws {
+        let payload: [String: Any] = [
+            "version": "v1",
+            "hooks": Self.expectedEventNames(for: .kiro).map { eventName in
+                [
+                    "name": "\(Self.marker)-\(eventName)",
+                    "enabled": true,
+                    "when": ["type": eventName],
+                    "then": [
+                        "type": "command",
+                        "command": commandString(agent: .kiro, event: eventName, forceStdoutJSON: false)
+                    ]
+                ] as [String: Any]
+            }
+        ]
+        try writeJSONObject(payload, to: url)
+    }
+
+    // MARK: - JSON Helpers
+
+    private func readJSONObject(at url: URL) throws -> [String: Any] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        let data = try Data(contentsOf: url)
+        if data.isEmpty { return [:] }
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw NSError(
+                domain: "app.tally.agenthooks",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "配置文件不是有效的 JSON 对象：\(url.lastPathComponent)"]
+            )
+        }
+        return obj
+    }
+
+    private func backupIfNeeded(_ url: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard fm.fileExists(atPath: url.path) else { return }
+        let backupURL = url.appendingPathExtension("tally.bak")
+        if !fm.fileExists(atPath: backupURL.path) {
+            try fm.copyItem(at: url, to: backupURL)
+        }
+    }
+
+    private func writeJSONObject(_ obj: [String: Any], to url: URL) throws {
+        try backupIfNeeded(url)
+        let data = try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        try data.write(to: url, options: .atomic)
+    }
+
+    private func containsMarker(_ item: Any) -> Bool {
+        if let dict = item as? [String: Any] {
+            for (_, v) in dict {
+                if containsMarker(v) { return true }
+            }
+        } else if let arr = item as? [Any] {
+            return arr.contains { containsMarker($0) }
+        } else if let str = item as? String {
+            return str.contains(Self.marker)
+        }
+        return false
+    }
+
+    // Claude / Codex / Gemini style: root["hooks"][EventName] = [ { matcher?, hooks: [ { type: "command", command: ... } ] } ]
+    private func installMatcherHooksJSON(
+        at url: URL,
+        agent: AgentKind,
+        events: [(name: String, matcher: String?)],
+        includeTimeout: Bool,
+        useEventNamePrefix: Bool
+    ) throws {
+        var root = try readJSONObject(at: url)
+        var hooksMap = (root["hooks"] as? [String: Any]) ?? [:]
+
+        for (eventName, matcher) in events {
+            var entries = (hooksMap[eventName] as? [[String: Any]]) ?? []
+            entries.removeAll { containsMarker($0) }
+
+            var leaf: [String: Any] = [
+                "type": "command",
+                "command": commandString(agent: agent, event: eventName)
+            ]
+            if useEventNamePrefix {
+                leaf["name"] = "\(Self.marker)-\(eventName)"
+            }
+            if includeTimeout {
+                leaf["timeout"] = 5000
+            }
+
+            var wrapper: [String: Any] = ["hooks": [leaf]]
+            if let matcher {
+                wrapper["matcher"] = matcher
+            }
+            entries.append(wrapper)
+            hooksMap[eventName] = entries
+        }
+
+        root["hooks"] = hooksMap
+        try writeJSONObject(root, to: url)
+    }
+
+    private func removeTaggedMatcherEntriesJSON(at url: URL) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        var root = try readJSONObject(at: url)
+        guard var hooksMap = root["hooks"] as? [String: Any] else { return }
+
+        for key in Array(hooksMap.keys) {
+            guard var entries = hooksMap[key] as? [[String: Any]] else { continue }
+            entries.removeAll { containsMarker($0) }
+            if entries.isEmpty {
+                hooksMap.removeValue(forKey: key)
+            } else {
+                hooksMap[key] = entries
+            }
+        }
+
+        if hooksMap.isEmpty {
+            root.removeValue(forKey: "hooks")
+        } else {
+            root["hooks"] = hooksMap
+        }
+        try writeJSONObject(root, to: url)
+    }
+
+    // Cursor: { version: 1, hooks: { beforeSubmitPrompt, beforeShellExecution, beforeMCPExecution, stop } }
+    private func installCursorHooksJSON(at url: URL) throws {
+        var root = try readJSONObject(at: url)
+        if root["version"] == nil { root["version"] = 1 }
+        var hooksMap = (root["hooks"] as? [String: Any]) ?? [:]
+        for eventName in Self.expectedEventNames(for: .cursor) {
+            var entries = (hooksMap[eventName] as? [[String: Any]]) ?? []
+            entries.removeAll { containsMarker($0) }
+            entries.append(["command": commandString(agent: .cursor, event: eventName)])
+            hooksMap[eventName] = entries
+        }
+        root["hooks"] = hooksMap
+        try writeJSONObject(root, to: url)
+    }
+
+    private func removeCursorEntriesJSON(at url: URL) throws {
+        try removeTaggedMatcherEntriesJSON(at: url)
+    }
+
+    // Windsurf: { hooks: { post_response: [{ name, command, enabled }], pre_run_command: [...] } }
+    private func installWindsurfHooksJSON(at url: URL) throws {
+        var root = try readJSONObject(at: url)
+        var hooksMap = (root["hooks"] as? [String: Any]) ?? [:]
+        for eventName in ["post_response", "pre_run_command", "pre_prompt"] {
+            var entries = (hooksMap[eventName] as? [[String: Any]]) ?? []
+            entries.removeAll { containsMarker($0) }
+            entries.append([
+                "name": "\(Self.marker)-\(eventName)",
+                "command": commandString(agent: .windsurf, event: eventName),
+                "enabled": true
+            ])
+            hooksMap[eventName] = entries
+        }
+        root["hooks"] = hooksMap
+        try writeJSONObject(root, to: url)
+    }
+
+    private func removeWindsurfEntriesJSON(at url: URL) throws {
+        try removeTaggedMatcherEntriesJSON(at: url)
+    }
+
+    // Qoder: { hooks: [ { event, type: "command", command } ] }
+    private func installEventArrayHooksJSON(at url: URL, agent: AgentKind, events: [String]) throws {
+        var root = try readJSONObject(at: url)
+        var hooksList = (root["hooks"] as? [[String: Any]]) ?? []
+        hooksList.removeAll { containsMarker($0) }
+        for eventName in events {
+            hooksList.append([
+                "event": eventName,
+                "type": "command",
+                "command": commandString(agent: agent, event: eventName)
+            ])
+        }
+        root["hooks"] = hooksList
+        try writeJSONObject(root, to: url)
+    }
+
+    private func removeEventArrayEntriesJSON(at url: URL) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        var root = try readJSONObject(at: url)
+        guard var hooksList = root["hooks"] as? [[String: Any]] else { return }
+        hooksList.removeAll { containsMarker($0) }
+        if hooksList.isEmpty {
+            root.removeValue(forKey: "hooks")
+        } else {
+            root["hooks"] = hooksList
+        }
+        try writeJSONObject(root, to: url)
+    }
+
+    // MARK: - Standalone Drop-in Plugins / Hooks
+
+    private func writeOpenCodePlugin(at url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let escapedBinary = hookBinaryPath
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let js = """
+        // Auto-managed by Tally (tally-hook). Safe to remove cleanly from Tally Settings.
+        import { spawnSync } from "node:child_process";
+
+        const HOOK_BIN = "\(escapedBinary)";
+        const TRACKED = new Set(["permission.asked", "question.asked", "session.idle", "session.error", "session.status"]);
+
+        export const TallyHookPlugin = async () => {
+          return {
+            event: async ({ event }) => {
+              if (!event || !TRACKED.has(event.type)) return;
+              try {
+                spawnSync(HOOK_BIN, ["--agent", "opencode", "--event", event.type, "--cwd", process.cwd()], {
+                  input: JSON.stringify(event),
+                  timeout: 450,
+                  stdio: ["pipe", "ignore", "ignore"],
+                  windowsHide: true,
+                });
+              } catch {}
+            },
+          };
+        };
+        """
+        try js.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private func writeCopilotHookFile(at url: URL) throws {
+        let payload: [String: Any] = [
+            "version": "1",
+            "hooks": Self.expectedEventNames(for: .copilotCLI).map { eventName in
+                [
+                    "event": eventName,
+                    "command": commandString(agent: .copilotCLI, event: eventName)
+                ]
+            }
+        ]
+        try writeJSONObject(payload, to: url)
+    }
+
+    private func installClineHookScripts(in dir: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        for evName in Self.expectedEventNames(for: .cline) {
+            let scriptURL = dir.appendingPathComponent(evName, isDirectory: false)
+            if fm.fileExists(atPath: scriptURL.path) {
+                let existing = (try? String(contentsOf: scriptURL, encoding: .utf8)) ?? ""
+                if !existing.contains(Self.marker) {
+                    continue
+                }
+            }
+            let cmd = commandString(agent: .cline, event: evName, forceStdoutJSON: false)
+            let script = """
+            #!/bin/sh
+            # Auto-managed by Tally (tally-hook). Safe to remove from Tally Settings.
+            \(cmd) >/dev/null 2>&1 || true
+            printf '{"cancel":false}\\n'
+            """
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: scriptURL.path)
+        }
+    }
+
+    private func removeClineHookScripts(in dir: URL) throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir.path) else { return }
+        for evName in Self.expectedEventNames(for: .cline) {
+            let scriptURL = dir.appendingPathComponent(evName, isDirectory: false)
+            guard fm.fileExists(atPath: scriptURL.path) else { continue }
+            if let text = try? String(contentsOf: scriptURL, encoding: .utf8), text.contains(Self.marker) {
+                try fm.removeItem(at: scriptURL)
+            }
+        }
+    }
+
+    private func installDeepSeekCordisPatch(at url: URL, hooksFilePath: String) throws {
+        let fm = FileManager.default
+        let existing = fm.fileExists(atPath: url.path) ? (try String(contentsOf: url, encoding: .utf8)) : ""
+        try backupIfNeeded(url)
+
+        var cleaned = stripManagedBlock(existing)
+        let yamlPath = hooksFilePath.replacingOccurrences(of: "'", with: "''")
+        let block = """
+        \(Self.tomlBeginMarker)
+        - insert:
+            - id: tally-agent-hooks
+              name: '@deepseek-ai/dsh-hooks-claude-code'
+              config:
+                configPath: '\(yamlPath)'
+        \(Self.tomlEndMarker)
+        """
+        let suffix = (cleaned.isEmpty || cleaned.hasSuffix("\n")) ? "" : "\n"
+        cleaned += "\(suffix)\(block)\n"
+        try cleaned.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    // MARK: - TOML Helpers
+
+    private func installCodexFeatureFlag(at url: URL) throws {
+        let fm = FileManager.default
+        let existing = fm.fileExists(atPath: url.path) ? (try String(contentsOf: url, encoding: .utf8)) : ""
+        try backupIfNeeded(url)
+
+        var cleaned = stripManagedBlock(existing)
+        var lines = cleaned.components(separatedBy: .newlines)
+
+        if let featuresIdx = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "[features]" }) {
+            let sectionEnd = lines[(featuresIdx + 1)...].firstIndex(where: { line in
+                let t = line.trimmingCharacters(in: .whitespaces)
+                return t.hasPrefix("[") && !t.hasPrefix("[[")
+            }) ?? lines.endIndex
+
+            let sectionSlice = lines[(featuresIdx + 1)..<sectionEnd]
+            let alreadyEnabled = sectionSlice.contains { line in
+                let t = line.trimmingCharacters(in: .whitespaces)
+                return !t.hasPrefix("#") && (t.hasPrefix("hooks") || t.hasPrefix("codex_hooks")) && t.contains("true")
+            }
+            if !alreadyEnabled {
+                let managed = [Self.tomlBeginMarker, "hooks = true", Self.tomlEndMarker]
+                lines.insert(contentsOf: managed, at: featuresIdx + 1)
+            }
+            cleaned = lines.joined(separator: "\n")
+        } else {
+            let suffix = (cleaned.isEmpty || cleaned.hasSuffix("\n")) ? "" : "\n"
+            cleaned += "\(suffix)\n\(Self.tomlBeginMarker)\n[features]\nhooks = true\n\(Self.tomlEndMarker)\n"
+        }
+
+        try cleaned.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private func installTOMLHooks(at url: URL, agent: AgentKind, events: [String]) throws {
+        let fm = FileManager.default
+        let existing = fm.fileExists(atPath: url.path) ? (try String(contentsOf: url, encoding: .utf8)) : ""
+        try backupIfNeeded(url)
+
+        var cleaned = stripManagedBlock(existing)
+        let blocks = events.map { eventName -> String in
+            let cmd = commandString(agent: agent, event: eventName).replacingOccurrences(of: "\"", with: "\\\"")
+            return """
+            [[hooks]]
+            event = "\(eventName)"
+            command = "\(cmd)"
+            timeout = 3000
+            """
+        }.joined(separator: "\n\n")
+
+        let suffix = (cleaned.isEmpty || cleaned.hasSuffix("\n")) ? "" : "\n"
+        cleaned += "\(suffix)\n\(Self.tomlBeginMarker)\n\(blocks)\n\(Self.tomlEndMarker)\n"
+        try cleaned.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private func removeManagedTOMLBlock(at url: URL) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let existing = try String(contentsOf: url, encoding: .utf8)
+        let stripped = stripManagedBlock(existing)
+        if stripped != existing {
+            try stripped.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+
+    private func stripManagedBlock(_ content: String) -> String {
+        let lines = content.components(separatedBy: .newlines)
+        var kept: [String] = []
+        var skipping = false
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == Self.tomlBeginMarker {
+                skipping = true
+                continue
+            }
+            if trimmed == Self.tomlEndMarker {
+                skipping = false
+                continue
+            }
+            if !skipping {
+                kept.append(line)
+            }
+        }
+        return kept.joined(separator: "\n")
+    }
+}

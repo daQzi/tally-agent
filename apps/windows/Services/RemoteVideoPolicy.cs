@@ -1,0 +1,84 @@
+using System;
+using System.Runtime.InteropServices;
+
+namespace DingPin.Windows.Services;
+
+internal static class RemoteVideoPolicy
+{
+    // Zero and omitted fields are both automatic, independently of the other limits.
+    internal static int Limit(uint? value, int automatic, int min, int max) =>
+        value is null or 0 ? automatic : (int)Math.Clamp(value.Value, (uint)min, (uint)max);
+
+    internal static (int Width, int Height) EncodeSize(int width, int height, int longEdge)
+    {
+        var edge = Math.Max(width, height);
+        if (longEdge <= 0 || longEdge >= edge) return (width & ~1, height & ~1);
+        int Scale(int size) => Math.Max(16, (int)Math.Round(size * (double)longEdge / edge) & ~1);
+        return (Scale(width), Scale(height));
+    }
+
+    internal static float InputFraction(float? coordinate, float extent, bool logical) =>
+        coordinate is float value && float.IsFinite(value)
+            ? Math.Clamp(logical && extent > 0 ? value / extent : value, 0f, 1f)
+            : 0.5f;
+}
+
+// Downscale into a separate packed BGRA surface: the capture backend may reuse
+// the previous unscaled frame on DP_CAPTURE_UNCHANGED. Cache the horizontal map.
+internal sealed class RemoteFrameScaler
+{
+    private byte[] _output = Array.Empty<byte>();
+    private int[] _columns = Array.Empty<int>();
+    private int _sourceWidth;
+
+    public byte[] Scale(byte[] bgra, int width, int height, int targetW, int targetH)
+    {
+        // Odd window dimensions only need a one-pixel crop. Preserve the GPU
+        // upload's packed stride without filtering an otherwise full-size frame.
+        if (width == targetW && height - targetH <= 1) return bgra;
+        var length = checked(targetW * targetH * 4);
+        if (_output.Length < length) _output = new byte[length];
+        if (width - targetW == 1 && height - targetH <= 1)
+        {
+            for (var y = 0; y < targetH; y++)
+                Buffer.BlockCopy(bgra, y * width * 4, _output, y * targetW * 4, targetW * 4);
+            return _output;
+        }
+        if (_sourceWidth != width || _columns.Length != targetW)
+        {
+            _sourceWidth = width;
+            _columns = new int[targetW];
+            for (var x = 0; x < targetW; x++) _columns[x] = Position(x, width, targetW);
+        }
+        var src = MemoryMarshal.Cast<byte, uint>(bgra);
+        var dst = MemoryMarshal.Cast<byte, uint>(_output);
+        for (var y = 0; y < targetH; y++)
+        {
+            var sy = Position(y, height, targetH);
+            var row = (sy >> 8) * width;
+            var next = Math.Min(row + width, (height - 1) * width);
+            for (var x = 0; x < targetW; x++)
+            {
+                var sx = _columns[x];
+                var col = sx >> 8;
+                var right = Math.Min(col + 1, width - 1);
+                var top = Blend(src[row + col], src[row + right], (uint)sx & 255);
+                var bottom = Blend(src[next + col], src[next + right], (uint)sx & 255);
+                dst[y * targetW + x] = Blend(top, bottom, (uint)sy & 255);
+            }
+        }
+        return _output;
+    }
+
+    private static int Position(int pixel, int source, int target) =>
+        (int)(((2L * pixel + 1) * source * 128) / target) - 128;
+
+    // Interpolate two independent pairs of 8-bit channels in fixed point.
+    private static uint Blend(uint a, uint b, uint weight)
+    {
+        const uint mask = 0x00ff00ff;
+        var rb = (a & mask) * (256 - weight) + (b & mask) * weight;
+        var ga = ((a >> 8) & mask) * (256 - weight) + ((b >> 8) & mask) * weight;
+        return ((rb >> 8) & mask) | (ga & (mask << 8));
+    }
+}

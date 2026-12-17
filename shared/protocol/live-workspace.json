@@ -1,0 +1,59 @@
+{
+  "allowControl": true,
+  "hostScreenLocked": false,
+  "keepAwakeActive": false,
+  "pins": [],
+  "follows": [
+    {"id":"8ac30558-2588-4229-a14e-066d67817844", "bundleID":"com.tencent.xinWeChat", "appName":"微信", "template":"重要消息", "paused":false, "canRequest":true},
+    {"id":"34307f18-3d88-467b-9f41-6a4c4ccf0088", "bundleID":"com.tencent.xinWeChat", "appName":"微信", "template":"客户跟进", "paused":true}
+  ],
+  "watchRules": {
+    "review": {
+      "errorAnomalyEnabled": false,
+      "awaitingConfirmationEnabled": false,
+      "numericOrKeywordEnabled": true,
+      "keyword": "BUILD FAILED",
+      "idleCompletionEnabled": false,
+      "aiVisionEnabled": false,
+      "aiPrompt": "",
+      "hasAnyActiveRule": true,
+      "strategyPreset": "meetingScreen",
+      "watchSkillName": "",
+      "watchSkillAutoMatched": false,
+      "categoryBadge": "",
+      "availableWatchSkills": [],
+      "watchQuickChips": [],
+      "timelineItems": [],
+      "live": {
+        "task": "会议纪要",
+        "trigger": "点名时接话",
+        "name": "小陈",
+        "agent": true,
+        "shared": true,
+        "endOnly": false,
+        "prompt": "小陈，周五能交付吗？",
+        "suggestion": "我先核对发布记录。",
+        "notes": "待确认：交付时间。",
+        "evidence": "发布计划，第 3 页",
+        "skills": ["项目评审"],
+        "materials": {"a": "发布计划", "b": "旧计划"},
+        "excluded": ["b"],
+        "bot": {
+          "id": "46f88961-485b-4549-9e29-b31a8ba05588",
+          "name": "AI 编程监督员",
+          "status": "已暂停 · 2 窗",
+          "focus": "只看可见会话",
+          "result": "会话有新动态 · 示例任务",
+          "paused": true,
+          "canAsk": false,
+          "canResume": false,
+          "pending": [
+            {"id": "wr-d56480d8-ee47-42b9-b5ae-73055bc2a047", "timestampMs": 100, "kind": "rule", "timeText": "10:30", "headline": "示例任务", "summary": "等待确认", "severity": "info"},
+            {"id": "3b457699-53ed-4ef2-a191-3fad17f3abc4", "timestampMs": 200, "kind": "rule", "timeText": "10:31", "headline": "另一任务", "summary": "构建失败", "severity": "warning"}
+          ],
+          "profiles": {}
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,330 @@
+name: Tally Multi-Platform CI
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tally-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  validate-shared:
+    name: Shared i18n, Brand & Rust Core Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: third_party/openuu
+          key: shared
+
+      - name: Verify 10-language catalogs, versions, and brand hygiene
+        run: |
+          python3 scripts/sync_i18n.py --check
+          python3 scripts/sync_version.py --check
+          python3 scripts/sync_brushed_reel.py --check
+          python3 -c 'import json; json.load(open("shared/brand/theme_tokens.json"))'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: shared/pi/package-lock.json
+
+      - name: Exercise Pi agent with local model fixtures
+        working-directory: shared/pi
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+
+      - name: Run Rust transport core unit tests
+        run: cargo test --manifest-path third_party/openuu/Cargo.toml -p openuu-core
+
+      - name: Run coordinator service unit tests
+        run: |
+          python3 -m pip install --no-cache-dir -r server/coord/requirements.txt
+          python3 -m unittest discover -s server/coord -p 'test_*.py' -v
+
+  build-macos:
+    name: macOS Host (Universal arm64+x64 DMG)
+    needs: validate-shared
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: third_party/openuu
+          key: macos-universal
+
+      - name: Build macOS Universal transport staticlib
+        run: ./scripts/build_transport_core.sh --macos-universal
+
+      - name: Import optional macOS code signing certificate & notarization profile
+        if: env.HAS_MACOS_CERT == 'true'
+        env:
+          HAS_MACOS_CERT: ${{ secrets.MACOS_SIGN_CERT_P12_BASE64 != '' }}
+          MACOS_SIGN_CERT_P12_BASE64: ${{ secrets.MACOS_SIGN_CERT_P12_BASE64 }}
+          MACOS_SIGN_CERT_PASSWORD: ${{ secrets.MACOS_SIGN_CERT_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/tally-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 16)"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          echo "$MACOS_SIGN_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" -P "$MACOS_SIGN_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH" || true
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | xargs)
+          rm -f "$RUNNER_TEMP/cert.p12"
+          if [[ -n "${MACOS_SIGN_IDENTITY:-}" ]]; then
+            echo "CODESIGN_IDENTITY=$MACOS_SIGN_IDENTITY" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "${APPLE_NOTARY_APPLE_ID:-}" && -n "${APPLE_NOTARY_TEAM_ID:-}" && -n "${APPLE_NOTARY_PASSWORD:-}" ]]; then
+            xcrun notarytool store-credentials "tally-notary" \
+              --apple-id "$APPLE_NOTARY_APPLE_ID" \
+              --team-id "$APPLE_NOTARY_TEAM_ID" \
+              --password "$APPLE_NOTARY_PASSWORD"
+            echo "APPLE_NOTARY_PROFILE=tally-notary" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: shared/pi/package-lock.json
+
+      - name: Run macOS unit tests & package Universal DMG + Sparkle ZIP
+        run: |
+          cd apps/macos
+          ./Scripts/run_tests.sh
+          ./Scripts/package_dmg.sh --universal
+          lipo -info build/Tally.app/Contents/MacOS/Tally
+          ARCHS="$(lipo -archs build/Tally.app/Contents/MacOS/Tally)"
+          if [[ "$ARCHS" != *"arm64"* || "$ARCHS" != *"x86_64"* ]]; then
+            echo "ERROR: Universal app missing arm64/x86_64 (got: $ARCHS)" >&2
+            exit 1
+          fi
+          codesign --verify --deep --strict build/Tally.app
+          for arch in arm64 x86_64; do
+            if otool -arch "$arch" -L build/Tally.app/Contents/MacOS/Tally | grep -qi openuu; then
+              echo "ERROR: Unexpected dynamic dependency on openuu ($arch)" >&2
+              exit 1
+            fi
+          done
+
+
+  build-ios:
+    name: iOS Client (Simulator + Unsigned IPA)
+    needs: validate-shared
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim, aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: third_party/openuu
+          key: ios
+
+      - name: Replay iOS first-picture and window-switch events
+        run: ./apps/ios/scripts/test_video_startup.sh
+
+      - name: Build iOS Simulator XCFramework & app
+        run: |
+          cd apps/ios
+          ./scripts/build_ios.sh --simulator
+
+      - name: Build and verify unsigned iPhone/iPad IPA
+        run: ./apps/ios/scripts/build_ios.sh --unsigned-ipa
+
+
+  build-windows:
+    name: Windows Host (C++ Media + .NET 8 WPF)
+    needs: validate-shared
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: third_party/openuu
+          key: windows
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: shared/pi/package-lock.json
+
+      - name: Replay Windows Bot rules and shortcut grants
+        run: dotnet run --project tests/WindowsBots/WindowsBots.csproj
+
+      - name: Build dingpin_transport.dll, dingpin_win_media.dll & publish WPF host
+        shell: pwsh
+        run: |
+          & .\apps\windows\scripts\build.ps1 -Configuration Release -Runtime win-x64
+
+
+  build-android:
+    name: Android Client (NDK + Gradle)
+    needs: validate-shared
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK 35, NDK 28.2.13676358 & CMake 3.22.1
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [[ -z "$SDKMANAGER" ]]; then
+            echo "ERROR: sdkmanager not found under $SDK_ROOT/cmdline-tools" >&2
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;28.2.13676358" \
+            "cmake;3.22.1"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: third_party/openuu
+          key: android
+
+      - name: Build Android transport staticlib & APK
+        env:
+          ANDROID_NDK_VERSION: 28.2.13676358
+          TALLY_KEYSTORE_BASE64: ${{ secrets.TALLY_KEYSTORE_BASE64 }}
+          TALLY_KEYSTORE_PASSWORD: ${{ secrets.TALLY_KEYSTORE_PASSWORD }}
+          TALLY_KEY_ALIAS: ${{ secrets.TALLY_KEY_ALIAS }}
+          TALLY_KEY_PASSWORD: ${{ secrets.TALLY_KEY_PASSWORD }}
+        run: |
+          ./scripts/build_transport_core.sh --android
+          VER="$(grep -E 'versionName\s*=' apps/android/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          VER="${VER:-1.0.0}"
+          mkdir -p dist
+
+          cd apps/android
+          chmod +x gradlew
+          if [[ -n "${TALLY_KEYSTORE_BASE64:-}" && -n "${TALLY_KEYSTORE_PASSWORD:-}" && -n "${TALLY_KEY_ALIAS:-}" && -n "${TALLY_KEY_PASSWORD:-}" ]]; then
+            echo "$TALLY_KEYSTORE_BASE64" | base64 --decode > /tmp/tally-release.jks
+            export TALLY_KEYSTORE_FILE=/tmp/tally-release.jks
+            ./gradlew assembleRelease --no-daemon
+            APK_NAME="Tally-v${VER}-Android-arm64.apk"
+            cp app/build/outputs/apk/release/app-release.apk "../../dist/$APK_NAME"
+            rm -f /tmp/tally-release.jks
+          else
+            ./gradlew assembleDebug --no-daemon
+            APK_NAME="Tally-v${VER}-Android-arm64-debug.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "../../dist/$APK_NAME"
+          fi
+          APK_SIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          APK_CERT="$("$APK_SIGNER" verify --print-certs "../../dist/$APK_NAME" | awk '/^Signer #1 certificate SHA-256 digest:/ { print $NF }')"
+          [[ "$APK_CERT" =~ ^[0-9a-fA-F]{64}$ ]]
+          APK_VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)$/\1/p' app/build.gradle.kts)"
+          [[ "$APK_VERSION_CODE" =~ ^[0-9]+$ ]]
+          printf '{"name":"%s","signer_sha256":"%s","version_code":%s}\n' "$APK_NAME" "$APK_CERT" "$APK_VERSION_CODE" > ../../dist/android-install.json
+          ls -lh ../../dist/
+
+
+  build-web:
+    name: Browser Web Client (WASM)
+    needs: validate-shared
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test Web text input
+        run: node --test apps/web/tests/ime-input.test.mjs
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: third_party/openuu/crates/openuu-web
+          key: web-wasm
+
+      - name: Install wasm-bindgen CLI (0.2.130) & binaryen
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends binaryen
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz" -o /tmp/wasm-bindgen.tar.gz
+          tar -xzf /tmp/wasm-bindgen.tar.gz --strip-components=1 -C "$HOME/.cargo/bin" wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen
+          rm -f /tmp/wasm-bindgen.tar.gz
+          "$HOME/.cargo/bin/wasm-bindgen" --version
+          wasm-opt --version
+
+      - name: Build Tally Web WASM bundle & verify web client assets
+        run: |
+          ./scripts/build_web_client.sh
+          test -s apps/web/pkg/openuu_web.js
+          test -s apps/web/pkg/openuu_web_bg.wasm
+          test -f apps/web/i18n.js
+          mkdir -p dist-web
+          tar --exclude='.DS_Store' -C apps/web -czf dist-web/Tally-Web-Bundle.tar.gz .
+          ls -lh dist-web/

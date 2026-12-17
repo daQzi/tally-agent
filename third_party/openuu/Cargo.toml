@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/openuu-core",
+]
+
+[workspace.package]
+version = "0.8.0"
+edition = "2021"
+license = "MIT"

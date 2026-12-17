@@ -1,0 +1,13 @@
+{
+  "nonce": "connection-2", "serial": 8, "status": "trusted", "fingerprint": "aabbccddeeff", "result": "armed", "busy": false, "customModel": true,
+  "models": ["main", "fast"], "skills": {"review": "报错分析"},
+  "presets": [{"id":"coding", "preset":"coding", "name":"编程监督员", "text":"监督任务", "model":"", "skill":""}],
+  "recipes": [{"id":"recipe", "preset":"coding", "name":"测试结果", "text":"Tests passed", "model":"fast", "skill":"review"}],
+  "windows": [
+    {"id":"from", "name":"Codex · 构建", "run":"task", "active":true, "model":"fast", "skill":"review"},
+    {"id":"to", "name":"浏览器 · 看板", "run":"", "active":true, "model":"", "skill":""}
+  ],
+  "notes": [{"id":"note", "name":"验证", "text":"测试通过"}],
+  "turns": [{"pin":"from", "run":"task", "question":"什么结果？", "answer":"测试通过"}],
+  "plans": [{"id":"flow", "source":"from", "target":"to", "action":"raise", "text":"Tests passed", "approval":"once", "evidence":"Tests passed: 7"}]
+}

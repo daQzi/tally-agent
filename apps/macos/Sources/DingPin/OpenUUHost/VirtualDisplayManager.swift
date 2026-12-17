@@ -1,0 +1,723 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import DingPinCore
+import Foundation
+
+/// Manages an optional software Virtual Display on macOS using Apple's `CGVirtualDisplay` SPI
+/// loaded dynamically via Objective-C runtime (zero private headers, safe graceful fallback).
+@MainActor
+final class VirtualDisplayManager {
+    private var virtualDisplayObject: AnyObject?
+    private let retirement = VirtualDisplayRetirement<AnyObject>()
+    private(set) var displayID: CGDirectDisplayID = 0 {
+        didSet {
+            if displayID != oldValue { onDisplayIDChanged?(displayID) }
+        }
+    }
+    private struct MovedWindow: Equatable {
+        let pid: pid_t
+        var originalFrame: CGRect
+        var placedOrigin: CGPoint
+        var processLaunchDate: Date? = nil
+        var revision = UUID()
+    }
+    private struct PersistedMovedWindow: Codable {
+        let windowID: UInt32
+        let pid: Int32
+        let x: Double
+        let y: Double
+        let width: Double
+        let height: Double
+        let processLaunchDate: Date?
+    }
+    private var movedWindows: [CGWindowID: MovedWindow] = [:]
+    private var ledgerLoaded = false
+    private var restoringWindows: Set<CGWindowID> = []
+    private var knownSharedPIDs: Set<pid_t> = []
+    private let displayQueue = DispatchQueue(label: "app.tally.remote.virtual-display")
+    private(set) var configuredLogicalSize: (width: UInt32, height: UInt32) = (
+        VirtualDisplayLayoutPolicy.defaultWidth,
+        VirtualDisplayLayoutPolicy.defaultHeight
+    )
+
+    private static var ledgerURL: URL {
+        let appSupport = FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Tally", isDirectory: true)
+            ?? URL(fileURLWithPath: NSHomeDirectory())
+                .appendingPathComponent("Library/Application Support/DingPin", isDirectory: true)
+        return appSupport.appendingPathComponent("virtual-display-ledger.json")
+    }
+
+    private func loadLedgerIfNeeded() -> Bool {
+        if ledgerLoaded { return true }
+        do {
+            let data = try Data(contentsOf: Self.ledgerURL)
+            for item in try JSONDecoder().decode([PersistedMovedWindow].self, from: data) {
+                let frame = CGRect(x: item.x, y: item.y, width: item.width, height: item.height)
+                guard frame.width >= 60, frame.height >= 60 else { continue }
+                movedWindows[item.windowID] = MovedWindow(
+                    pid: item.pid, originalFrame: frame, placedOrigin: frame.origin,
+                    processLaunchDate: item.processLaunchDate
+                )
+            }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // No virtual-display moves have been recorded.
+        } catch {
+            OpenUULogger.shared.warn("VD", "Could not load virtual-display ledger: \(error.localizedDescription)")
+            return false
+        }
+        ledgerLoaded = true
+        return true
+    }
+
+    private func persistLedger() -> Bool {
+        let url = Self.ledgerURL
+        let items = movedWindows.map { winID, entry in
+            PersistedMovedWindow(
+                windowID: winID, pid: entry.pid,
+                x: entry.originalFrame.origin.x, y: entry.originalFrame.origin.y,
+                width: entry.originalFrame.width, height: entry.originalFrame.height,
+                processLaunchDate: entry.processLaunchDate
+            )
+        }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(items).write(to: url, options: .atomic)
+            return true
+        } catch {
+            OpenUULogger.shared.warn("VD", "persistLedger failed error=\(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private func checkpoint(_ entry: MovedWindow?, windowID: CGWindowID) -> Bool {
+        let previous = movedWindows[windowID]
+        movedWindows[windowID] = entry
+        if persistLedger() { return true }
+        movedWindows[windowID] = previous
+        return false
+    }
+
+    func restoreCrashLeftoversOnStartup() {
+        guard loadLedgerIfNeeded(), AXIsProcessTrusted(), !movedWindows.isEmpty else { return }
+        let snapshot = movedWindows
+        let expectedDisplayID = displayID
+        Task { @MainActor in
+            guard self.displayID == expectedDisplayID else { return }
+            await self.restoreWindowsVerified(snapshot, virtualDisplayID: expectedDisplayID)
+        }
+    }
+
+    func originalPhysicalFrame(for windowID: CGWindowID) -> CGRect? {
+        movedWindows[windowID]?.originalFrame
+    }
+
+    func syncOriginalPhysicalFrame(for windowID: CGWindowID, pid: pid_t, frame: CGRect) {
+        guard windowID != 0, frame.width >= 60, frame.height >= 60,
+              !isWindowOnVirtualDisplay(frame), loadLedgerIfNeeded() else { return }
+        let launchDate = NSRunningApplication(processIdentifier: pid)?.launchDate
+        let origin = movedWindows[windowID]?.placedOrigin ?? frame.origin
+        _ = checkpoint(
+            MovedWindow(pid: pid, originalFrame: frame, placedOrigin: origin, processLaunchDate: launchDate),
+            windowID: windowID
+        )
+    }
+
+    /// Notified (on the main actor) whenever the virtual display is created (id) or destroyed (0).
+    var onDisplayIDChanged: ((CGDirectDisplayID) -> Void)?
+
+    /// Top margin reserved for the virtual display's own menu bar ("Displays have separate Spaces" ON).
+    static let placementTopMargin: CGFloat = 40
+    static let placementSideMargin: CGFloat = 16
+
+    var isActive: Bool {
+        displayID != 0 && virtualDisplayObject != nil
+    }
+
+    /// Bounds are only reported once WindowServer has actually brought the display online WITH a valid mode.
+    /// Measured on macOS 27: right after `applySettings:` returns, `CGDisplayBounds` is still empty for
+    /// ~100-200 ms and `CGDisplayCopyDisplayMode` stays nil for up to ~1.5 s. AX moves issued in that window
+    /// are silently ignored (the window simply stays on the main display).
+    var displayBounds: CGRect? {
+        guard displayID != 0 else { return nil }
+        let bounds = CGDisplayBounds(displayID)
+        guard bounds.width > 0, bounds.height > 0, CGDisplayCopyDisplayMode(displayID) != nil else { return nil }
+        return bounds
+    }
+
+    /// Region of the virtual display where windows may be placed (below its menu bar, with small margins).
+    var placementArea: CGRect? {
+        guard let vb = displayBounds else { return nil }
+        return CGRect(
+            x: vb.minX + Self.placementSideMargin,
+            y: vb.minY + Self.placementTopMargin,
+            width: vb.width - Self.placementSideMargin * 2,
+            height: vb.height - Self.placementTopMargin - Self.placementSideMargin
+        )
+    }
+
+    func isWindowOnVirtualDisplay(_ frame: CGRect) -> Bool {
+        guard let vb = displayBounds else { return false }
+        return vb.insetBy(dx: -2, dy: -2).contains(frame)
+    }
+
+    /// Creates the display if needed and waits (WITHOUT blocking the main thread) until it is fully usable.
+    func ensureVirtualDisplayReady(preferredLogicalSize: CGSize? = nil, timeout: TimeInterval = 3.0) async -> Bool {
+        guard ensureVirtualDisplay(preferredLogicalSize: preferredLogicalSize) else { return false }
+        let deadline = Date().addingTimeInterval(timeout)
+        while displayBounds == nil, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        if displayBounds != nil { await VirtualDisplayTopology.shared.waitForSettlement() }
+        return displayBounds != nil
+    }
+
+    /// Create a persistent virtual display sized for the active mobile viewport (default 1920x1280 2x HiDPI).
+    /// NOTE: returns as soon as the display object exists; use `ensureVirtualDisplayReady()` before moving windows.
+    @discardableResult
+    func ensureVirtualDisplay(preferredLogicalSize: CGSize? = nil) -> Bool {
+        if isActive {
+            if let preferred = preferredLogicalSize {
+                _ = reconfigureIfNeeded(preferredLogicalSize: preferred)
+            }
+            return true
+        }
+
+        if let parked = retirement.reuse() {
+            virtualDisplayObject = parked.handle
+            displayID = parked.id
+            if let preferredLogicalSize { _ = reconfigureIfNeeded(preferredLogicalSize: preferredLogicalSize) }
+            return true
+        }
+
+        guard let descClass = NSClassFromString("CGVirtualDisplayDescriptor") as? NSObject.Type,
+              let displayClass = NSClassFromString("CGVirtualDisplay") as? NSObject.Type,
+              let settingsClass = NSClassFromString("CGVirtualDisplaySettings") as? NSObject.Type,
+              let modeClass = NSClassFromString("CGVirtualDisplayMode") as? NSObject.Type else {
+            return false
+        }
+
+        let desc = descClass.init()
+        desc.setValue("Tally Virtual Display", forKey: "name")
+        desc.setValue(NSNumber(value: 5120), forKey: "maxPixelsWide")
+        desc.setValue(NSNumber(value: 3840), forKey: "maxPixelsHigh")
+        desc.setValue(NSValue(size: NSSize(width: 600, height: 400)), forKey: "sizeInMillimeters")
+        desc.setValue(NSNumber(value: 0x0001), forKey: "productID")
+        desc.setValue(NSNumber(value: 0xC4A3), forKey: "vendorID")
+        desc.setValue(NSNumber(value: 0x0001), forKey: "serialNum")
+        // Required sRGB color primaries for CGVirtualDisplayDescriptor on macOS 14-27
+        desc.setValue(NSValue(point: NSPoint(x: 0.3127, y: 0.3290)), forKey: "whitePoint")
+        desc.setValue(NSValue(point: NSPoint(x: 0.64, y: 0.33)), forKey: "redPrimary")
+        desc.setValue(NSValue(point: NSPoint(x: 0.30, y: 0.60)), forKey: "greenPrimary")
+        desc.setValue(NSValue(point: NSPoint(x: 0.15, y: 0.06)), forKey: "bluePrimary")
+        desc.setValue(displayQueue, forKey: "queue")
+
+        let initSel = NSSelectorFromString("initWithDescriptor:")
+        guard let allocUnmanaged = displayClass.perform(NSSelectorFromString("alloc")) else {
+            return false
+        }
+        guard displayClass.instancesRespond(to: initSel),
+              let initIMP = class_getMethodImplementation(displayClass, initSel) else {
+            allocUnmanaged.release()
+            return false
+        }
+        // ObjC ARC ownership: `alloc` returns +1 (`allocUnmanaged`), `initWithDescriptor:`
+        // consumes that +1 on `self` and returns a +1 object (or nil). Take retained ONCE.
+        typealias InitDescFunc = @convention(c) (UnsafeMutableRawPointer, Selector, AnyObject) -> Unmanaged<AnyObject>?
+        let initFn = unsafeBitCast(initIMP, to: InitDescFunc.self)
+        let topology = VirtualDisplayTopology.shared
+        topology.willChange()
+        var newDisplayID: CGDirectDisplayID = 0
+        defer { topology.didChange(newDisplayID, online: true) }
+        guard let createdUnmanaged = initFn(allocUnmanaged.toOpaque(), initSel, desc),
+              let created = createdUnmanaged.takeRetainedValue() as? NSObject else {
+            return false
+        }
+
+        let target = VirtualDisplayLayoutPolicy.resolveLogicalSize(forPreferredSize: preferredLogicalSize)
+        _ = applyVirtualDisplaySettings(
+            to: created,
+            settingsClass: settingsClass,
+            modeClass: modeClass,
+            target: target
+        )
+
+        if let idNum = created.value(forKey: "displayID") as? NSNumber, idNum.uint32Value != 0 {
+            let vid = CGDirectDisplayID(idNum.uint32Value)
+            self.virtualDisplayObject = created
+            self.configuredLogicalSize = target
+            newDisplayID = vid
+            self.displayID = vid
+            // Do NOT Thread.sleep here (this runs on the main actor): readiness is awaited asynchronously
+            // by `ensureVirtualDisplayReady()`.
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    func reconfigureIfNeeded(preferredLogicalSize: CGSize) -> Bool {
+        guard isActive,
+              let display = virtualDisplayObject as? NSObject,
+              let settingsClass = NSClassFromString("CGVirtualDisplaySettings") as? NSObject.Type,
+              let modeClass = NSClassFromString("CGVirtualDisplayMode") as? NSObject.Type else {
+            return false
+        }
+
+        let target = VirtualDisplayLayoutPolicy.resolveLogicalSize(forPreferredSize: preferredLogicalSize)
+        let dx = abs(Int(target.width) - Int(configuredLogicalSize.width))
+        let dy = abs(Int(target.height) - Int(configuredLogicalSize.height))
+        if dx < 32 && dy < 32 {
+            return false
+        }
+
+        let applied = applyVirtualDisplaySettings(
+            to: display,
+            settingsClass: settingsClass,
+            modeClass: modeClass,
+            target: target
+        )
+        if applied {
+            configuredLogicalSize = target
+        }
+        return applied
+    }
+
+    func destroyVirtualDisplay() {
+        let ledgerAvailable = loadLedgerIfNeeded()
+        let snapshot = movedWindows
+        let pidsSnapshot = knownSharedPIDs
+        let oldID = displayID != 0 ? displayID : (retirement.parkedID ?? 0)
+        if ledgerAvailable && AXIsProcessTrusted() {
+            Self.restoreWindows(snapshot, extraPIDs: pidsSnapshot, virtualDisplayID: oldID)
+        }
+        let restoreAfterRemoval: @MainActor () async -> Void = { [weak self] in
+            guard let self, self.displayID == 0, ledgerAvailable else { return }
+            await self.restoreWindowsVerified(snapshot, extraPIDs: pidsSnapshot, virtualDisplayID: oldID)
+        }
+        if let handle = virtualDisplayObject {
+            virtualDisplayObject = nil
+            displayID = 0
+            retirement.retire(handle, id: oldID, invalidate: { _ in }, afterRemoval: restoreAfterRemoval)
+        } else if oldID == 0, ledgerAvailable, !snapshot.isEmpty {
+            Task { await restoreAfterRemoval() }
+        }
+    }
+
+    /// Move (and if necessary shrink) a target window so it lies FULLY inside the virtual display.
+    ///
+    /// - Windows of the same app keep their original relative layout instead of all being stacked at the same
+    ///   origin (stacked windows cover each other, so clicks meant for the main window hit a child window).
+    /// - Windows larger than the virtual display are resized, otherwise the overflow lands on the neighbouring
+    ///   physical display and clicks on that part go to whatever app is on the user's main screen.
+    /// - Returns `true` only if the window is verified (read back via AX) to be fully on the virtual display.
+    @discardableResult
+    func moveWindowToVirtualDisplay(pid: pid_t, windowID: CGWindowID, moved: inout Bool) -> Bool {
+        // Stage Manager can report a thumbnail on a different screen. Only the
+        // exact AX window can tell us what geometry to save and where it lives.
+        guard let area = placementArea, loadLedgerIfNeeded(),
+              let axWin = AXWindowLookup.find(pid: pid, windowID: windowID, frame: nil),
+              !AXWindowLookup.isMinimized(axWin),
+              let currentFrame = AXWindowLookup.frame(of: axWin), !currentFrame.isEmpty else { return false }
+        let launchDate = NSRunningApplication(processIdentifier: pid)?.launchDate
+        let existing = movedWindows[windowID]
+        guard existing == nil || (existing?.pid == pid &&
+            (existing?.processLaunchDate == nil || existing?.processLaunchDate == launchDate)) else { return false }
+        let mainBounds = CGDisplayBounds(CGMainDisplayID())
+        knownSharedPIDs.insert(pid)
+
+        if isWindowOnVirtualDisplay(currentFrame) {
+            // Even if WindowServer auto-migrated this window onto the virtual display when it came online,
+            // track it so it can be returned to the main screen.
+            if movedWindows[windowID] == nil {
+                let cascade = CGFloat(movedWindows.count % 8) * 32
+                let fallbackOriginal = CGRect(
+                    x: mainBounds.minX + 120 + cascade,
+                    y: mainBounds.minY + 100 + cascade,
+                    width: currentFrame.width,
+                    height: currentFrame.height
+                )
+                return checkpoint(
+                    MovedWindow(pid: pid, originalFrame: fallbackOriginal, placedOrigin: currentFrame.origin,
+                                processLaunchDate: launchDate),
+                    windowID: windowID
+                )
+            }
+            return true
+        }
+        // The record must survive even if the app quits while changing the window.
+        let originalFrame = existing?.originalFrame ?? currentFrame
+        var entry = MovedWindow(pid: pid, originalFrame: originalFrame, placedOrigin: currentFrame.origin,
+                                processLaunchDate: launchDate)
+        guard checkpoint(entry, windowID: windowID) else { return false }
+
+        // 1. Shrink oversized windows so they fit entirely on the virtual display.
+        var size = currentFrame.size
+        if size.width > area.width || size.height > area.height {
+            size = CGSize(width: min(size.width, area.width), height: min(size.height, area.height))
+            AXWindowLookup.setSize(axWin, size)
+            if let actual = AXWindowLookup.frame(of: axWin)?.size { size = actual }
+        }
+
+        // 2. Choose a target origin that preserves the layout relative to an already-moved window of this app.
+        var target: CGPoint
+        if let anchor = movedWindows.first(where: { $0.key != windowID && $0.value.pid == pid })?.value {
+            target = CGPoint(
+                x: anchor.placedOrigin.x + ((existing?.originalFrame.minX ?? currentFrame.minX) - anchor.originalFrame.minX),
+                y: anchor.placedOrigin.y + ((existing?.originalFrame.minY ?? currentFrame.minY) - anchor.originalFrame.minY)
+            )
+        } else {
+            let cascade = CGFloat(movedWindows.count % 8) * 28
+            target = CGPoint(x: area.minX + 44 + cascade, y: area.minY + 20 + cascade)
+        }
+        target.x = min(max(target.x, area.minX), area.maxX - size.width)
+        target.y = min(max(target.y, area.minY), area.maxY - size.height)
+
+        AXWindowLookup.setPosition(axWin, target)
+        moved = true
+        guard let placed = AXWindowLookup.frame(of: axWin) else { return false }
+        entry.placedOrigin = placed.origin
+        movedWindows[windowID] = entry
+        return isWindowOnVirtualDisplay(placed)
+    }
+
+    /// Return a single window back onto the physical display with 3-phase verified position + size restoration.
+    func returnWindowToMainDisplay(windowID: CGWindowID) async {
+        guard loadLedgerIfNeeded(), let entry = movedWindows[windowID] else { return }
+        _ = await restoreWindow(windowID, entry: entry, excluding: displayID)
+    }
+
+    /// Move tracked windows to physical screens before restoring their dimensions.
+    @discardableResult
+    func returnAllWindowsToMainDisplayVerified() async -> WindowRestoreResult {
+        guard loadLedgerIfNeeded() else { return WindowRestoreResult(ledgerUnavailable: true) }
+        return await restoreWindowsVerified(movedWindows, extraPIDs: knownSharedPIDs, virtualDisplayID: displayID != 0 ? displayID : (retirement.parkedID ?? 0))
+    }
+
+    @discardableResult
+    static func applyFrameVerified(
+        axWin: AXUIElement,
+        targetOrigin: CGPoint,
+        targetSize: CGSize,
+        shouldContinue: () -> Bool = { true }
+    ) async -> Bool {
+        guard !Task.isCancelled, shouldContinue() else { return false }
+        if PlacedMobileWindowRecord.matchesRestoredFrame(
+            AXWindowLookup.frame(of: axWin), origin: targetOrigin, size: targetSize
+        ) {
+            return true
+        }
+        AXWindowLookup.setPosition(axWin, targetOrigin)
+        try? await Task.sleep(for: .milliseconds(80))
+        for _ in 0..<3 {
+            guard !Task.isCancelled, shouldContinue() else { return false }
+            AXWindowLookup.setSize(axWin, targetSize)
+            AXWindowLookup.setPosition(axWin, targetOrigin)
+            try? await Task.sleep(for: .milliseconds(70))
+            guard !Task.isCancelled, shouldContinue() else { return false }
+            if PlacedMobileWindowRecord.matchesRestoredFrame(
+                AXWindowLookup.frame(of: axWin), origin: targetOrigin, size: targetSize
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func safePhysicalOrigin(
+        for originalFrame: CGRect,
+        targetSize: CGSize,
+        excluding virtualDisplayID: CGDirectDisplayID
+    ) -> CGPoint {
+        let physical = physicalDisplayBounds(excluding: virtualDisplayID)
+        let mainBounds = CGDisplayBounds(CGMainDisplayID())
+        let origCenter = CGPoint(x: originalFrame.midX, y: originalFrame.midY)
+        let targetScreen = physical.first(where: { $0.contains(origCenter) }) ?? mainBounds
+        let safeArea = CGRect(
+            x: targetScreen.minX + 20,
+            y: targetScreen.minY + 40,
+            width: max(200, targetScreen.width - 40),
+            height: max(200, targetScreen.height - 60)
+        )
+        let orig = physical.contains(where: { $0.contains(origCenter) })
+            ? originalFrame.origin
+            : CGPoint(
+                x: targetScreen.minX + max(40, (targetScreen.width - targetSize.width) * 0.5),
+                y: targetScreen.minY + max(48, (targetScreen.height - targetSize.height) * 0.5)
+            )
+        return CGPoint(
+            x: min(max(orig.x, safeArea.minX), max(safeArea.minX, safeArea.maxX - targetSize.width)),
+            y: min(max(orig.y, safeArea.minY), max(safeArea.minY, safeArea.maxY - targetSize.height))
+        )
+    }
+
+    static func physicalDisplayBounds(excluding virtualDisplayID: CGDirectDisplayID) -> [CGRect] {
+        var count: UInt32 = 0
+        CGGetActiveDisplayList(0, nil, &count)
+        guard count > 0 else { return [CGDisplayBounds(CGMainDisplayID())] }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        CGGetActiveDisplayList(count, &ids, &count)
+        let virtualScreenIDs: Set<CGDirectDisplayID> = Set(NSScreen.screens.compactMap { screen in
+            guard screen.localizedName.contains("Tally Virtual Display"),
+                  let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+                return nil
+            }
+            return CGDirectDisplayID(num.uint32Value)
+        })
+        let result = ids.prefix(Int(count)).compactMap { id -> CGRect? in
+            if id == virtualDisplayID || virtualScreenIDs.contains(id) || !VirtualDisplayTopology.isPhysical(id) { return nil }
+            let b = CGDisplayBounds(id)
+            return b.width > 0 && b.height > 0 ? b : nil
+        }
+        return result.isEmpty ? [CGDisplayBounds(CGMainDisplayID())] : result
+    }
+
+    static func expandDescendantPIDs(from rootPIDs: Set<pid_t>) -> Set<pid_t> {
+        guard !rootPIDs.isEmpty else { return [] }
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
+        var size: Int = 0
+        guard sysctl(&mib, 4, nil, &size, nil, 0) == 0, size > 0 else { return rootPIDs }
+        let stride = MemoryLayout<kinfo_proc>.stride
+        let capacity = (size / stride) + 32
+        var procs = [kinfo_proc](repeating: kinfo_proc(), count: capacity)
+        var actualSize = capacity * stride
+        guard sysctl(&mib, 4, &procs, &actualSize, nil, 0) == 0 else { return rootPIDs }
+        let count = actualSize / stride
+        var ppidMap: [pid_t: pid_t] = [:]
+        ppidMap.reserveCapacity(count)
+        for i in 0..<count {
+            let p = procs[i].kp_proc.p_pid
+            let pp = procs[i].kp_eproc.e_ppid
+            if p > 0 {
+                ppidMap[p] = pp
+            }
+        }
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        var matched = rootPIDs
+        for candidate in ppidMap.keys where candidate > 1 && candidate != myPID {
+            var cur = candidate
+            for _ in 0..<8 {
+                if matched.contains(cur) {
+                    matched.insert(candidate)
+                    break
+                }
+                guard let parent = ppidMap[cur], parent > 1, parent != cur else { break }
+                cur = parent
+            }
+        }
+        return matched
+    }
+
+    private static func allAXWindows(for pid: pid_t) -> [AXUIElement] {
+        var list = AXWindowLookup.windows(pid: pid)
+        let appAX = AXUIElementCreateApplication(pid)
+        for attr in [kAXMainWindowAttribute as CFString, kAXFocusedWindowAttribute as CFString] {
+            var ref: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appAX, attr, &ref) == .success,
+               let win = ref,
+               CFGetTypeID(win) == AXUIElementGetTypeID() {
+                let axWin = win as! AXUIElement
+                if !list.contains(where: { CFEqual($0, axWin) }) {
+                    list.append(axWin)
+                }
+            }
+        }
+        return list
+    }
+
+    private static func trackedWindow(_ windowID: CGWindowID, entry: MovedWindow) -> AXUIElement? {
+        guard let app = NSRunningApplication(processIdentifier: entry.pid),
+              entry.processLaunchDate == nil || entry.processLaunchDate == app.launchDate else { return nil }
+        return AXWindowLookup.find(pid: entry.pid, windowID: windowID, frame: nil)
+    }
+
+    private func restoreWindow(
+        _ windowID: CGWindowID, entry: MovedWindow, excluding virtualDisplayID: CGDirectDisplayID
+    ) async -> (element: AXUIElement, verified: Bool)? {
+        guard AXIsProcessTrusted(), movedWindows[windowID] == entry, !restoringWindows.contains(windowID),
+              let axWin = Self.trackedWindow(windowID, entry: entry) else { return nil }
+        let expectedDisplayID = displayID
+        restoringWindows.insert(windowID)
+        defer { restoringWindows.remove(windowID) }
+        let origin = Self.safePhysicalOrigin(
+            for: entry.originalFrame, targetSize: entry.originalFrame.size, excluding: virtualDisplayID
+        )
+        let verified = await Self.applyFrameVerified(
+            axWin: axWin, targetOrigin: origin, targetSize: entry.originalFrame.size,
+            shouldContinue: { self.movedWindows[windowID] == entry && self.displayID == expectedDisplayID }
+        )
+        return (axWin, verified && checkpoint(nil, windowID: windowID))
+    }
+
+    @discardableResult
+    private func restoreWindowsVerified(
+        _ entries: [CGWindowID: MovedWindow], extraPIDs: Set<pid_t> = [],
+        virtualDisplayID: CGDirectDisplayID
+    ) async -> WindowRestoreResult {
+        var result = WindowRestoreResult(pending: Set(entries.keys))
+        guard AXIsProcessTrusted() else { return result }
+        let expectedDisplayID = displayID
+        var handledAXWindows: [AXUIElement] = []
+        for (windowID, entry) in entries {
+            guard displayID == expectedDisplayID else { return result }
+            if let handled = await restoreWindow(windowID, entry: entry, excluding: virtualDisplayID) {
+                handledAXWindows.append(handled.element)
+                if handled.verified { result.markRestored(windowID) }
+            }
+        }
+        guard displayID == expectedDisplayID else { return result }
+        Self.rescueOrphanedVirtualDisplayWindows(
+            excludingHandled: handledAXWindows, extraPIDs: extraPIDs, virtualDisplayID: virtualDisplayID
+        )
+        return result
+    }
+
+    private static func restoreWindows(
+        _ entries: [CGWindowID: MovedWindow],
+        extraPIDs: Set<pid_t> = [],
+        virtualDisplayID: CGDirectDisplayID = 0
+    ) {
+        var handledAXWindows: [AXUIElement] = []
+
+        // 1. Move explicitly tracked windows BACK TO PHYSICAL DISPLAY FIRST, then restore original dimensions.
+        for (windowID, entry) in entries {
+            if let axWin = trackedWindow(windowID, entry: entry) {
+                let origin = safePhysicalOrigin(
+                    for: entry.originalFrame,
+                    targetSize: entry.originalFrame.size,
+                    excluding: virtualDisplayID
+                )
+                AXWindowLookup.setPosition(axWin, origin)
+                AXWindowLookup.setSize(axWin, entry.originalFrame.size)
+                AXWindowLookup.setPosition(axWin, origin)
+                handledAXWindows.append(axWin)
+            }
+        }
+
+        rescueOrphanedVirtualDisplayWindows(
+            excludingHandled: handledAXWindows,
+            extraPIDs: extraPIDs,
+            virtualDisplayID: virtualDisplayID
+        )
+    }
+
+    private static func rescueOrphanedVirtualDisplayWindows(
+        excludingHandled handledAXWindows: [AXUIElement],
+        extraPIDs: Set<pid_t>,
+        virtualDisplayID: CGDirectDisplayID
+    ) {
+        let mainBounds = CGDisplayBounds(CGMainDisplayID())
+        let safeArea = CGRect(x: mainBounds.minX + 20, y: mainBounds.minY + 40,
+                              width: mainBounds.width - 40, height: mainBounds.height - 60)
+        let physicalBounds = physicalDisplayBounds(excluding: virtualDisplayID)
+        let vBounds: CGRect? = {
+            guard virtualDisplayID != 0 else { return nil }
+            let b = CGDisplayBounds(virtualDisplayID)
+            return b.width > 0 && b.height > 0 ? b : nil
+        }()
+
+        // CG identifies visible candidates only. Its bounds can be a tiny Stage
+        // Manager tile; check the real AX center before moving any new window.
+        let sharedPIDs = expandDescendantPIDs(from: extraPIDs)
+        var visibleIDs: [pid_t: Set<CGWindowID>] = [:]
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let cgList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        for info in cgList as? [[String: Any]] ?? [] {
+            guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  pid > 0, pid != myPID,
+                  let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0.01 else { continue }
+            visibleIDs[pid, default: []].insert(id)
+        }
+
+        var cascadeIndex = 0
+        for (pid, ids) in visibleIDs {
+            guard NSRunningApplication(processIdentifier: pid)?.isHidden == false else { continue }
+            let axList = allAXWindows(for: pid)
+            for axWin in axList {
+                if handledAXWindows.contains(where: { CFEqual($0, axWin) }) {
+                    continue
+                }
+                guard let id = AXWindowLookup.windowID(of: axWin), ids.contains(id),
+                      !AXWindowLookup.isMinimized(axWin), let frame = AXWindowLookup.frame(of: axWin),
+                      frame.width >= 100, frame.height >= 80 else {
+                    continue
+                }
+                let center = CGPoint(x: frame.midX, y: frame.midY)
+                let onVirtual = vBounds?.contains(center) ?? false
+                let onPhysical = physicalBounds.contains { $0.contains(center) }
+                if onVirtual || (!onPhysical && sharedPIDs.contains(pid)) {
+                    let cascade = CGFloat(cascadeIndex % 8) * 32
+                    cascadeIndex += 1
+                    let origin = CGPoint(
+                        x: min(max(mainBounds.minX + 120 + cascade, safeArea.minX), max(safeArea.minX, safeArea.maxX - frame.width)),
+                        y: min(max(mainBounds.minY + 100 + cascade, safeArea.minY), max(safeArea.minY, safeArea.maxY - frame.height))
+                    )
+                    AXWindowLookup.setPosition(axWin, origin)
+                }
+            }
+        }
+    }
+
+    private func buildModeList(
+        modeClass: NSObject.Type,
+        primary: (width: UInt32, height: UInt32)
+    ) -> [NSObject] {
+        let candidates: [(UInt32, UInt32)] = [
+            primary,
+            (VirtualDisplayLayoutPolicy.defaultWidth, VirtualDisplayLayoutPolicy.defaultHeight),
+            (1440, 1280),
+        ]
+        var seen: Set<String> = []
+        var result: [NSObject] = []
+        for (w, h) in candidates {
+            let key = "\(w)x\(h)"
+            guard !seen.contains(key) else { continue }
+            seen.insert(key)
+            if let mode = createDisplayMode(modeClass: modeClass, width: w, height: h, refreshRate: 60.0) {
+                result.append(mode)
+            }
+        }
+        return result
+    }
+
+    private func applyVirtualDisplaySettings(
+        to display: NSObject,
+        settingsClass: NSObject.Type,
+        modeClass: NSObject.Type,
+        target: (width: UInt32, height: UInt32)
+    ) -> Bool {
+        let modes = buildModeList(modeClass: modeClass, primary: target)
+        let settings = settingsClass.init()
+        settings.setValue(NSNumber(value: 1), forKey: "hiDPI")
+        if !modes.isEmpty {
+            settings.setValue(modes, forKey: "modes")
+        }
+        let applySel = NSSelectorFromString("applySettings:")
+        guard display.responds(to: applySel),
+              let applyIMP = display.method(for: applySel) else {
+            return false
+        }
+        typealias ApplySettingsFunc = @convention(c) (AnyObject, Selector, AnyObject) -> ObjCBool
+        let applyFn = unsafeBitCast(applyIMP, to: ApplySettingsFunc.self)
+        return applyFn(display, applySel, settings).boolValue
+    }
+
+    private func createDisplayMode(modeClass: NSObject.Type, width: UInt32, height: UInt32, refreshRate: Double) -> NSObject? {
+        let sel = NSSelectorFromString("initWithWidth:height:refreshRate:")
+        guard let allocUnmanaged = modeClass.perform(NSSelectorFromString("alloc")) else {
+            return nil
+        }
+        guard modeClass.instancesRespond(to: sel),
+              let methodIMP = class_getMethodImplementation(modeClass, sel) else {
+            allocUnmanaged.release()
+            return nil
+        }
+        typealias InitFunc = @convention(c) (UnsafeMutableRawPointer, Selector, UInt32, UInt32, Double) -> Unmanaged<AnyObject>?
+        let fn = unsafeBitCast(methodIMP, to: InitFunc.self)
+        return fn(allocUnmanaged.toOpaque(), sel, width, height, refreshRate)?.takeRetainedValue() as? NSObject
+    }
+}

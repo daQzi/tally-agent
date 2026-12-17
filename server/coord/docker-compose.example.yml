@@ -1,0 +1,26 @@
+services:
+  tally-coord:
+    build:
+      context: ../..
+      dockerfile: server/coord/Dockerfile
+    restart: unless-stopped
+    environment:
+      COORD_DB_PATH: /data/coord.sqlite
+      PUSH_DB_PATH: /data/push.sqlite
+      COORD_PUBLIC_URL: https://coord.example.com
+      RELAY_PUBLIC_URLS: https://relay.example.com
+      COORD_CORS_ORIGINS: https://tally.example.com
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - coord-data:/data
+
+  iroh-relay:
+    image: ghcr.io/n0-computer/iroh-relay:latest
+    restart: unless-stopped
+    ports:
+      - "3340:3340"
+      - "7842:7842/udp"
+
+volumes:
+  coord-data:

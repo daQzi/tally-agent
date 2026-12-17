@@ -1,0 +1,52 @@
+{
+  "id": "./",
+  "name": "Tally Web",
+  "short_name": "Tally Web",
+  "description": "Zero-install Web client for Tally — P2P WebRTC remote desktop & independent application windows",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "theme_color": "#09090b",
+  "background_color": "#09090b",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    {
+      "src": "./assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/tally.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/tally-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Connect by Device Code",
+      "short_name": "Device Code",
+      "url": "./?mode=code"
+    },
+    {
+      "name": "Connect by Ticket",
+      "short_name": "Ticket",
+      "url": "./?mode=ticket"
+    }
+  ],
+  "protocol_handlers": [
+    {
+      "protocol": "web+tally",
+      "url": "./?ticket=%s"
+    }
+  ]
+}

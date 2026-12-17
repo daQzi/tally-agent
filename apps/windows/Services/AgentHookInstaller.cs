@@ -1,0 +1,776 @@
+using System.IO;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using DingPin.Windows.Models;
+
+namespace DingPin.Windows.Services;
+
+internal enum AgentInstallStatus
+{
+    NotDetected,
+    Available,
+    Installed,
+    NeedsUpdate
+}
+
+internal static class AgentInstallStatusExtensions
+{
+    internal static string Label(this AgentInstallStatus status) => status switch
+    {
+        AgentInstallStatus.NotDetected => "未检测到",
+        AgentInstallStatus.Available => "可开启",
+        AgentInstallStatus.Installed => "已启用",
+        AgentInstallStatus.NeedsUpdate => "需更新路径",
+        _ => "可开启"
+    };
+}
+
+internal sealed class AgentHookInstaller
+{
+    internal const string Marker = "tally-hook";
+    private const string TomlBegin = "# >>> tally-hook >>>";
+    private const string TomlEnd = "# <<< tally-hook <<<";
+
+    private static readonly JsonSerializerOptions PrettyJsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    private readonly string _homeDirectory;
+    private readonly string _hookBinaryPath;
+    private readonly Func<string, bool>? _executableLookup;
+
+    internal AgentHookInstaller(string? homeDirectory = null, string? hookBinaryPath = null, Func<string, bool>? executableLookup = null)
+    {
+        _homeDirectory = homeDirectory ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        _hookBinaryPath = hookBinaryPath ?? DefaultHookBinaryPath();
+        _executableLookup = executableLookup;
+    }
+
+    internal static string DefaultHookBinaryPath()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(localAppData, "DingPin", "bin", "tally-hook.exe");
+    }
+
+    internal static string SampleEmitCommand(string? binaryPath = null) =>
+        $"\"{binaryPath ?? DefaultHookBinaryPath()}\" emit --agent custom --phase needs_attention --title \"构建任务\" --message \"等待确认\" --cwd \"%CD%\"";
+
+    internal static string[] ExpectedEventNames(AgentKind kind) => kind switch
+    {
+        AgentKind.ClaudeCode => ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure"],
+        AgentKind.Codex => ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Stop", "Interrupt"],
+        AgentKind.WorkBuddy => ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure"],
+        AgentKind.DeepSeekHarness => ["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "SubagentStop"],
+        AgentKind.Antigravity => ["SessionStart", "PreInvocation", "PreToolUse", "Stop"],
+        AgentKind.GeminiCLI => ["BeforeAgent", "BeforeTool", "Notification", "AfterAgent"],
+        AgentKind.Cursor => ["beforeSubmitPrompt", "beforeShellExecution", "beforeMCPExecution", "stop"],
+        AgentKind.Cline => ["TaskStart", "UserPromptSubmit", "PreToolUse", "TaskComplete", "TaskCancel"],
+        AgentKind.OpenCode => ["permission.asked", "question.asked", "session.idle", "session.error", "session.status"],
+        AgentKind.CopilotCLI => ["sessionStart", "userPromptSubmitted", "preToolUse", "permissionRequest", "errorOccurred", "sessionEnd"],
+        AgentKind.KimiCode => ["UserPromptSubmit", "PreToolUse", "Notification", "Stop", "StopFailure"],
+        AgentKind.Qoder => ["UserPromptSubmit", "PreToolUse", "Notification", "Stop"],
+        AgentKind.QwenCode => ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"],
+        AgentKind.IFlow => ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"],
+        AgentKind.Augment => ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"],
+        AgentKind.Windsurf => ["post_response", "pre_run_command", "pre_prompt"],
+        AgentKind.Trae => ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"],
+        AgentKind.FactoryDroid => ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"],
+        AgentKind.Kiro => ["userPromptSubmit", "preToolUse", "agentStop"],
+        _ => []
+    };
+
+    internal List<AgentKind> AutoInstallDetected(IEnumerable<string>? disabledAgents = null)
+    {
+        var disabled = (disabledAgents ?? [])
+            .Select(s => (s ?? "").Trim().ToLowerInvariant())
+            .Where(s => s.Length > 0)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var installedNow = new List<AgentKind>();
+        foreach (var kind in AgentKindExtensions.InstallableCases)
+        {
+            if (disabled.Contains(kind.CliIdentifier())) continue;
+            var status = DetectStatus(kind);
+            if (status is not (AgentInstallStatus.Available or AgentInstallStatus.NeedsUpdate)) continue;
+            try
+            {
+                Install(kind);
+                if (DetectStatus(kind) == AgentInstallStatus.Installed)
+                    installedNow.Add(kind);
+            }
+            catch
+            {
+                // Keep best-effort startup auto-install resilient across independent agents.
+            }
+        }
+        return installedNow;
+    }
+
+    internal AgentInstallStatus DetectStatus(AgentKind kind)
+    {
+        if (kind == AgentKind.Custom) return AgentInstallStatus.Available;
+        if (kind == AgentKind.Cline) return DetectClineStatus();
+        var primary = PrimaryConfigPath(kind);
+        if (File.Exists(primary))
+        {
+            var text = File.ReadAllText(primary);
+            if (text.Contains(Marker, StringComparison.Ordinal))
+            {
+                if (kind == AgentKind.Codex)
+                {
+                    var tomlPath = CodexConfigTomlPath;
+                    var tomlText = File.Exists(tomlPath) ? File.ReadAllText(tomlPath) : "";
+                    if (!tomlText.Contains("hooks = true", StringComparison.Ordinal) &&
+                        !tomlText.Contains("codex_hooks = true", StringComparison.Ordinal))
+                    {
+                        return AgentInstallStatus.NeedsUpdate;
+                    }
+                }
+                else if (kind == AgentKind.DeepSeekHarness)
+                {
+                    var patchText = File.Exists(DshCordisPatchPath) ? File.ReadAllText(DshCordisPatchPath) : "";
+                    var yamlPath = primary.Replace("\\", "/");
+                    if (!patchText.Contains("tally-agent-hooks", StringComparison.Ordinal) ||
+                        (!patchText.Contains(primary, StringComparison.Ordinal) && !patchText.Contains(yamlPath, StringComparison.Ordinal)))
+                    {
+                        return AgentInstallStatus.NeedsUpdate;
+                    }
+                }
+                var escapedPath = _hookBinaryPath.Replace("\\", "\\\\");
+                if (!text.Contains(_hookBinaryPath, StringComparison.Ordinal) &&
+                    !text.Contains(escapedPath, StringComparison.Ordinal))
+                {
+                    return AgentInstallStatus.NeedsUpdate;
+                }
+                foreach (var evName in ExpectedEventNames(kind))
+                {
+                    var markerToken = kind == AgentKind.OpenCode ? $"\"{evName}\"" : $"--event {evName}";
+                    if (!text.Contains(markerToken, StringComparison.Ordinal))
+                        return AgentInstallStatus.NeedsUpdate;
+                }
+                return AgentInstallStatus.Installed;
+            }
+        }
+        return Directory.Exists(ConfigDirectoryPath(kind)) || ExtraAgentDetected(kind) || HasCliExecutable(kind)
+            ? AgentInstallStatus.Available
+            : AgentInstallStatus.NotDetected;
+    }
+
+    private AgentInstallStatus DetectClineStatus()
+    {
+        var hooksDir = ConfigDirectoryPath(AgentKind.Cline);
+        var tallyManaged = 0;
+        var missing = 0;
+        var needsUpdate = false;
+        var escapedPath = _hookBinaryPath.Replace("\\", "\\\\");
+
+        foreach (var evName in ExpectedEventNames(AgentKind.Cline))
+        {
+            var path = Path.Combine(hooksDir, evName + ".ps1");
+            if (File.Exists(path))
+            {
+                var text = File.ReadAllText(path);
+                if (text.Contains(Marker, StringComparison.Ordinal))
+                {
+                    tallyManaged++;
+                    if (!text.Contains(_hookBinaryPath, StringComparison.Ordinal) &&
+                        !text.Contains(escapedPath, StringComparison.Ordinal))
+                    {
+                        needsUpdate = true;
+                    }
+                }
+            }
+            else
+            {
+                missing++;
+            }
+        }
+
+        if (tallyManaged > 0)
+            return (needsUpdate || missing > 0) ? AgentInstallStatus.NeedsUpdate : AgentInstallStatus.Installed;
+
+        return Directory.Exists(hooksDir) || ExtraAgentDetected(AgentKind.Cline) || HasCliExecutable(AgentKind.Cline)
+            ? AgentInstallStatus.Available
+            : AgentInstallStatus.NotDetected;
+    }
+
+    private bool ExtraAgentDetected(AgentKind kind) => kind switch
+    {
+        AgentKind.Antigravity => Directory.Exists(Path.Combine(_homeDirectory, ".gemini", "antigravity")),
+        AgentKind.Cline => Directory.Exists(Path.Combine(_homeDirectory, "Documents", "Cline")) ||
+                           Directory.Exists(Path.Combine(_homeDirectory, ".cline")),
+        _ => false
+    };
+
+    internal void Install(AgentKind kind)
+    {
+        switch (kind)
+        {
+            case AgentKind.ClaudeCode:
+                InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.ClaudeCode), AgentKind.ClaudeCode,
+                    [("UserPromptSubmit", ""), ("PreToolUse", "*"), ("PermissionRequest", ""), ("Notification", ""), ("Stop", ""), ("StopFailure", "")],
+                    includeTimeout: false, useNamePrefix: false);
+                break;
+            case AgentKind.Codex:
+                InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.Codex), AgentKind.Codex,
+                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", null), ("PermissionRequest", null), ("Stop", null), ("Interrupt", null)],
+                    includeTimeout: false, useNamePrefix: false);
+                InstallCodexFeatureFlag(CodexConfigTomlPath);
+                break;
+            case AgentKind.WorkBuddy:
+                InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.WorkBuddy), AgentKind.WorkBuddy,
+                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", "*"), ("PermissionRequest", null), ("Notification", null), ("Stop", null), ("StopFailure", null)],
+                    includeTimeout: false, useNamePrefix: false);
+                break;
+            case AgentKind.DeepSeekHarness:
+            {
+                var hooksPath = PrimaryConfigPath(AgentKind.DeepSeekHarness);
+                InstallMatcherHooksJson(hooksPath, AgentKind.DeepSeekHarness,
+                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", null), ("Stop", null), ("SubagentStop", null)],
+                    includeTimeout: false, useNamePrefix: false);
+                InstallDeepSeekCordisPatch(DshCordisPatchPath, hooksPath);
+                break;
+            }
+            case AgentKind.GeminiCLI:
+                InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.GeminiCLI), AgentKind.GeminiCLI,
+                    [("BeforeAgent", "*"), ("BeforeTool", "*"), ("Notification", "*"), ("AfterAgent", "*")],
+                    includeTimeout: true, useNamePrefix: true);
+                break;
+            case AgentKind.Cursor:
+                InstallCursorHooksJson(PrimaryConfigPath(AgentKind.Cursor));
+                break;
+            case AgentKind.Cline:
+                InstallClineHookScripts(ConfigDirectoryPath(AgentKind.Cline));
+                break;
+            case AgentKind.OpenCode:
+                WriteOpenCodePlugin(PrimaryConfigPath(AgentKind.OpenCode));
+                break;
+            case AgentKind.CopilotCLI:
+                WriteCopilotHookFile(PrimaryConfigPath(AgentKind.CopilotCLI));
+                break;
+            case AgentKind.KimiCode:
+                InstallTomlHooks(PrimaryConfigPath(AgentKind.KimiCode), AgentKind.KimiCode, ExpectedEventNames(AgentKind.KimiCode));
+                break;
+            case AgentKind.Qoder:
+                InstallEventArrayHooksJson(PrimaryConfigPath(AgentKind.Qoder), AgentKind.Qoder, ExpectedEventNames(AgentKind.Qoder));
+                break;
+            case AgentKind.QwenCode:
+                InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.QwenCode), AgentKind.QwenCode,
+                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", ".*"), ("Notification", null), ("Stop", null)],
+                    includeTimeout: false, useNamePrefix: false);
+                break;
+            case AgentKind.IFlow:
+                InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.IFlow), AgentKind.IFlow,
+                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", "*"), ("Notification", null), ("Stop", null)],
+                    includeTimeout: false, useNamePrefix: false);
+                break;
+            case AgentKind.Augment:
+                InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.Augment), AgentKind.Augment,
+                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", "*"), ("Notification", null), ("Stop", null)],
+                    includeTimeout: false, useNamePrefix: false);
+                break;
+            case AgentKind.Windsurf:
+                InstallWindsurfHooksJson(PrimaryConfigPath(AgentKind.Windsurf));
+                break;
+            case AgentKind.Antigravity:
+                InstallAntigravityHooksJson(PrimaryConfigPath(AgentKind.Antigravity));
+                break;
+            case AgentKind.Trae:
+                InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.Trae), AgentKind.Trae,
+                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", "*"), ("Notification", null), ("Stop", null)],
+                    includeTimeout: false, useNamePrefix: false);
+                break;
+            case AgentKind.FactoryDroid:
+                InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.FactoryDroid), AgentKind.FactoryDroid,
+                    [("SessionStart", ""), ("UserPromptSubmit", ""), ("PreToolUse", "*"), ("Notification", ""), ("Stop", "")],
+                    includeTimeout: false, useNamePrefix: false);
+                break;
+            case AgentKind.Kiro:
+                WriteKiroHookFile(PrimaryConfigPath(AgentKind.Kiro));
+                break;
+        }
+    }
+
+    internal void Uninstall(AgentKind kind)
+    {
+        switch (kind)
+        {
+            case AgentKind.ClaudeCode:
+            case AgentKind.WorkBuddy:
+            case AgentKind.GeminiCLI:
+            case AgentKind.QwenCode:
+            case AgentKind.IFlow:
+            case AgentKind.Augment:
+            case AgentKind.Trae:
+            case AgentKind.FactoryDroid:
+                RemoveTaggedMatcherEntriesJson(PrimaryConfigPath(kind));
+                break;
+            case AgentKind.Codex:
+                RemoveTaggedMatcherEntriesJson(PrimaryConfigPath(AgentKind.Codex));
+                RemoveManagedTomlBlock(CodexConfigTomlPath);
+                break;
+            case AgentKind.DeepSeekHarness:
+                RemoveManagedTomlBlock(DshCordisPatchPath);
+                var dshHooks = PrimaryConfigPath(AgentKind.DeepSeekHarness);
+                if (File.Exists(dshHooks)) File.Delete(dshHooks);
+                break;
+            case AgentKind.Cline:
+                RemoveClineHookScripts(ConfigDirectoryPath(AgentKind.Cline));
+                break;
+            case AgentKind.Antigravity:
+                RemoveAntigravityHooksJson(PrimaryConfigPath(AgentKind.Antigravity));
+                break;
+            case AgentKind.Cursor:
+            case AgentKind.Windsurf:
+                RemoveTaggedMatcherEntriesJson(PrimaryConfigPath(kind));
+                break;
+            case AgentKind.OpenCode:
+            case AgentKind.CopilotCLI:
+            case AgentKind.Kiro:
+                var dropIn = PrimaryConfigPath(kind);
+                if (File.Exists(dropIn)) File.Delete(dropIn);
+                break;
+            case AgentKind.KimiCode:
+                RemoveManagedTomlBlock(PrimaryConfigPath(AgentKind.KimiCode));
+                break;
+            case AgentKind.Qoder:
+                RemoveEventArrayEntriesJson(PrimaryConfigPath(AgentKind.Qoder));
+                break;
+        }
+    }
+
+    private string CodexConfigTomlPath => Path.Combine(_homeDirectory, ".codex", "config.toml");
+    private string DshCordisPatchPath => Path.Combine(_homeDirectory, ".dsh", "cordis.patch.yml");
+
+    internal string ConfigDirectoryPath(AgentKind kind) => kind switch
+    {
+        AgentKind.ClaudeCode => Path.Combine(_homeDirectory, ".claude"),
+        AgentKind.Codex => Path.Combine(_homeDirectory, ".codex"),
+        AgentKind.WorkBuddy => Path.Combine(_homeDirectory, ".workbuddy"),
+        AgentKind.DeepSeekHarness => Path.Combine(_homeDirectory, ".dsh"),
+        AgentKind.Antigravity => Path.Combine(_homeDirectory, ".gemini", "config"),
+        AgentKind.GeminiCLI => Path.Combine(_homeDirectory, ".gemini"),
+        AgentKind.Cursor => Path.Combine(_homeDirectory, ".cursor"),
+        AgentKind.Cline => Path.Combine(_homeDirectory, "Documents", "Cline", "Hooks"),
+        AgentKind.OpenCode => Path.Combine(_homeDirectory, ".config", "opencode"),
+        AgentKind.CopilotCLI => Path.Combine(_homeDirectory, ".copilot"),
+        AgentKind.KimiCode => Path.Combine(_homeDirectory, ".kimi-code"),
+        AgentKind.Qoder => Path.Combine(_homeDirectory, ".qoder"),
+        AgentKind.QwenCode => Path.Combine(_homeDirectory, ".qwen"),
+        AgentKind.IFlow => Path.Combine(_homeDirectory, ".iflow"),
+        AgentKind.Augment => Path.Combine(_homeDirectory, ".augment"),
+        AgentKind.Windsurf => Path.Combine(_homeDirectory, ".codeium", "windsurf"),
+        AgentKind.Trae => Path.Combine(_homeDirectory, ".trae"),
+        AgentKind.FactoryDroid => Path.Combine(_homeDirectory, ".factory"),
+        AgentKind.Kiro => Path.Combine(_homeDirectory, ".kiro"),
+        _ => _homeDirectory
+    };
+
+    internal string PrimaryConfigPath(AgentKind kind) => kind switch
+    {
+        AgentKind.ClaudeCode or AgentKind.WorkBuddy or AgentKind.GeminiCLI or AgentKind.QwenCode or AgentKind.IFlow or AgentKind.Augment or AgentKind.FactoryDroid => Path.Combine(ConfigDirectoryPath(kind), "settings.json"),
+        AgentKind.Codex or AgentKind.Antigravity or AgentKind.Cursor or AgentKind.Qoder or AgentKind.Windsurf or AgentKind.Trae => Path.Combine(ConfigDirectoryPath(kind), "hooks.json"),
+        AgentKind.DeepSeekHarness => Path.Combine(ConfigDirectoryPath(kind), "tally-hooks.json"),
+        AgentKind.Cline => Path.Combine(ConfigDirectoryPath(kind), "TaskComplete.ps1"),
+        AgentKind.OpenCode => Path.Combine(ConfigDirectoryPath(kind), "plugins", "tally-hook.js"),
+        AgentKind.CopilotCLI => Path.Combine(ConfigDirectoryPath(kind), "hooks", "tally-hook.json"),
+        AgentKind.Kiro => Path.Combine(ConfigDirectoryPath(kind), "hooks", "tally-hook.json"),
+        AgentKind.KimiCode => Path.Combine(ConfigDirectoryPath(kind), "config.toml"),
+        _ => _homeDirectory
+    };
+
+    private bool HasCliExecutable(AgentKind kind)
+    {
+        var name = kind switch
+        {
+            AgentKind.Antigravity => "agy",
+            AgentKind.Augment => "auggie",
+            _ => kind.CliIdentifier()
+        };
+        if (_executableLookup != null) return _executableLookup(name);
+        var pathVar = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var dir in pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (File.Exists(Path.Combine(dir, name + ".exe")) || File.Exists(Path.Combine(dir, name + ".cmd")) || File.Exists(Path.Combine(dir, name)))
+                return true;
+        }
+        return false;
+    }
+
+    private string CommandString(AgentKind agent, string ev, bool? forceStdoutJson = null)
+    {
+        var useStdout = forceStdoutJson ?? agent.ExpectsStdoutJson();
+        var stdout = useStdout ? " --json-stdout" : "";
+        return $"\"{_hookBinaryPath}\" --agent {agent.CliIdentifier()} --event {ev}{stdout}";
+    }
+
+    private static JsonObject ReadJsonObject(string path)
+    {
+        if (!File.Exists(path)) return new JsonObject();
+        var text = File.ReadAllText(path);
+        if (string.IsNullOrWhiteSpace(text)) return new JsonObject();
+        return JsonNode.Parse(text) as JsonObject
+            ?? throw new InvalidOperationException($"配置文件不是有效的 JSON 对象：{Path.GetFileName(path)}");
+    }
+
+    private static void BackupAndEnsureDir(string path)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        if (!File.Exists(path)) return;
+        var bak = path + ".tally.bak";
+        if (!File.Exists(bak)) File.Copy(path, bak);
+    }
+
+    private static void WriteJsonObject(string path, JsonObject obj)
+    {
+        BackupAndEnsureDir(path);
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, obj.ToJsonString(PrettyJsonOptions));
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    private static bool ContainsMarker(JsonNode? node)
+    {
+        if (node == null) return false;
+        return node switch
+        {
+            JsonValue val => val.TryGetValue<string>(out var s) && s.Contains(Marker, StringComparison.Ordinal),
+            JsonArray arr => arr.Any(ContainsMarker),
+            JsonObject obj => obj.Any(kv => ContainsMarker(kv.Value)),
+            _ => false
+        };
+    }
+
+    private void InstallMatcherHooksJson(string path, AgentKind agent, (string Name, string? Matcher)[] events, bool includeTimeout, bool useNamePrefix)
+    {
+        var root = ReadJsonObject(path);
+        var hooksMap = root["hooks"] as JsonObject ?? new JsonObject();
+        foreach (var (evName, matcher) in events)
+        {
+            var existing = hooksMap[evName] as JsonArray ?? new JsonArray();
+            var filtered = new JsonArray(existing.Where(n => !ContainsMarker(n)).Select(n => n!.DeepClone()).ToArray());
+
+            var leaf = new JsonObject
+            {
+                ["type"] = "command",
+                ["command"] = CommandString(agent, evName)
+            };
+            if (useNamePrefix) leaf["name"] = $"{Marker}-{evName}";
+            if (includeTimeout) leaf["timeout"] = 5000;
+
+            var wrapper = new JsonObject();
+            if (matcher != null) wrapper["matcher"] = matcher;
+            wrapper["hooks"] = new JsonArray(leaf);
+
+            filtered.Add(wrapper);
+            hooksMap[evName] = filtered;
+        }
+        root["hooks"] = hooksMap;
+        WriteJsonObject(path, root);
+    }
+
+    private static void RemoveTaggedMatcherEntriesJson(string path)
+    {
+        if (!File.Exists(path)) return;
+        var root = ReadJsonObject(path);
+        if (root["hooks"] is not JsonObject hooksMap) return;
+        foreach (var key in hooksMap.Select(kv => kv.Key).ToArray())
+        {
+            if (hooksMap[key] is not JsonArray arr) continue;
+            var kept = arr.Where(n => !ContainsMarker(n)).Select(n => n!.DeepClone()).ToArray();
+            if (kept.Length == 0) hooksMap.Remove(key);
+            else hooksMap[key] = new JsonArray(kept);
+        }
+        if (hooksMap.Count == 0) root.Remove("hooks");
+        WriteJsonObject(path, root);
+    }
+
+    private void InstallCursorHooksJson(string path)
+    {
+        var root = ReadJsonObject(path);
+        root["version"] ??= 1;
+        var hooksMap = root["hooks"] as JsonObject ?? new JsonObject();
+        foreach (var evName in ExpectedEventNames(AgentKind.Cursor))
+        {
+            var existing = hooksMap[evName] as JsonArray ?? new JsonArray();
+            var kept = new JsonArray(existing.Where(n => !ContainsMarker(n)).Select(n => n!.DeepClone()).ToArray());
+            kept.Add(new JsonObject { ["command"] = CommandString(AgentKind.Cursor, evName) });
+            hooksMap[evName] = kept;
+        }
+        root["hooks"] = hooksMap;
+        WriteJsonObject(path, root);
+    }
+
+    private void InstallWindsurfHooksJson(string path)
+    {
+        var root = ReadJsonObject(path);
+        var hooksMap = root["hooks"] as JsonObject ?? new JsonObject();
+        foreach (var evName in new[] { "post_response", "pre_run_command", "pre_prompt" })
+        {
+            var existing = hooksMap[evName] as JsonArray ?? new JsonArray();
+            var kept = new JsonArray(existing.Where(n => !ContainsMarker(n)).Select(n => n!.DeepClone()).ToArray());
+            kept.Add(new JsonObject
+            {
+                ["name"] = $"{Marker}-{evName}",
+                ["command"] = CommandString(AgentKind.Windsurf, evName),
+                ["enabled"] = true
+            });
+            hooksMap[evName] = kept;
+        }
+        root["hooks"] = hooksMap;
+        WriteJsonObject(path, root);
+    }
+
+    private void InstallEventArrayHooksJson(string path, AgentKind agent, string[] events)
+    {
+        var root = ReadJsonObject(path);
+        var existing = root["hooks"] as JsonArray ?? new JsonArray();
+        var kept = new JsonArray(existing.Where(n => !ContainsMarker(n)).Select(n => n!.DeepClone()).ToArray());
+        foreach (var evName in events)
+        {
+            kept.Add(new JsonObject
+            {
+                ["event"] = evName,
+                ["type"] = "command",
+                ["command"] = CommandString(agent, evName)
+            });
+        }
+        root["hooks"] = kept;
+        WriteJsonObject(path, root);
+    }
+
+    private static void RemoveEventArrayEntriesJson(string path)
+    {
+        if (!File.Exists(path)) return;
+        var root = ReadJsonObject(path);
+        if (root["hooks"] is not JsonArray arr) return;
+        var kept = arr.Where(n => !ContainsMarker(n)).Select(n => n!.DeepClone()).ToArray();
+        if (kept.Length == 0) root.Remove("hooks");
+        else root["hooks"] = new JsonArray(kept);
+        WriteJsonObject(path, root);
+    }
+
+    private void WriteOpenCodePlugin(string path)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var escaped = _hookBinaryPath.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        var js =
+            $"// Auto-managed by Tally (tally-hook). Safe to remove cleanly from Tally Settings.\n" +
+            $"import {{ spawnSync }} from \"node:child_process\";\n\n" +
+            $"const HOOK_BIN = \"{escaped}\";\n" +
+            $"const TRACKED = new Set([\"permission.asked\", \"question.asked\", \"session.idle\", \"session.error\", \"session.status\"]);\n\n" +
+            $"export const TallyHookPlugin = async () => ({{\n" +
+            $"  event: async ({{ event }}) => {{\n" +
+            $"    if (!event || !TRACKED.has(event.type)) return;\n" +
+            $"    try {{\n" +
+            $"      spawnSync(HOOK_BIN, [\"--agent\", \"opencode\", \"--event\", event.type, \"--cwd\", process.cwd()], {{\n" +
+            $"        input: JSON.stringify(event), timeout: 450, stdio: [\"pipe\", \"ignore\", \"ignore\"], windowsHide: true\n" +
+            $"      }});\n" +
+            $"    }} catch {{}}\n" +
+            $"  }},\n" +
+            $"}});\n";
+        File.WriteAllText(path, js);
+    }
+
+    private void InstallAntigravityHooksJson(string path)
+    {
+        var root = ReadJsonObject(path);
+        root[Marker] = new JsonObject
+        {
+            ["SessionStart"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "command",
+                ["command"] = CommandString(AgentKind.Antigravity, "SessionStart", forceStdoutJson: true),
+                ["timeout"] = 5
+            }),
+            ["PreInvocation"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "command",
+                ["command"] = CommandString(AgentKind.Antigravity, "PreInvocation", forceStdoutJson: true),
+                ["timeout"] = 5
+            }),
+            ["PreToolUse"] = new JsonArray(new JsonObject
+            {
+                ["matcher"] = "*",
+                ["hooks"] = new JsonArray(new JsonObject
+                {
+                    ["type"] = "command",
+                    ["command"] = CommandString(AgentKind.Antigravity, "PreToolUse", forceStdoutJson: false),
+                    ["timeout"] = 5
+                })
+            }),
+            ["Stop"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "command",
+                ["command"] = CommandString(AgentKind.Antigravity, "Stop", forceStdoutJson: true),
+                ["timeout"] = 5
+            })
+        };
+        WriteJsonObject(path, root);
+    }
+
+    private static void RemoveAntigravityHooksJson(string path)
+    {
+        if (!File.Exists(path)) return;
+        var root = ReadJsonObject(path);
+        if (!root.Remove(Marker)) return;
+        WriteJsonObject(path, root);
+    }
+
+    private void WriteKiroHookFile(string path)
+    {
+        var list = new JsonArray();
+        foreach (var ev in ExpectedEventNames(AgentKind.Kiro))
+        {
+            list.Add(new JsonObject
+            {
+                ["name"] = $"{Marker}-{ev}",
+                ["enabled"] = true,
+                ["when"] = new JsonObject { ["type"] = ev },
+                ["then"] = new JsonObject
+                {
+                    ["type"] = "command",
+                    ["command"] = CommandString(AgentKind.Kiro, ev, forceStdoutJson: false)
+                }
+            });
+        }
+        WriteJsonObject(path, new JsonObject { ["version"] = "v1", ["hooks"] = list });
+    }
+
+    private void WriteCopilotHookFile(string path)
+    {
+        var list = new JsonArray();
+        foreach (var ev in ExpectedEventNames(AgentKind.CopilotCLI))
+        {
+            list.Add(new JsonObject { ["event"] = ev, ["command"] = CommandString(AgentKind.CopilotCLI, ev) });
+        }
+        WriteJsonObject(path, new JsonObject { ["version"] = "1", ["hooks"] = list });
+    }
+
+    private void InstallClineHookScripts(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        foreach (var ev in ExpectedEventNames(AgentKind.Cline))
+        {
+            var path = Path.Combine(dir, ev + ".ps1");
+            if (File.Exists(path) && !File.ReadAllText(path).Contains(Marker, StringComparison.Ordinal))
+                continue;
+
+            var escapedBin = _hookBinaryPath.Replace("'", "''");
+            var script = $$"""
+                # Auto-managed by Tally ({{Marker}}). Safe to remove from Tally Settings.
+                $inputJson = [Console]::In.ReadToEnd()
+                try { $inputJson | & '{{escapedBin}}' --agent cline --event {{ev}} | Out-Null } catch {}
+                [Console]::Out.Write('{"cancel":false}')
+                """;
+            File.WriteAllText(path, script);
+        }
+    }
+
+    private static void RemoveClineHookScripts(string dir)
+    {
+        if (!Directory.Exists(dir)) return;
+        foreach (var ev in ExpectedEventNames(AgentKind.Cline))
+        {
+            var path = Path.Combine(dir, ev + ".ps1");
+            if (File.Exists(path) && File.ReadAllText(path).Contains(Marker, StringComparison.Ordinal))
+                File.Delete(path);
+        }
+    }
+
+    private static void InstallDeepSeekCordisPatch(string path, string hooksFilePath)
+    {
+        var existing = File.Exists(path) ? File.ReadAllText(path) : "";
+        BackupAndEnsureDir(path);
+        var cleaned = StripManagedBlock(existing);
+        var yamlPath = hooksFilePath.Replace("\\", "/").Replace("'", "''");
+        var block = $"""
+            {TomlBegin}
+            - insert:
+                - id: tally-agent-hooks
+                  name: '@deepseek-ai/dsh-hooks-claude-code'
+                  config:
+                    configPath: '{yamlPath}'
+            {TomlEnd}
+            """;
+        if (cleaned.Length > 0 && !cleaned.EndsWith('\n')) cleaned += "\n";
+        cleaned += block + "\n";
+        File.WriteAllText(path, cleaned);
+    }
+
+    private static void InstallCodexFeatureFlag(string path)
+    {
+        var existing = File.Exists(path) ? File.ReadAllText(path) : "";
+        BackupAndEnsureDir(path);
+        var lines = StripManagedBlock(existing).Split(["\r\n", "\n"], StringSplitOptions.None).ToList();
+        var featuresIdx = lines.FindIndex(l => l.Trim() == "[features]");
+        if (featuresIdx >= 0)
+        {
+            var endIdx = lines.FindIndex(featuresIdx + 1, l =>
+            {
+                var t = l.Trim();
+                return t.StartsWith('[') && !t.StartsWith("[[");
+            });
+            if (endIdx < 0) endIdx = lines.Count;
+            var already = lines.GetRange(featuresIdx + 1, endIdx - featuresIdx - 1).Any(l =>
+            {
+                var t = l.Trim();
+                return !t.StartsWith('#') && (t.StartsWith("hooks", StringComparison.Ordinal) || t.StartsWith("codex_hooks", StringComparison.Ordinal)) && t.Contains("true", StringComparison.Ordinal);
+            });
+            if (!already)
+            {
+                lines.InsertRange(featuresIdx + 1, [TomlBegin, "hooks = true", TomlEnd]);
+            }
+            File.WriteAllText(path, string.Join("\n", lines));
+        }
+        else
+        {
+            var body = string.Join("\n", lines);
+            if (body.Length > 0 && !body.EndsWith('\n')) body += "\n";
+            body += $"\n{TomlBegin}\n[features]\nhooks = true\n{TomlEnd}\n";
+            File.WriteAllText(path, body);
+        }
+    }
+
+    private void InstallTomlHooks(string path, AgentKind agent, string[] events)
+    {
+        var existing = File.Exists(path) ? File.ReadAllText(path) : "";
+        BackupAndEnsureDir(path);
+        var cleaned = StripManagedBlock(existing);
+        var blocks = string.Join("\n\n", events.Select(ev =>
+        {
+            var cmd = CommandString(agent, ev).Replace("\\", "\\\\").Replace("\"", "\\\"");
+            return $"[[hooks]]\nevent = \"{ev}\"\ncommand = \"{cmd}\"\ntimeout = 3000";
+        }));
+        if (cleaned.Length > 0 && !cleaned.EndsWith('\n')) cleaned += "\n";
+        cleaned += $"\n{TomlBegin}\n{blocks}\n{TomlEnd}\n";
+        File.WriteAllText(path, cleaned);
+    }
+
+    private static void RemoveManagedTomlBlock(string path)
+    {
+        if (!File.Exists(path)) return;
+        var existing = File.ReadAllText(path);
+        var stripped = StripManagedBlock(existing);
+        if (stripped != existing) File.WriteAllText(path, stripped);
+    }
+
+    private static string StripManagedBlock(string content)
+    {
+        var kept = new List<string>();
+        var skipping = false;
+        foreach (var line in content.Split(["\r\n", "\n"], StringSplitOptions.None))
+        {
+            var t = line.Trim();
+            if (t == TomlBegin) { skipping = true; continue; }
+            if (t == TomlEnd) { skipping = false; continue; }
+            if (!skipping) kept.Add(line);
+        }
+        return string.Join("\n", kept);
+    }
+}

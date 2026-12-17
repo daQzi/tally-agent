@@ -1,0 +1,370 @@
+syntax = "proto3";
+
+package openuu.v1;
+
+// Top-level reliable control message sent on QUIC Stream 0 (length-prefixed: [u32 BE len][payload]).
+message ControlEnvelope {
+  uint64 seq = 1;
+  oneof payload {
+    // 1. Handshake & App Discovery
+    Hello hello = 10;
+    HelloAck hello_ack = 11;
+    ListAppsRequest list_apps_req = 12;
+    ListAppsResponse list_apps_resp = 13;
+    StartSessionRequest start_session = 14;
+    StartSessionResponse start_session_resp = 15;
+    StopSessionRequest stop_session = 16;
+
+    // 2. Window Topology & Control
+    WindowTopologyUpdate window_topology = 20;
+    ResizeWindowRequest resize_window = 21;
+    FocusWindowRequest focus_window = 22;
+    RequestKeyframe request_keyframe = 23;
+    AudioControlRequest audio_control = 24;
+    StreamQualityRequest stream_quality = 25;
+
+    // 3. Input Events & Local IME Text Commit
+    MouseEvent mouse_event = 30;
+    ScrollEvent scroll_event = 31;
+    KeyEvent key_event = 32;
+    TextCommitEvent text_commit = 33;
+
+    // 4. Clipboard & File Drop
+    ClipboardSync clipboard_sync = 40;
+    FileDropAction file_drop = 41;
+
+    // 5. Notifications, Badge & Cursor
+    NotificationEvent notification = 50;
+    BadgeUpdate badge_update = 51;
+    CursorUpdate cursor_update = 52;
+
+    // 6. Keepalive
+    Ping ping = 60;
+    Pong pong = 61;
+
+    // 7. Browser WebRTC P2P Data-Plane Upgrade Signaling (Scheme B: iroh signaling + WebRTC P2P + iroh fallback)
+    WebRtcSignal webrtc_signal = 62;
+
+    // 8. Link Health, Jitter & Video-Direction Bandwidth Diagnostic Probe
+    DiagProbeRequest diag_probe_req = 63;
+    DiagProbeResponse diag_probe_resp = 64;
+
+    // 9. Snug-Style Mobile Viewport Fitting, Font Zoom & App Library Lifecycle
+    MobileViewportRequest mobile_viewport = 65;
+    AppActionRequest app_action = 66;
+    HolePunchSignal hole_punch_signal = 67;
+
+    // 10. DingPin Business Extension (Watch / Listen / Privacy / Mobile Adaptation)
+    DingPinExtension dingpin_ext = 70;
+  }
+}
+
+message Hello {
+  uint32 protocol_version = 1;
+  string device_id = 2;
+  string device_name = 3;
+  string os = 4;               // "macos", "windows", "linux"
+  string pairing_pin = 5;      // Pairing PIN / access password on first connection
+  string public_key = 6;       // Ed25519 EndpointId or TLS cert SHA-256 fingerprint
+  reserved 8;
+  bool diagnostic_only = 7;    // Lightweight link check without evicting an active remote desktop session
+}
+
+message HelloAck {
+  bool accepted = 1;
+  string reason = 2;
+  string device_id = 3;
+  string device_name = 4;
+  string os = 5;
+  string public_key = 6;       // Host Ed25519 EndpointId or TLS cert SHA-256 fingerprint
+}
+
+message AppWindowBrief {
+  uint32 window_id = 1;
+  string title = 2;
+  bool is_minimized = 3;
+  bool is_fullscreen = 4;
+  string location_hint = 5;    // Optional display/space label
+}
+
+message AppInfo {
+  string bundle_id = 1;        // e.g. "com.tencent.xinWeChat" or executable/app ID
+  string name = 2;             // e.g. "WeChat" / "备忘录"
+  uint32 pid = 3;
+  uint32 window_count = 4;
+  string icon_png_b64 = 5;     // 128x128 PNG icon encoded as base64
+  bool is_installed_only = 6;  // false = running app (backward-compatible default), true = installed but not running
+  uint32 mru_rank = 7;         // 1-based MRU rank for running apps (1 = most recently active, 0 = unset)
+  repeated AppWindowBrief windows = 8;
+  string english_name = 9;     // Optional English/bundle name for bilingual + Pinyin search
+  bool cannot_quit = 10;       // true for Finder / Explorer / Full Desktop
+  int32 zoom_steps = 11;       // Remembered/active font zoom steps for this app
+  bool is_zoomable = 12;       // true for terminals & code editors supporting Cmd+/Ctrl+ font zoom
+}
+
+message ListAppsRequest {
+  bool include_installed = 1;  // When true, Host also returns installed (unopened) desktop applications
+}
+
+message ListAppsResponse {
+  repeated AppInfo apps = 1;
+}
+
+message StartSessionRequest {
+  string bundle_id = 1;
+  uint32 window_id = 2;        // 0 = auto-select main window of bundle_id
+  uint32 max_fps = 3;          // e.g. 60
+  uint32 codec = 4;            // 1 = H.264, 2 = HEVC
+}
+
+message StartSessionResponse {
+  bool ok = 1;
+  string error = 2;
+  uint32 primary_window_id = 3;
+}
+
+message StopSessionRequest {
+  uint32 window_id = 1;
+}
+
+message WindowInfo {
+  uint32 window_id = 1;
+  uint32 parent_window_id = 2;
+  enum Kind {
+    MAIN = 0;
+    POPUP = 1;
+    MENU = 2;
+  }
+  Kind kind = 3;
+  float rel_x = 4;
+  float rel_y = 5;
+  float width = 6;
+  float height = 7;
+  float scale_factor = 8;
+  string title = 9;
+  uint32 z_order = 10;
+  string icon_png_b64 = 11;
+  string bundle_id = 12;       // Canonical owning app, including helper windows
+}
+
+message WindowTopologyUpdate {
+  repeated WindowInfo windows = 1;
+}
+
+message ResizeWindowRequest {
+  uint32 window_id = 1;
+  float width = 2;
+  float height = 3;
+}
+
+message FocusWindowRequest {
+  uint32 window_id = 1;
+}
+
+message RequestKeyframe {
+  uint32 window_id = 1;
+}
+
+message AudioControlRequest {
+  bool enabled = 1;            // Whether Client wants Host to stream remote audio
+  bool mute_host = 2;          // Whether Host should mute its local speakers while streaming
+}
+
+message StreamQualityRequest {
+  uint32 quality_mode = 1;     // 0 = Auto, 1 = High, 2 = Balanced, 3 = Smooth, 4 = Low, 5 = Locked Original, 6 = Stable FPS
+  uint32 max_long_edge = 2;    // 0 = Auto, otherwise max encoded pixel long edge (e.g. 2560, 1920, 1280, 960)
+  uint32 max_fps = 3;          // 0 = Auto, otherwise max FPS cap (e.g. 60, 45, 30, 24)
+  uint32 max_bitrate_kbps = 4; // 0 = Auto, otherwise max bitrate cap in kbps
+  bool prefer_hevc = 5;        // true = prefer HEVC for higher transmission efficiency
+  bool hevc_unsupported = 6;   // true = client cannot decode HEVC; Host must lock encoder to H.264
+}
+
+message MouseEvent {
+  uint32 window_id = 1;
+  float x = 2;                 // Logical pt relative to window top-left
+  float y = 3;
+  enum Type {
+    MOVE = 0;
+    DOWN = 1;
+    UP = 2;
+    DRAG = 3;
+  }
+  Type type = 4;
+  uint32 button = 5;           // 0 = Left, 1 = Right, 2 = Middle
+  uint32 click_count = 6;
+  uint32 modifiers = 7;        // Bitmask: 1=Shift, 2=Ctrl, 4=Opt/Alt, 8=Cmd/Meta
+}
+
+message ScrollEvent {
+  uint32 window_id = 1;
+  float x = 2;
+  float y = 3;
+  float delta_x = 4;
+  float delta_y = 5;
+  bool is_continuous = 6;      // true for macOS trackpad pixel scrolling
+  uint32 modifiers = 7;
+  uint32 scroll_phase = 8;     // 0=none, 1=began, 2=changed, 4=ended
+  uint32 momentum_phase = 9;   // 0=none, 1=begin, 2=continue, 3=end
+}
+
+message KeyEvent {
+  uint32 window_id = 1;
+  uint32 key_code = 2;         // macOS virtual keycode (CGKeyCode)
+  bool is_down = 3;
+  bool is_repeat = 4;
+  uint32 modifiers = 5;
+}
+
+message TextCommitEvent {
+  uint32 window_id = 1;
+  string text = 2;             // Composed UTF-8 text from local IME
+}
+
+message ClipboardSync {
+  string content_hash = 1;
+  enum Kind {
+    TEXT = 0;
+    IMAGE = 1;
+    FILES = 2;
+  }
+  Kind kind = 2;
+  string text = 3;
+  string blob_id = 4;
+  string mime_type = 5;
+  bytes image_data = 6;
+}
+
+message FileDropAction {
+  uint32 window_id = 1;
+  float x = 2;
+  float y = 3;
+  string blob_id = 4;
+  string filename = 5;
+  uint64 total_bytes = 6;
+  uint64 received_bytes = 7;
+  uint32 state = 8;            // 0 = COMPLETED, 1 = STARTED, 2 = PROGRESS, 3 = FAILED
+}
+
+message NotificationEvent {
+  string app_bundle_id = 1;
+  string title = 2;
+  string subtitle = 3;
+  string body = 4;
+  uint64 timestamp_ms = 5;
+}
+
+message BadgeUpdate {
+  string app_bundle_id = 1;
+  string badge_text = 2;
+}
+
+message CursorUpdate {
+  string kind = 1;             // "arrow", "ibeam", "pointing_hand", "resize_lr", "resize_ud", "open_hand", "closed_hand", "crosshair", "custom"
+  bytes png_data = 2;
+  float hotspot_x = 3;
+  float hotspot_y = 4;
+}
+
+message Ping {
+  uint64 timestamp_us = 1;
+}
+
+message Pong {
+  uint64 timestamp_us = 1;
+}
+
+message WebRtcSignal {
+  enum Kind {
+    OFFER = 0;           // Client -> Host: SDP Offer (may include initial ICE candidates)
+    ANSWER = 1;          // Host -> Client: SDP Answer (includes Host LAN IPv4 / IPv6 / STUN srflx candidates)
+    ICE_CANDIDATE = 2;   // Bidirectional trickle ICE candidate (SDP candidate line)
+    UPGRADE_READY = 3;   // Either side confirms WebRTC P2P DataChannels are open & active
+    FALLBACK_RELAY = 4;  // Client requests fallback to existing iroh relay (P2P failed/timed out)
+  }
+  Kind kind = 1;
+  string sdp_or_candidate = 2;
+  string mid = 3;
+  uint32 mline_index = 4;
+}
+
+message DiagProbeRequest {
+  uint64 probe_id = 1;
+  uint64 client_send_us = 2;
+  uint32 echo_bytes = 3;       // Requested Host -> Client downlink test bytes (capped at 512 KiB per probe)
+  bytes uplink_padding = 4;    // Optional Client -> Host uplink test bytes
+}
+
+message DiagProbeResponse {
+  uint64 probe_id = 1;
+  uint64 client_send_us = 2;
+  string host_os = 3;
+  string host_name = 4;
+  uint32 active_streams = 5;
+  uint32 target_fps = 6;
+  bool dynamic_res_enabled = 7;
+  bool has_screen_permission = 8;
+  bool has_input_permission = 9;
+  bytes downlink_payload = 10;
+  string host_nat_type = 11;
+  bool host_has_ipv6 = 12;
+  bool host_tun_detected = 13;
+  string host_tun_interface = 14;
+  bool host_proxy_detected = 15;
+  string host_proxy_detail = 16;
+}
+
+message MobileViewportRequest {
+  bool enabled = 1;                  // true = Snug-style adaptive window fitting active; false = preserve/restore desktop layout
+  float canvas_width_pt = 2;         // Usable client video canvas width in logical points
+  float canvas_height_pt = 3;        // Usable client video canvas height in logical points
+  float device_pixel_ratio = 4;      // Client screen scale (e.g. 3.0 on iPhone, 2.0 on iPad)
+  uint32 preferred_base_width = 5;   // 0 = auto, >0 = logical target width in pt derived from density setting
+  string device_kind = 6;            // "phone" or "tablet"
+  uint32 target_window_id = 7;       // Active window_id on client (0 = at App Library)
+  int32 font_zoom_delta = 8;         // Relative step adjustment (+1 / -1) when user taps A+ / A-, 0 = apply remembered/default
+  bool has_default_zoom_override = 9;
+  int32 default_zoom_steps = 10;     // Default font zoom steps for device_kind (e.g. +2 on phone, 0 on tablet)
+  uint32 height_overflow_policy = 11;// 0 = proportional fit to screen height (no black bars), 1 = preserve target width
+  bool defer_restore_until_disconnect = 12; // false = restore previous window after 1.5s switch debounce; true = restore on disconnect
+  bool has_disconnect_grace_override = 13;
+  uint32 disconnect_grace_secs = 14; // Grace seconds on network drop (0..120; defaults to 15 when override=false)
+  bool force_restore_all = 15;       // true = immediately restore all placed windows on Host ("Restore All Windows Now")
+}
+
+message AppActionRequest {
+  enum Action {
+    LAUNCH_OR_ACTIVATE = 0;
+    NEW_WINDOW = 1;
+    CLOSE_WINDOW = 2;
+    QUIT_APP = 3;
+    FORCE_QUIT_APP = 4;
+  }
+  Action action = 1;
+  string bundle_id = 2;
+  uint32 pid = 3;
+  uint32 window_id = 4;
+}
+
+message DingPinExtension {
+  string kind = 1;
+  string payload_json = 2;
+}
+
+message HolePunchSignal {
+  enum Kind {
+    PUNCH_OFFER = 0;      // Client -> Host: advertise client NAT type, IPv6, STUN IPv4, session nonce
+    PUNCH_READY = 1;      // Host -> Client: advertise host IPv6, STUN IPv4, cert_fingerprint, Stage 1/2 ports & start delay
+    PUNCH_STAGE2_REQ = 2; // Client -> Host: Stage 1 failed; coordinate Stage 2 birthday attack (96x384)
+    PUNCH_ACK = 3;        // Bidirectional: punch succeeded / QUIC direct takeover active
+    PUNCH_ABORT = 4;      // Bidirectional: stop punching, remain on base session
+  }
+  Kind kind = 1;
+  uint32 stage = 2;              // 1 = IPv6/Cone simultaneous open, 2 = IPv4 96x384 birthday attack
+  uint64 session_nonce = 3;      // Random per-attempt nonce mixed into OUP1 HMAC
+  string nat_type = 4;           // "cone", "symmetric", "unknown"
+  string cert_fingerprint = 5;   // Host TLS SHA-256 fingerprint (sent over authenticated Iroh control stream)
+  repeated string ipv6_addrs = 6;// Exact outbound global IPv6 `ip:port` candidates
+  repeated string ipv4_addrs = 7;// STUN public IPv4 `ip:port` candidates
+  uint32 start_delay_ms = 8;     // Coordinated simultaneous-open launch offset
+  uint32 spray_port_count = 9;   // Stage 2 probe count (e.g. 96 sockets / 384 targets)
+}

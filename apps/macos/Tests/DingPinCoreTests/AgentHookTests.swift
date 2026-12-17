@@ -1,0 +1,780 @@
+import DingPinCore
+import Foundation
+import Testing
+
+@Suite("Agent Native Hooks, Installer, Presence Router & Webhook Privacy")
+struct AgentHookTests {
+    @Test("AgentKind maps all 19 mainstream identifiers including DeepSeek Harness, Cline, Qwen, iFlow, Augment plus custom and tier flags")
+    func agentKindMappingAndTiers() {
+        #expect(AgentKind.installableCases.count == 19)
+        #expect(AgentKind.installableCases.filter(\.isCoreTier) == [
+            .claudeCode, .codex, .workBuddy, .deepSeekHarness, .antigravity, .geminiCLI, .cursor, .cline, .openCode
+        ])
+        #expect(AgentKind.fromCLIIdentifier("claude-code") == .claudeCode)
+        #expect(AgentKind.fromCLIIdentifier("codex-cli") == .codex)
+        #expect(AgentKind.fromCLIIdentifier("workbuddy") == .workBuddy)
+        #expect(AgentKind.fromCLIIdentifier("codebuddy") == .workBuddy)
+        #expect(AgentKind.fromCLIIdentifier("dsh") == .deepSeekHarness)
+        #expect(AgentKind.fromCLIIdentifier("deepseek-harness") == .deepSeekHarness)
+        #expect(AgentKind.fromCLIIdentifier("antigravity") == .antigravity)
+        #expect(AgentKind.fromCLIIdentifier("agy") == .antigravity)
+        #expect(AgentKind.fromCLIIdentifier("gemini-cli") == .geminiCLI)
+        #expect(AgentKind.fromCLIIdentifier("cursor-cli") == .cursor)
+        #expect(AgentKind.fromCLIIdentifier("cline") == .cline)
+        #expect(AgentKind.fromCLIIdentifier("open-code") == .openCode)
+        #expect(AgentKind.fromCLIIdentifier("github-copilot") == .copilotCLI)
+        #expect(AgentKind.fromCLIIdentifier("kimi-code") == .kimiCode)
+        #expect(AgentKind.fromCLIIdentifier("qoder") == .qoder)
+        #expect(AgentKind.fromCLIIdentifier("qwen-code") == .qwenCode)
+        #expect(AgentKind.fromCLIIdentifier("iflow") == .iFlow)
+        #expect(AgentKind.fromCLIIdentifier("auggie") == .augment)
+        #expect(AgentKind.fromCLIIdentifier("cascade") == .windsurf)
+        #expect(AgentKind.fromCLIIdentifier("trae") == .trae)
+        #expect(AgentKind.fromCLIIdentifier("factory-droid") == .factoryDroid)
+        #expect(AgentKind.fromCLIIdentifier("kiro") == .kiro)
+        #expect(AgentKind.fromCLIIdentifier("my-custom-script") == .custom)
+
+        #expect(AgentKind.geminiCLI.expectsStdoutJSON == true)
+        #expect(AgentKind.cursor.expectsStdoutJSON == true)
+        #expect(AgentKind.claudeCode.expectsStdoutJSON == false)
+    }
+
+    @Test("AgentHookNormalizer handles all Orca agents, loop guards, and completion phases")
+    func normalizerCoversAllAgentsAndLoopGuard() {
+        // Claude Code recursive Stop guard returns nil
+        let claudeLoop = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "claude",
+            event: "Stop",
+            rawJSON: #"{"hook_event_name":"Stop","stop_hook_active":true,"cwd":"/tmp/demo"}"#,
+            pid: 100
+        ))
+        #expect(claudeLoop == nil)
+
+        // Claude Code Stop normally completes
+        let claudeStop = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "claude-code",
+            event: "Stop",
+            rawJSON: #"{"hook_event_name":"Stop","stop_hook_active":false,"session_id":"c-1","cwd":"/work/app","last_assistant_message":"All checks passed"}"#,
+            pid: 101
+        ))
+        #expect(claudeStop?.agent == .claudeCode)
+        #expect(claudeStop?.phase == .completed)
+        #expect(claudeStop?.sessionID == "c-1")
+        #expect(claudeStop?.projectName == "app")
+
+        // WorkBuddy / CodeBuddy contracts: stop_hook_active guard, last_assistant_message, StopFailure, PermissionRequest, auth_success idle
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "workbuddy",
+            event: "Stop",
+            rawJSON: #"{"hook_event_name":"Stop","stop_hook_active":true,"cwd":"/work/wb"}"#,
+            pid: 120
+        )) == nil)
+        let wbDone = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "codebuddy",
+            event: "Stop",
+            rawJSON: #"{"session_id":"wb-1","cwd":"/work/wb","last_assistant_message":"WorkBuddy finished **task**"}"#,
+            pid: 120
+        ))
+        #expect(wbDone?.agent == .workBuddy)
+        #expect(wbDone?.phase == .completed)
+        #expect(wbDone?.detail == "WorkBuddy finished task")
+        #expect(wbDone?.markdownBody == "WorkBuddy finished **task**")
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "workbuddy",
+            event: "StopFailure",
+            cwd: "/work/wb",
+            pid: 120
+        ))?.phase == .failed)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "workbuddy",
+            event: "PermissionRequest",
+            rawJSON: #"{"tool_name":"Bash","tool_input":{"command":"npm publish"}}"#,
+            cwd: "/work/wb",
+            pid: 120
+        ))?.phase == .needsAttention)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "workbuddy",
+            event: "Notification",
+            rawJSON: #"{"notification_type":"auth_success","message":"auth_success: dev"}"#,
+            cwd: "/work/wb",
+            pid: 120
+        ))?.phase == .idle)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "workbuddy",
+            event: "Notification",
+            rawJSON: #"{"notification_type":"permission_prompt","message":"Need approval"}"#,
+            cwd: "/work/wb",
+            pid: 120
+        ))?.phase == .needsAttention)
+
+        // Claude Code PreToolUse -> working with command
+        let claudePre = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "claude",
+            event: "PreToolUse",
+            rawJSON: #"{"tool_name":"Bash","tool_input":{"command":"swift test"}}"#,
+            cwd: "/work/repo",
+            pid: 102
+        ))
+        #expect(claudePre?.phase == .working)
+        #expect(claudePre?.command == "swift test")
+
+        // Codex PermissionRequest -> needsAttention & agent-turn-complete -> completed
+        let codexPerm = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "codex",
+            event: "PermissionRequest",
+            rawJSON: #"{"thread_id":"tx-9","command":"git push origin main"}"#,
+            cwd: "/work/repo",
+            pid: 103
+        ))
+        #expect(codexPerm?.agent == .codex)
+        #expect(codexPerm?.phase == .needsAttention)
+        #expect(codexPerm?.headline.contains("git push origin main") == true)
+
+        let codexDone = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "codex",
+            event: "agent-turn-complete",
+            rawJSON: #"{"last-assistant-message":"Finished refactor"}"#,
+            cwd: "/work/repo",
+            pid: 104
+        ))
+        #expect(codexDone?.phase == .completed)
+        #expect(codexDone?.detail == "Finished refactor")
+
+        // Gemini CLI AfterAgent -> completed, BeforeTool -> working
+        let geminiDone = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "gemini",
+            event: "AfterAgent",
+            rawJSON: #"{"prompt_response":"Done"}"#,
+            cwd: "/work/g",
+            pid: 105
+        ))
+        #expect(geminiDone?.agent == .geminiCLI)
+        #expect(geminiDone?.phase == .completed)
+
+        let geminiTool = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "gemini",
+            event: "BeforeTool",
+            cwd: "/work/g",
+            pid: 105
+        ))
+        #expect(geminiTool?.phase == .working)
+
+        // Cursor beforeShellExecution -> working, stop -> completed
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "cursor",
+            event: "beforeShellExecution",
+            cwd: "/work/cur",
+            pid: 106
+        ))?.phase == .working)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "cursor",
+            event: "stop",
+            cwd: "/work/cur",
+            pid: 106
+        ))?.phase == .completed)
+
+        // OpenCode permission.asked / question.asked / session.status / session.error
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "opencode",
+            event: "permission.asked",
+            rawJSON: #"{"properties":{"sessionID":"oc-1"}}"#,
+            cwd: "/work/oc",
+            pid: 107
+        ))?.phase == .needsAttention)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "opencode",
+            event: "question.asked",
+            cwd: "/work/oc",
+            pid: 107
+        ))?.phase == .needsAttention)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "opencode",
+            event: "session.status",
+            rawJSON: #"{"properties":{"status":{"type":"idle"}}}"#,
+            cwd: "/work/oc",
+            pid: 107
+        ))?.phase == .completed)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "opencode",
+            event: "session.error",
+            cwd: "/work/oc",
+            pid: 107
+        ))?.phase == .failed)
+
+        // Supplemented failure, interrupt, and pre-execution events
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "claude",
+            event: "StopFailure",
+            cwd: "/work/app",
+            pid: 108
+        ))?.phase == .failed)
+        let codexInterrupt = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "codex",
+            event: "Interrupt",
+            cwd: "/work/app",
+            pid: 109
+        ))
+        #expect(codexInterrupt?.phase == .failed)
+        #expect(codexInterrupt?.headline.contains("任务已中断") == true)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "codex",
+            event: "SessionStart",
+            cwd: "/work/app",
+            pid: 109
+        ))?.phase == .working)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "gemini",
+            event: "BeforeAgent",
+            cwd: "/work/g",
+            pid: 110
+        ))?.phase == .working)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "cursor",
+            event: "beforeMCPExecution",
+            cwd: "/work/cur",
+            pid: 111
+        ))?.phase == .working)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "copilot",
+            event: "errorOccurred",
+            cwd: "/work/cop",
+            pid: 112
+        ))?.phase == .failed)
+
+        // Antigravity (反重力) contracts: ask_question, NO_TOOL_CALL, ERROR, USER_CANCELED, workspacePaths
+        let agyAsk = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "agy",
+            event: "PreToolUse",
+            rawJSON: #"{"conversationId":"conv-1","workspacePaths":["/work/agy-proj"],"toolCall":{"name":"ask_question"}}"#,
+            pid: 113
+        ))
+        #expect(agyAsk?.agent == .antigravity)
+        #expect(agyAsk?.phase == .needsAttention)
+        #expect(agyAsk?.projectName == "agy-proj")
+        #expect(agyAsk?.headline.contains("等待你回答问题") == true)
+
+        let agyDone = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "antigravity",
+            event: "Stop",
+            rawJSON: #"{"conversationId":"conv-1","workspacePaths":["/work/agy-proj"],"terminationReason":"NO_TOOL_CALL","lastUserInput":"Ship hooks"}"#,
+            pid: 113
+        ))
+        #expect(agyDone?.phase == .completed)
+        #expect(agyDone?.detail.contains("Ship hooks") == true)
+
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "antigravity",
+            event: "Stop",
+            rawJSON: #"{"terminationReason":"ERROR","error":"build failed"}"#,
+            cwd: "/work/agy-proj",
+            pid: 113
+        ))?.phase == .failed)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "antigravity",
+            event: "Stop",
+            rawJSON: #"{"terminationReason":"USER_CANCELED"}"#,
+            cwd: "/work/agy-proj",
+            pid: 113
+        ))?.phase == .idle)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "antigravity",
+            event: "PreInvocation",
+            cwd: "/work/agy-proj",
+            pid: 113
+        ))?.phase == .working)
+
+        // DeepSeek Harness & Cline contracts
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "dsh",
+            event: "SubagentStop",
+            cwd: "/work/dsh",
+            pid: 121
+        ))?.phase == .working)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "dsh",
+            event: "Stop",
+            rawJSON: #"{"stop_hook_active":true}"#,
+            cwd: "/work/dsh",
+            pid: 121
+        )) == nil)
+        let clineAsk = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "cline",
+            event: "PreToolUse",
+            rawJSON: #"{"preToolUse":{"toolName":"ask_followup_question","parameters":{"question":"Deploy now?"}}}"#,
+            cwd: "/work/cline",
+            pid: 122
+        ))
+        #expect(clineAsk?.agent == .cline)
+        #expect(clineAsk?.phase == .needsAttention)
+        #expect(clineAsk?.detail == "Deploy now?")
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(agent: "cline", event: "TaskComplete", cwd: "/work/cline", pid: 122))?.phase == .completed)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(agent: "cline", event: "TaskCancel", cwd: "/work/cline", pid: 122))?.phase == .idle)
+        #expect(AgentHookNormalizer.normalize(AgentHookRawPayload(agent: "cline", event: "TaskStart", cwd: "/work/cline", pid: 122))?.phase == .working)
+
+        // Tier 2 + custom emit
+        for (cli, expected) in [
+            ("copilot", AgentKind.copilotCLI),
+            ("kimi", .kimiCode),
+            ("qoder", .qoder),
+            ("qwen", .qwenCode),
+            ("iflow", .iFlow),
+            ("auggie", .augment),
+            ("windsurf", .windsurf),
+            ("trae", .trae),
+            ("factory-droid", .factoryDroid),
+            ("kiro", .kiro),
+            ("custom", .custom)
+        ] {
+            let ev = AgentHookNormalizer.normalize(AgentHookRawPayload(
+                agent: cli,
+                event: "Notification",
+                message: "Approve change",
+                phase: cli == "custom" ? "needs_attention" : nil,
+                cwd: "/work/\(cli)",
+                pid: 200
+            ))
+            #expect(ev?.agent == expected)
+            #expect(ev?.phase == .needsAttention)
+        }
+    }
+
+    @Test("AgentHookNormalizer scrubs API keys, Bearer tokens, and secret assignments")
+    func normalizerScrubsSecrets() {
+        let ev = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "custom",
+            event: "emit",
+            message: "Failed with sk-1234567890abcdef and ghp_abcdefghijklmnop1234 Bearer eyJ0eXAiOiJKV1QiLCJhbGc token=super_secret_pw",
+            phase: "failed",
+            cwd: "/tmp/proj",
+            pid: 300
+        ))
+        #expect(ev != nil)
+        let detail = ev?.detail ?? ""
+        #expect(!detail.contains("sk-1234567890abcdef"))
+        #expect(!detail.contains("ghp_abcdefghijklmnop1234"))
+        #expect(!detail.contains("eyJ0eXAiOiJKV1QiLCJhbGc"))
+        #expect(!detail.contains("super_secret_pw"))
+        #expect(detail.contains("[REDACTED]"))
+    }
+
+    @Test("Strict active-watch gating, completion-on & auto-install defaults are enforced")
+    func strictGatingAndCompletionDefaults() throws {
+        let cfg = AgentHookConfig()
+        #expect(cfg.enabled == true)
+        #expect(cfg.autoWatchUnpinnedSessions == false)
+        #expect(cfg.notifyOnCompletion == true)
+        #expect(cfg.autoInstallDetectedAgents == true)
+        #expect(cfg.disabledAgents.isEmpty)
+        #expect(cfg.presenceAwaySeconds == 45)
+        #expect(cfg.alwaysDispatchExternalPush == false)
+        #expect(cfg.externalPushLinkMode == .webRemote)
+
+        let decodedState = try JSONDecoder().decode(PersistedAppState.self, from: Data("{}".utf8))
+        #expect(decodedState.watchAlertsPaused == false)
+        #expect(decodedState.agentHookConfig.autoWatchUnpinnedSessions == false)
+        #expect(decodedState.agentHookConfig.notifyOnCompletion == true)
+        #expect(decodedState.agentHookConfig.autoInstallDetectedAgents == true)
+        #expect(decodedState.agentHookConfig.disabledAgents.isEmpty)
+
+        #expect(AgentHookPhase.needsAttention.shouldNotify(notifyOnCompletion: true) == true)
+        #expect(AgentHookPhase.failed.shouldNotify(notifyOnCompletion: true) == true)
+        #expect(AgentHookPhase.completed.shouldNotify(notifyOnCompletion: true) == true)
+        #expect(AgentHookPhase.working.shouldNotify(notifyOnCompletion: true) == false)
+        #expect(AgentHookPhase.idle.shouldNotify(notifyOnCompletion: true) == false)
+        #expect(AgentHookPhase.completed.shouldNotify(notifyOnCompletion: false) == false)
+    }
+
+    @Test("AgentHookInstaller cleanly installs, preserves user config/backups, and uninstalls all 9 agents")
+    func installerLifecycleAllNineAgents() throws {
+        let fm = FileManager.default
+        let fakeHome = fm.temporaryDirectory.appendingPathComponent("tally-hook-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: fakeHome) }
+
+        let fakeBin = fakeHome.appendingPathComponent("bin/tally-hook").path
+        let installer = AgentHookInstaller(
+            homeDirectory: fakeHome,
+            hookBinaryPath: fakeBin,
+            executableExists: { _ in false }
+        )
+
+        // Pre-seed Claude settings with existing user keys and custom Stop hook
+        let claudeDir = installer.configDirectoryURL(for: .claudeCode)
+        try fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+        let claudeSettingsURL = installer.primaryConfigURL(for: .claudeCode)
+        let initialClaudeJSON = """
+        {
+          "theme": "dark",
+          "hooks": {
+            "Stop": [
+              {
+                "matcher": "user",
+                "hooks": [{ "type": "command", "command": "echo keep-me" }]
+              }
+            ]
+          }
+        }
+        """
+        try initialClaudeJSON.write(to: claudeSettingsURL, atomically: true, encoding: .utf8)
+
+        // Pre-seed WorkBuddy ~/.workbuddy/settings.json with existing settings keys
+        let wbDir = installer.configDirectoryURL(for: .workBuddy)
+        try fm.createDirectory(at: wbDir, withIntermediateDirectories: true)
+        let wbSettingsURL = installer.primaryConfigURL(for: .workBuddy)
+        try #"{"claw":{"enabled":true},"enabledPlugins":{"demo":true}}"#.write(to: wbSettingsURL, atomically: true, encoding: .utf8)
+
+        // Pre-seed DeepSeek ~/.dsh/cordis.patch.yml with existing Orca block
+        let dshDir = installer.configDirectoryURL(for: .deepSeekHarness)
+        try fm.createDirectory(at: dshDir, withIntermediateDirectories: true)
+        let dshPatchURL = dshDir.appendingPathComponent("cordis.patch.yml")
+        try """
+        # >>> orca-managed-dsh-hooks (managed by Orca; do not edit) >>>
+        - insert:
+            - id: orca-agent-hooks
+              name: '@deepseek-ai/dsh-hooks-claude-code'
+              config:
+                configPath: '/tmp/orca-dsh-hooks.json'
+        # <<< orca-managed-dsh-hooks <<<
+        """.write(to: dshPatchURL, atomically: true, encoding: .utf8)
+
+        // Pre-seed Cline ~/Documents/Cline/Hooks/PreToolUse with a custom user script
+        let clineDir = installer.configDirectoryURL(for: .cline)
+        try fm.createDirectory(at: clineDir, withIntermediateDirectories: true)
+        let customClineHook = clineDir.appendingPathComponent("PreToolUse")
+        try "#!/bin/sh\necho keep-custom-cline\n".write(to: customClineHook, atomically: true, encoding: .utf8)
+
+        // Pre-seed Antigravity ~/.gemini/config/hooks.json with an existing orca-status block
+        let agyHooksURL = installer.primaryConfigURL(for: .antigravity)
+        try fm.createDirectory(at: agyHooksURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try """
+        {
+          "orca-status": {
+            "Stop": [{ "type": "command", "command": "echo keep-orca" }]
+          }
+        }
+        """.write(to: agyHooksURL, atomically: true, encoding: .utf8)
+
+        // Pre-seed Codex config.toml with user [features]
+        let codexDir = installer.configDirectoryURL(for: .codex)
+        try fm.createDirectory(at: codexDir, withIntermediateDirectories: true)
+        let codexTomlURL = codexDir.appendingPathComponent("config.toml")
+        try "model = \"gpt-5\"\n\n[features]\nfoo = true\n".write(to: codexTomlURL, atomically: true, encoding: .utf8)
+
+        // Install all 13 agents -> idempotent -> uninstall
+        for kind in AgentKind.installableCases {
+            try installer.install(kind)
+            #expect(installer.detectStatus(for: kind) == .installed)
+
+            let primaryURL = installer.primaryConfigURL(for: kind)
+            let content = try String(contentsOf: primaryURL, encoding: .utf8)
+            #expect(content.contains("tally-hook"))
+
+            // Idempotent re-install
+            try installer.install(kind)
+            #expect(installer.detectStatus(for: kind) == .installed)
+        }
+
+        // Verify Antigravity preserved "orca-status" alongside "tally-hook"
+        let installedAgy = try String(contentsOf: agyHooksURL, encoding: .utf8)
+        #expect(installedAgy.contains("\"orca-status\""))
+        #expect(installedAgy.contains("echo keep-orca"))
+        #expect(installedAgy.contains("--agent antigravity --event Stop --json-stdout"))
+        #expect(installedAgy.contains("--agent antigravity --event PreToolUse\""))
+
+        // Verify .tally.bak exists for pre-seeded Claude config and custom hook survived
+        let claudeBackup = claudeDir.appendingPathComponent("settings.json.tally.bak")
+        #expect(fm.fileExists(atPath: claudeBackup.path))
+        let installedClaude = try String(contentsOf: claudeSettingsURL, encoding: .utf8)
+        #expect(installedClaude.contains("echo keep-me"))
+        #expect(installedClaude.contains("\"theme\""))
+
+        // Verify Codex config.toml kept model & added hooks = true
+        let installedCodexToml = try String(contentsOf: codexTomlURL, encoding: .utf8)
+        #expect(installedCodexToml.contains("model = \"gpt-5\""))
+        #expect(installedCodexToml.contains("hooks = true"))
+
+        // Verify WorkBuddy settings.json backup, existing keys, and 7 expected hook events
+        let wbBackup = wbDir.appendingPathComponent("settings.json.tally.bak")
+        #expect(fm.fileExists(atPath: wbBackup.path))
+        let installedWB = try String(contentsOf: wbSettingsURL, encoding: .utf8)
+        #expect(installedWB.contains("\"claw\""))
+        #expect(installedWB.contains("\"enabledPlugins\""))
+        for ev in AgentHookInstaller.expectedEventNames(for: .workBuddy) {
+            #expect(installedWB.contains("--agent workbuddy --event \(ev)"))
+        }
+
+        // Verify DeepSeek Harness kept Orca patch block and added tally-agent-hooks + tally-hooks.json
+        let installedDshPatch = try String(contentsOf: dshPatchURL, encoding: .utf8)
+        #expect(installedDshPatch.contains("orca-agent-hooks"))
+        #expect(installedDshPatch.contains("tally-agent-hooks"))
+        #expect(fm.fileExists(atPath: installer.primaryConfigURL(for: .deepSeekHarness).path))
+
+        // Verify Cline preserved custom PreToolUse and created executable TaskComplete script
+        let customClineAfterInstall = try String(contentsOf: customClineHook, encoding: .utf8)
+        #expect(customClineAfterInstall.contains("echo keep-custom-cline"))
+        #expect(!customClineAfterInstall.contains("tally-hook"))
+        let installedClineComplete = try String(contentsOf: clineDir.appendingPathComponent("TaskComplete"), encoding: .utf8)
+        #expect(installedClineComplete.contains("tally-hook"))
+        #expect(installedClineComplete.contains(#"{"cancel":false}"#))
+        #expect(fm.isExecutableFile(atPath: clineDir.appendingPathComponent("TaskComplete").path))
+
+        // Uninstall all 19 and confirm user data remains intact while tally-hook markers are gone
+        for kind in AgentKind.installableCases {
+            try installer.uninstall(kind)
+            #expect(installer.detectStatus(for: kind) != .installed)
+        }
+
+        let cleanedDshPatch = try String(contentsOf: dshPatchURL, encoding: .utf8)
+        #expect(cleanedDshPatch.contains("orca-agent-hooks"))
+        #expect(!cleanedDshPatch.contains("tally-agent-hooks"))
+        #expect(!fm.fileExists(atPath: installer.primaryConfigURL(for: .deepSeekHarness).path))
+
+        let cleanedCustomCline = try String(contentsOf: customClineHook, encoding: .utf8)
+        #expect(cleanedCustomCline.contains("echo keep-custom-cline"))
+        #expect(!fm.fileExists(atPath: clineDir.appendingPathComponent("TaskComplete").path))
+
+        let cleanedWB = try String(contentsOf: wbSettingsURL, encoding: .utf8)
+        #expect(!cleanedWB.contains("tally-hook"))
+        #expect(cleanedWB.contains("\"claw\""))
+        #expect(cleanedWB.contains("\"enabledPlugins\""))
+
+        let cleanedAgy = try String(contentsOf: agyHooksURL, encoding: .utf8)
+        #expect(!cleanedAgy.contains("tally-hook"))
+        #expect(cleanedAgy.contains("\"orca-status\""))
+        #expect(cleanedAgy.contains("echo keep-orca"))
+
+        let cleanedClaude = try String(contentsOf: claudeSettingsURL, encoding: .utf8)
+        #expect(!cleanedClaude.contains("tally-hook"))
+        #expect(cleanedClaude.contains("echo keep-me"))
+        #expect(cleanedClaude.contains("\"theme\""))
+
+        let cleanedCodexToml = try String(contentsOf: codexTomlURL, encoding: .utf8)
+        #expect(!cleanedCodexToml.contains("tally-hook"))
+        #expect(cleanedCodexToml.contains("model = \"gpt-5\""))
+    }
+
+    @Test("autoInstallDetected upgrades partial Codex hooks, preserves Orca entries, and skips opt-out agents")
+    func autoInstallUpgradesAndRespectsOptOut() throws {
+        let fm = FileManager.default
+        let fakeHome = fm.temporaryDirectory.appendingPathComponent("tally-auto-hook-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: fakeHome) }
+
+        let fakeBin = fakeHome.appendingPathComponent("bin/tally-hook").path
+        let installer = AgentHookInstaller(
+            homeDirectory: fakeHome,
+            hookBinaryPath: fakeBin,
+            executableExists: { _ in false }
+        )
+
+        // Seed ~/.codex with an Orca hook AND a stale 1-event tally-hook entry
+        let codexDir = installer.configDirectoryURL(for: .codex)
+        try fm.createDirectory(at: codexDir, withIntermediateDirectories: true)
+        let codexHooksURL = installer.primaryConfigURL(for: .codex)
+        let staleCodexHooks = """
+        {
+          "hooks": {
+            "Stop": [
+              { "hooks": [{ "type": "command", "command": ": orca-agent-hook-form=2; echo orca" }] },
+              { "hooks": [{ "type": "command", "command": "\\"\(fakeBin)\\" --agent codex --event Stop" }] }
+            ]
+          }
+        }
+        """
+        try staleCodexHooks.write(to: codexHooksURL, atomically: true, encoding: .utf8)
+        try "[features]\nmemories = true\n".write(to: codexDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+
+        // Seed ~/.claude directory but mark claude as manually disabled
+        let claudeDir = installer.configDirectoryURL(for: .claudeCode)
+        try fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+
+        #expect(installer.detectStatus(for: .codex) == .needsUpdate)
+        #expect(installer.detectStatus(for: .claudeCode) == .available)
+
+        let installed = installer.autoInstallDetected(disabledAgents: ["claude"])
+        #expect(installed == [.codex])
+        #expect(installer.detectStatus(for: .codex) == .installed)
+        #expect(installer.detectStatus(for: .claudeCode) == .available)
+
+        let updatedHooks = try String(contentsOf: codexHooksURL, encoding: .utf8)
+        #expect(updatedHooks.contains("orca-agent-hook-form=2"))
+        #expect(updatedHooks.contains("--event SessionStart"))
+        #expect(updatedHooks.contains("--event Interrupt"))
+        #expect(updatedHooks.contains("--event PermissionRequest"))
+        #expect(updatedHooks.contains("--event Stop"))
+        // Stop should have only 1 Orca + 1 Tally entry
+        #expect(updatedHooks.components(separatedBy: "--event Stop\"").count == 2)
+    }
+
+    @Test("AlertPresenceRouter alerts even inside focused agent windows and escalates when away")
+    func presenceRouterMatrix() {
+        // 1. Paused overrides everything
+        let paused = PresenceSnapshot(
+            isScreenLocked: true,
+            idleSeconds: 600,
+            isTargetWindowFocused: false,
+            hasConnectedMobile: true,
+            alertsPaused: true
+        )
+        #expect(AlertPresenceRouter.route(paused, allowRemote: true, externalPushConfigured: true) == .silent)
+
+        // 2. Actively focused and interacting -> STILL alerts on desktop & capsule (user request)
+        let activeTarget = PresenceSnapshot(
+            isScreenLocked: false,
+            idleSeconds: 3,
+            isTargetWindowFocused: true,
+            hasConnectedMobile: false
+        )
+        #expect(AlertPresenceRouter.route(activeTarget, allowRemote: true, externalPushConfigured: true) == AlertRoutingDecision(
+            showDesktopBanner: true,
+            updateCapsuleAndDock: true,
+            pushOnlineMobile: false,
+            dispatchExternalWebhook: false
+        ))
+
+        // 3. Focused target but idle past away threshold -> away routing
+        let idleOnTarget = PresenceSnapshot(
+            isScreenLocked: false,
+            idleSeconds: 60,
+            isTargetWindowFocused: true,
+            hasConnectedMobile: false,
+            awayThresholdSeconds: 45
+        )
+        #expect(AlertPresenceRouter.route(idleOnTarget, allowRemote: true, externalPushConfigured: true) == AlertRoutingDecision(
+            showDesktopBanner: true,
+            updateCapsuleAndDock: true,
+            pushOnlineMobile: true,
+            dispatchExternalWebhook: true
+        ))
+
+        // 4. Elsewhere at desk -> desktop only by default
+        let elsewhere = PresenceSnapshot(
+            isScreenLocked: false,
+            idleSeconds: 4,
+            isTargetWindowFocused: false,
+            hasConnectedMobile: false,
+            alwaysExternalPush: false
+        )
+        #expect(AlertPresenceRouter.route(elsewhere, allowRemote: true, externalPushConfigured: true) == AlertRoutingDecision(
+            showDesktopBanner: true,
+            updateCapsuleAndDock: true,
+            pushOnlineMobile: false,
+            dispatchExternalWebhook: false
+        ))
+
+        // 5. Elsewhere at desk + alwaysExternalPush -> also fires webhook
+        let elsewherePush = PresenceSnapshot(
+            isScreenLocked: false,
+            idleSeconds: 4,
+            isTargetWindowFocused: false,
+            hasConnectedMobile: false,
+            alwaysExternalPush: true
+        )
+        #expect(AlertPresenceRouter.route(elsewherePush, allowRemote: false, externalPushConfigured: true).dispatchExternalWebhook == true)
+    }
+
+    @Test("WebhookPayloadBuilder supports ntfy, Bark group, and hideDetails redaction")
+    func webhookNtfyBarkAndPrivacy() throws {
+        let alert = WatchAlertEvent(
+            pinID: UUID(),
+            pinTitle: "Claude Code · DingPin",
+            ruleKind: .awaitingConfirmation,
+            severity: .warning,
+            headline: "Waiting approval for rm -rf /tmp/secret",
+            ocrExcerpt: "SECRET_LINE_SHOULD_HIDE"
+        )
+
+        let ntfyReq = try #require(WebhookPayloadBuilder.buildRequest(
+            config: WebhookConfig(provider: .ntfy, endpointURL: "https://ntfy.sh/tally-topic"),
+            alert: alert,
+            remoteURL: "https://tally.example.com/remote/?code=123456789",
+            hideDetails: true
+        ))
+        #expect(ntfyReq.headers["Priority"] == "high")
+        #expect(ntfyReq.headers["Click"] == "https://tally.example.com/remote/?code=123456789")
+        let ntfyBody = String(data: ntfyReq.body, encoding: .utf8) ?? ""
+        #expect(!ntfyBody.contains("rm -rf /tmp/secret"))
+        #expect(!ntfyBody.contains("SECRET_LINE_SHOULD_HIDE"))
+        #expect(ntfyBody.contains("有新的关注提醒"))
+
+        let barkReq = try #require(WebhookPayloadBuilder.buildRequest(
+            config: WebhookConfig(provider: .bark, endpointURL: "https://api.day.app/mykey"),
+            alert: alert,
+            remoteURL: "tally://remote?code=123456789",
+            hideDetails: false
+        ))
+        let barkObj = try #require(try JSONSerialization.jsonObject(with: barkReq.body) as? [String: Any])
+        #expect(barkObj["group"] as? String == "Tally")
+        #expect(barkObj["url"] as? String == "tally://remote?code=123456789")
+    }
+
+    @Test("AgentHookNormalizer strips Markdown for preview and preserves sanitized multiline Markdown")
+    func markdownPreviewAndNormalization() {
+        let rawMD = """
+        ### 结果摘要
+        三次转图 **页面内容相同，分辨率不同**，详见 [文档](https://example.com)：
+
+        ```java
+        ImageMaker imageMaker = new ImageMaker(reader, 15 + count);
+        ```
+
+        | 次数 | 参数 | 换算约等于 |
+        | --- | --- | --- |
+        | 1 | 16 | 1.6 px/mm |
+        """
+
+        let preview = AgentHookNormalizer.stripMarkdownForPreview(rawMD, maxLength: 220)
+        #expect(!preview.contains("**"))
+        #expect(!preview.contains("```"))
+        #expect(!preview.contains("| --- |"))
+        #expect(!preview.contains("###"))
+        #expect(!preview.contains("https://example.com"))
+        #expect(preview.contains("页面内容相同，分辨率不同"))
+        #expect(preview.contains("文档"))
+
+        let sanitized = AgentHookNormalizer.sanitizeMarkdown(rawMD, maxLength: 110)
+        #expect(sanitized.contains("### 结果摘要"))
+        #expect(sanitized.contains("```java"))
+        // Truncated inside code block -> auto-closed fence
+        let closingFenceCount = sanitized
+            .components(separatedBy: "\n")
+            .filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("```") }
+            .count
+        #expect(closingFenceCount % 2 == 0)
+
+        let payload = AgentHookRawPayload(
+            agent: "codex",
+            event: "Stop",
+            rawJSON: "{\"last_assistant_message\":\"## Done\\n- Updated **API**\\n\\n```swift\\nlet ok = true\\n```\"}",
+            cwd: "/work/one-api",
+            pid: 4242
+        )
+        let event = AgentHookNormalizer.normalize(payload)
+        #expect(event != nil)
+        #expect(event?.detail.contains("**") == false)
+        #expect(event?.detail.contains("```") == false)
+        #expect(event?.markdownBody.contains("## Done") == true)
+        #expect(event?.markdownText.contains("```swift") == true)
+        #expect(event?.displayTitle == "[Codex] \(event?.headline ?? "")")
+
+        let obs = ObservationEvent(
+            source: "Codex",
+            text: "plain preview",
+            title: "Codex · 已完成",
+            markdown: "**粗体** 与 `code`",
+            severity: "info"
+        )
+        #expect(obs.bodyMarkdown == "**粗体** 与 `code`")
+        #expect(obs.previewText == "plain preview")
+        #expect(!obs.line.contains("**"))
+
+        let obsRawMd = ObservationEvent(
+            source: "Codex",
+            text: "**粗体** 与 `code`"
+        )
+        #expect(obsRawMd.previewText == "粗体 与 code")
+
+        let exchange = BotExchange(question: "发生了什么？", response: "**已完成**", model: "codex")
+        #expect(exchange.at <= Date())
+    }
+}
