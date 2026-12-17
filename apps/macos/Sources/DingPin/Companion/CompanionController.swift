@@ -65,12 +65,9 @@ public final class CompanionController {
     private var mediaDevice: (name: String, ip: String)?
     private var sharedTargets: [UInt32: String] = [:]
     private var lastInputBundle: String?
-    private var webActivity: [String: (pin: UUID?, time: Date)] = [:]
-    @ObservationIgnored private var webExpiry: Task<Void, Never>?
 
     private var savedOriginalFrames: [UUID: CGRect] = [:]
     private var challengeStore = CompanionSafetyChallengeStore(ttlSeconds: 15.0)
-    private var claimStore = CompanionOneTimeClaimStore(ttlSeconds: 300.0)
     private let server = CompanionServer()
     private let stageManager = StageVirtualDisplayManager()
     private let privacyCurtainManager = MacPrivacyCurtainManager()
@@ -108,22 +105,8 @@ public final class CompanionController {
     private let mobileViewportCoordinator = MobileViewportCoordinator()
     private let hostAppLibraryCatalog = HostAppLibraryCatalog()
 
-    private struct ActiveWSClient {
-        let connection: CompanionWebSocketConnection
-        var subscribedPinID: UUID?
-        var maxWidth: CGFloat = 900
-        var quality: CGFloat = 0.68
-        var lastFrameHash: String = ""
-        var lastPushedAt: TimeInterval = 0
-        var frameSeq: UInt64 = 0
-        var isEncodingFrame: Bool = false
-    }
-
-    private var wsClients: [UUID: ActiveWSClient] = [:]
-    private var wsHeartbeatTask: Task<Void, Never>?
     private var stageGraceTask: Task<Void, Never>?
     private var monitorSyncTask: Task<Void, Never>?
-    private var observedPinID: UUID?
     private var appIconBase64Cache: [String: String] = [:]
     private var watchAlertThumbBase64Cache: [UUID: String] = [:]
     private var lastThumbnailHashes: [UUID: String] = [:]
@@ -198,13 +181,6 @@ public final class CompanionController {
         return availableAddresses[idx]
     }
 
-    public var companionURLString: String? {
-        guard allowDingPinNetwork, isRunning, port > 0,
-              let addr = availableAddresses.first(where: { $0.kind == .lan })
-        else { return nil }
-        return "http://\(addr.ip):\(port)/#t=\(sessionToken)"
-    }
-
     #if DEBUG
     var localTestAPKURL: String? {
         guard allowDingPinNetwork, isRunning, port > 0, let ip = availableAddresses.first(where: { $0.kind == .lan })?.ip,
@@ -258,25 +234,6 @@ public final class CompanionController {
         if let tailscale { items.append(URLQueryItem(name: "ts", value: tailscale)) }
         comps.queryItems = items
         return comps.string
-    }
-
-    /// Public Web client QR payload (embeds `#pin=` fragment locally for one-scan mobile browser connect).
-    public var webDirectQRURLString: String? {
-        guard allowDingPinNetwork, isRunning else { return nil }
-        return WebDirectLinkBuilder.buildQRURL(
-            deviceCode: openuuDeviceCode,
-            pin: openuuPin,
-            offlineFallback: companionURLString
-        )
-    }
-
-    /// Public Web client shareable URL (never includes `#pin=` so copying/sending in chat stays safe).
-    public var webDirectShareURLString: String? {
-        guard allowDingPinNetwork, isRunning else { return nil }
-        return WebDirectLinkBuilder.buildShareURL(
-            deviceCode: openuuDeviceCode,
-            offlineFallback: companionURLString
-        )
     }
 
     private final class RemoteMediaStreamState: @unchecked Sendable {
@@ -372,31 +329,12 @@ public final class CompanionController {
         if let mediaDevice, mediaDevice.ip != tlsDevice?.ip {
             add(mediaDevice.name, pin: activeRemotePinID, control: false)
         }
-        for client in wsClients.values { add("Web · \(client.connection.remoteIP)", pin: client.subscribedPinID) }
-        for (ip, activity) in webActivity { add("Web · \(ip)", pin: activity.pin) }
         accessPanel.update(accessPaused ? [] : notices, privacy: isPrivacyCurtainActive) { [weak self] in
             self?.stopRemoteAccess()
         }
     }
 
     // The HTTP fallback polls for frames and has no disconnect callback.
-    private func noteWebActivity(_ ip: String, pin: UUID?) {
-        guard !wsClients.values.contains(where: { $0.connection.remoteIP == ip }) else { return }
-        let previous = webActivity[ip]
-        webActivity[ip] = (pin ?? previous?.pin, Date())
-        if previous == nil || previous?.pin != webActivity[ip]?.pin { refreshAccessNotice() }
-        guard webExpiry == nil else { return }
-        webExpiry = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(3))
-                guard let self, !Task.isCancelled else { return }
-                self.webActivity = self.webActivity.filter { Date().timeIntervalSince($0.value.time) < 12 }
-                self.refreshAccessNotice()
-                if self.webActivity.isEmpty { self.webExpiry = nil; return }
-            }
-        }
-    }
-
     func stopRemoteAccess() {
         accessPaused = true
         UserDefaults.standard.set(true, forKey: "dingpin.remote.accessPaused")
@@ -422,23 +360,11 @@ public final class CompanionController {
         refreshNetworkAddresses()
 
         server.setAllowsTailscale(allowTailscale)
-        server.onActivity = { [weak self] remoteIP in
-            Task { @MainActor [weak self] in
-                self?.lastClientIP = remoteIP
-                self?.lastClientActivityAt = Date()
-            }
-        }
         server.requestHandler = { [weak self] request in
             guard let self else {
                 return CompanionHTTPResponse.text("Unavailable", statusCode: 503, statusText: "Service Unavailable")
             }
             return await self.handleHTTPRequest(request)
-        }
-        server.webSocketUpgradeHandler = { [weak self] request, wsConn in
-            guard let self else {
-                return CompanionHTTPResponse.text("Unavailable", statusCode: 503, statusText: "Service Unavailable")
-            }
-            return await self.handleWebSocketUpgrade(request, connection: wsConn)
         }
 
         do {
@@ -470,29 +396,21 @@ public final class CompanionController {
     }
 
     public func stop() {
-        webExpiry?.cancel()
-        webExpiry = nil
-        webActivity.removeAll()
         tlsDevice = nil
         mediaDevice = nil
-        wsHeartbeatTask?.cancel()
-        wsHeartbeatTask = nil
         stageGraceTask?.cancel()
         stageGraceTask = nil
         stopMonitorSync()
         stopOpenUUHost()
         lastPinsSignature = ""
         lastListenSignature = ""
-        observedPinID = nil
         activeRemotePinID = nil
         if let appState {
             for session in appState.sessions {
-                session.controller.setCompanionFrameObserver(nil)
                 session.controller.setVideoFrameHandler(nil)
                 session.controller.setStageDisplayOverride(displayID: nil, includeOnlyPID: nil)
             }
         }
-        wsClients.removeAll()
         refreshAccessNotice()
         videoEncoder?.invalidate()
         videoEncoder = nil
@@ -511,8 +429,6 @@ public final class CompanionController {
         restoreAllReflowedWindows()
         server.stop()
         server.requestHandler = nil
-        server.webSocketUpgradeHandler = nil
-        server.onActivity = nil
         isRunning = false
         isStarting = false
         port = 0
@@ -522,26 +438,23 @@ public final class CompanionController {
         lastClientIP = nil
     }
 
-    public func makeAlertDeepLinkURL(for pinID: UUID, mode: CompanionDeepLinkMode) -> String? {
-        guard mode != .disabled, isRunning, port > 0, let addr = selectedAddress else {
-            return nil
-        }
-        switch mode {
-        case .disabled:
-            return nil
-        case .pinOnly:
-            return "http://\(addr.ip):\(port)/?pin=\(pinID.uuidString)"
-        case .oneTimeClaim:
-            let code = claimStore.issue(pinID: pinID, now: ProcessInfo.processInfo.systemUptime)
-            return "http://\(addr.ip):\(port)/?pin=\(pinID.uuidString)&claim=\(code)"
-        }
+    func appLink(for pinID: UUID?) -> String? {
+        let code = openuuDeviceCode.filter { $0.isASCII && $0.isNumber }
+        var items: [URLQueryItem] = []
+        if code.count == 9 { items.append(URLQueryItem(name: "code", value: code)) }
+        if let pinID { items.append(URLQueryItem(name: "pin", value: pinID.uuidString)) }
+        guard !items.isEmpty else { return nil }
+        var comps = URLComponents()
+        comps.scheme = "tally"
+        comps.host = "remote"
+        comps.queryItems = items
+        return comps.string
     }
 
     public func rotateToken() {
         sessionToken = CompanionSecurityToken.generateHexToken(byteCount: 16)
         remoteTLSServer?.updateToken(sessionToken)
         challengeStore = CompanionSafetyChallengeStore(ttlSeconds: 15.0)
-        claimStore = CompanionOneTimeClaimStore(ttlSeconds: 300.0)
         lastClientActivityAt = nil
         lastClientIP = nil
         lastActionToast = "已重置会话令牌，旧手机端需重新扫码"
@@ -598,65 +511,11 @@ public final class CompanionController {
             return CompanionHTTPResponse.text("Forbidden Host", statusCode: 403, statusText: "Forbidden")
         }
 
-        if req.method == "GET" && req.path == "/" {
-            return CompanionHTTPResponse(
-                statusCode: 200,
-                statusText: "OK",
-                contentType: "text/html; charset=utf-8",
-                body: Data(CompanionMobileWebApp.html.utf8)
-            )
-        }
-
         if req.method == "GET" && req.path == "/download/dingpin-android.apk" {
             return handleDownloadAndroidAPK()
         }
 
-        if req.method == "POST" && req.path == "/api/claim" {
-            return handleClaimExchange(body: req.body)
-        }
-
-        guard req.path.hasPrefix("/api/") else {
-            return CompanionHTTPResponse.text("Not Found", statusCode: 404, statusText: "Not Found")
-        }
-
-        let providedToken = req.headers["x-dingpin-token"] ?? ""
-        guard CompanionSecurityToken.constantTimeEqual(providedToken, sessionToken) else {
-            return CompanionHTTPResponse.text("Unauthorized", statusCode: 401, statusText: "Unauthorized")
-        }
-
-        if req.method == "GET" && req.path == "/api/pins" {
-            noteWebActivity(req.remoteIP, pin: nil)
-            return handleListPins()
-        }
-
-        let parts = req.path.split(separator: "/").map(String.init)
-        // Expected: ["api", "pins", "<uuid>", "<verb>"]
-        guard parts.count == 4,
-              parts[0] == "api",
-              parts[1] == "pins",
-              let pinID = UUID(uuidString: parts[2])
-        else {
-            return CompanionHTTPResponse.text("Not Found", statusCode: 404, statusText: "Not Found")
-        }
-
-        let verb = parts[3]
-        noteWebActivity(req.remoteIP, pin: pinID)
-        switch (req.method, verb) {
-        case ("GET", "frame"):
-            return await handleGetFrame(pinID: pinID, query: req.query)
-        case ("POST", "click"):
-            return await handleClick(pinID: pinID, body: req.body)
-        case ("POST", "drag"):
-            return await handleDrag(pinID: pinID, body: req.body)
-        case ("POST", "scroll"):
-            return handleScroll(pinID: pinID, body: req.body)
-        case ("POST", "action"):
-            return await handleAction(pinID: pinID, body: req.body)
-        case ("POST", "reflow"):
-            return handleReflow(pinID: pinID, body: req.body)
-        default:
-            return CompanionHTTPResponse.text("Method Not Allowed", statusCode: 405, statusText: "Method Not Allowed")
-        }
+        return .text("Not Found", statusCode: 404, statusText: "Not Found")
     }
 
     private func isAllowedHostHeader(_ rawHost: String?) -> Bool {
@@ -682,10 +541,6 @@ public final class CompanionController {
             return true
         }
         return hostWithoutPort.hasSuffix(".local") || hostWithoutPort.hasSuffix(".ts.net")
-    }
-
-    private func handleListPins() -> CompanionHTTPResponse {
-        CompanionHTTPResponse.json(CompanionPinsResponse(allowControl: allowControl, pins: buildPinSummaries()))
     }
 
     private func buildPinSummaries() -> [CompanionPinSummary] {
@@ -792,127 +647,6 @@ public final class CompanionController {
         candidates.append(appSupportAPK)
 
         return candidates.first { FileManager.default.isReadableFile(atPath: $0.path) }
-    }
-
-    private func handleGetFrame(pinID: UUID, query: [String: String]) async -> CompanionHTTPResponse {
-        guard let session = appState?.companionSessions.first(where: { $0.id == pinID }) else {
-            return CompanionHTTPResponse.text("Pin not found", statusCode: 404, statusText: "Not Found")
-        }
-
-        let reqWidth = Double(query["w"] ?? "900") ?? 900.0
-        let reqQuality = Double(query["q"] ?? "65") ?? 65.0
-        let clampedW = CGFloat(min(max(reqWidth, 240.0), 1400.0))
-        let clampedQ = CGFloat(min(max(reqQuality > 1.0 ? reqQuality / 100.0 : reqQuality, 0.25), 0.90))
-        let sinceHash = query["since"]
-        let controller = session.controller
-
-        let snapshot = await Task.detached(priority: .utility) {
-            controller.snapshotJPEGFrame(maxWidth: clampedW, quality: clampedQ, skipIfMatchingHash: sinceHash)
-        }.value
-
-        if snapshot.unchanged {
-            return CompanionHTTPResponse(statusCode: 204, statusText: "No Content", contentType: "image/jpeg", body: Data())
-        }
-        guard let frame = snapshot.frame else {
-            return CompanionHTTPResponse.text("No frame available", statusCode: 404, statusText: "Not Found")
-        }
-        return CompanionHTTPResponse(
-            statusCode: 200,
-            statusText: "OK",
-            contentType: "image/jpeg",
-            body: frame.jpegData,
-            extraHeaders: [
-                "X-Frame-Hash": frame.frameHash,
-                "X-Frame-Width": "\(frame.width)",
-                "X-Frame-Height": "\(frame.height)"
-            ]
-        )
-    }
-
-    private func handleClick(pinID: UUID, body: Data) async -> CompanionHTTPResponse {
-        guard allowControl else {
-            return CompanionHTTPResponse.json(CompanionActionResponse(ok: false, message: "当前为只读观看模式"), statusCode: 403)
-        }
-        guard let session = appState?.companionSessions.first(where: { $0.id == pinID }),
-              let req = try? JSONDecoder().decode(CompanionClickRequest.self, from: body)
-        else {
-            return CompanionHTTPResponse.json(CompanionActionResponse(ok: false, message: "无效点击请求"), statusCode: 400)
-        }
-
-        let spec = session.controller.currentSpec()
-        let pid = resolveTargetPID(for: session, spec: spec)
-        let fallbackFrame = session.controller.currentSourceFrameCG() ?? CGRect(origin: .zero, size: spec.sourceSizePoints)
-
-        let outcome = await quickActController.forwardRemoteClick(
-            nx: req.nx,
-            ny: req.ny,
-            clickCount: req.clickCount ?? 1,
-            isRightClick: req.rightClick ?? false,
-            allowPullFromOtherSpace: true,
-            spec: spec,
-            targetPID: pid,
-            fallbackSourceFrameCG: fallbackFrame
-        )
-
-        let resp = mapPointerOutcome(outcome)
-        lastActionToast = "\(spec.appName): \(resp.message)"
-        return CompanionHTTPResponse.json(resp)
-    }
-
-    private func handleDrag(pinID: UUID, body: Data) async -> CompanionHTTPResponse {
-        guard allowControl else {
-            return CompanionHTTPResponse.json(CompanionActionResponse(ok: false, message: "当前为只读观看模式"), statusCode: 403)
-        }
-        guard let session = appState?.companionSessions.first(where: { $0.id == pinID }),
-              let req = try? JSONDecoder().decode(CompanionDragRequest.self, from: body)
-        else {
-            return CompanionHTTPResponse.json(CompanionActionResponse(ok: false, message: "无效拖拽请求"), statusCode: 400)
-        }
-
-        let spec = session.controller.currentSpec()
-        let pid = resolveTargetPID(for: session, spec: spec)
-        let fallbackFrame = session.controller.currentSourceFrameCG() ?? CGRect(origin: .zero, size: spec.sourceSizePoints)
-
-        let outcome = await quickActController.forwardRemoteDrag(
-            fromNx: req.fromNx,
-            fromNy: req.fromNy,
-            toNx: req.toNx,
-            toNy: req.toNy,
-            allowPullFromOtherSpace: true,
-            spec: spec,
-            targetPID: pid,
-            fallbackSourceFrameCG: fallbackFrame
-        )
-
-        let resp = mapPointerOutcome(outcome)
-        lastActionToast = "\(spec.appName): \(resp.message)"
-        return CompanionHTTPResponse.json(resp)
-    }
-
-    private func handleScroll(pinID: UUID, body: Data) -> CompanionHTTPResponse {
-        guard allowControl else {
-            return CompanionHTTPResponse.json(CompanionActionResponse(ok: false, message: "当前为只读观看模式"), statusCode: 403)
-        }
-        guard let session = appState?.companionSessions.first(where: { $0.id == pinID }),
-              let req = try? JSONDecoder().decode(CompanionScrollRequest.self, from: body)
-        else {
-            return CompanionHTTPResponse.json(CompanionActionResponse(ok: false, message: "无效滚动请求"), statusCode: 400)
-        }
-
-        let spec = session.controller.currentSpec()
-        let pid = resolveTargetPID(for: session, spec: spec)
-        let fallbackFrame = session.controller.currentSourceFrameCG() ?? CGRect(origin: .zero, size: spec.sourceSizePoints)
-
-        let outcome = quickActController.forwardRemoteScroll(
-            nx: req.nx,
-            ny: req.ny,
-            deltaX: req.deltaX,
-            deltaY: req.deltaY,
-            spec: spec,
-            targetPID: pid,
-            fallbackSourceFrameCG: fallbackFrame
-        )
-        return CompanionHTTPResponse.json(mapPointerOutcome(outcome))
     }
 
     private func handleAction(pinID: UUID, body: Data) async -> CompanionHTTPResponse {
@@ -1070,96 +804,12 @@ public final class CompanionController {
         }
     }
 
-    // MARK: - v1.0 Deep-Link Claim & WebSocket Real-Time Session
-
-    private func handleClaimExchange(body: Data) -> CompanionHTTPResponse {
-        guard let req = try? JSONDecoder().decode(CompanionClaimRequest.self, from: body) else {
-            return CompanionHTTPResponse.json(
-                CompanionClaimResponse(ok: false, message: "无效直连兑换请求"),
-                statusCode: 400
-            )
-        }
-        let expectedPinID = req.pinId.flatMap(UUID.init(uuidString:))
-        guard let claimedPinID = claimStore.consume(
-            code: req.claim,
-            expectedPinID: expectedPinID,
-            now: ProcessInfo.processInfo.systemUptime
-        ) else {
-            return CompanionHTTPResponse.json(
-                CompanionClaimResponse(ok: false, message: "直连码已失效或过期，请在电脑前重新扫码"),
-                statusCode: 401
-            )
-        }
-        lastActionToast = "手机已通过提醒直连码配对"
-        return CompanionHTTPResponse.json(
-            CompanionClaimResponse(
-                ok: true,
-                token: sessionToken,
-                pinId: claimedPinID.uuidString,
-                message: "直连验证成功"
-            )
-        )
-    }
-
-    private func handleWebSocketUpgrade(
-        _ request: CompanionHTTPRequest,
-        connection: CompanionWebSocketConnection
-    ) -> CompanionHTTPResponse? {
-        guard !accessPaused, isRunning else { return .text("Unavailable", statusCode: 503) }
-        guard isAllowedHostHeader(request.headers["host"]) else {
-            return CompanionHTTPResponse.text("Forbidden Host", statusCode: 403, statusText: "Forbidden")
-        }
-        let queryToken = request.query["token"] ?? request.headers["x-dingpin-token"] ?? ""
-        let tokenOK = CompanionSecurityToken.constantTimeEqual(queryToken, sessionToken)
-        if !tokenOK {
-            return CompanionHTTPResponse.text("Unauthorized", statusCode: 401, statusText: "Unauthorized")
-        }
-
-        stageGraceTask?.cancel()
-        stageGraceTask = nil
-        wsClients[connection.id] = ActiveWSClient(connection: connection)
-        webActivity.removeValue(forKey: connection.remoteIP)
-        refreshAccessNotice()
-        ensureWSHeartbeatRunning()
-
-        connection.configureHandlers(
-            onText: { [weak self] text in
-                Task { @MainActor [weak self] in
-                    await self?.handleWebSocketText(text, from: connection.id)
-                }
-            },
-            onClose: { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.handleWebSocketClosed(connectionID: connection.id)
-                }
-            }
-        )
-        return nil
-    }
-
-    private func handleWebSocketClosed(connectionID: UUID) {
-        server.unregisterWebSocket(id: connectionID)
-        wsClients.removeValue(forKey: connectionID)
-        if wsClients.isEmpty {
-            wsHeartbeatTask?.cancel()
-            wsHeartbeatTask = nil
-            updateFrameObserverBinding()
-            if !(remoteTLSServer?.hasControlClient() ?? false) {
-                quickActController.endRemoteTakeoverSession(restoreCursor: true)
-                scheduleStageGraceCleanup()
-            }
-        } else {
-            updateFrameObserverBinding()
-        }
-    }
-
     private func scheduleStageGraceCleanup() {
         stageGraceTask?.cancel()
         stageGraceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(30))
             guard let self,
                   !Task.isCancelled,
-                  self.wsClients.isEmpty,
                   !(self.remoteTLSServer?.hasControlClient() ?? false),
                   !self.openuuClientConnected
             else { return }
@@ -1179,463 +829,12 @@ public final class CompanionController {
         }
     }
 
-    private func handleWebSocketText(_ rawText: String, from clientID: UUID) async {
-        guard let data = rawText.data(using: .utf8),
-              let msg = try? JSONDecoder().decode(CompanionWSClientMessage.self, from: data),
-              wsClients[clientID] != nil
-        else {
-            return
-        }
-
-        stageGraceTask?.cancel()
-        stageGraceTask = nil
-        lastClientActivityAt = Date()
-
-        switch msg.type {
-        case "subscribe":
-            guard let rawPin = msg.pinId, let pinID = UUID(uuidString: rawPin),
-                  appState?.companionSessions.contains(where: { $0.id == pinID }) == true else {
-                wsClients[clientID]?.subscribedPinID = nil
-                updateFrameObserverBinding()
-                return
-            }
-            let prevPinID = wsClients[clientID]?.subscribedPinID
-            if let prevPinID, prevPinID != pinID {
-                await teardownStageIfActive(for: prevPinID)
-            }
-            let clampedW = CGFloat(min(max(msg.maxWidth ?? 900.0, 240.0), 1400.0))
-            let rawQ = msg.quality ?? 0.68
-            let clampedQ = CGFloat(min(max(rawQ > 1.0 ? rawQ / 100.0 : rawQ, 0.25), 0.90))
-            wsClients[clientID]?.subscribedPinID = pinID
-            wsClients[clientID]?.maxWidth = clampedW
-            wsClients[clientID]?.quality = clampedQ
-            wsClients[clientID]?.lastFrameHash = ""
-            quickActController.beginRemoteTakeoverSession(pinID: pinID)
-            updateFrameObserverBinding()
-            pushFramesForSubscribers(of: pinID, force: true)
-            let isStaged = stageManager.isStaged(pinID: pinID)
-            sendWSMessage(
-                CompanionWSServerMessage(
-                    type: "stageStatus",
-                    ok: true,
-                    pinId: pinID.uuidString,
-                    stageActive: isStaged || savedOriginalFrames[pinID] != nil,
-                    stageMode: isStaged ? (stageManager.currentOrientation(for: pinID) ?? "portrait") : (savedOriginalFrames[pinID] != nil ? "inplace" : "off"),
-                    stageSupported: stageManager.isVirtualDisplaySupported
-                ),
-                to: clientID
-            )
-
-        case "pointerMove":
-            guard allowControl,
-                  let (session, spec, pid, fallback, stageID) = resolveWSContext(msg: msg, clientID: clientID)
-            else { return }
-            _ = session
-            _ = quickActController.handleRemotePointerMove(
-                nx: msg.nx,
-                ny: msg.ny,
-                dx: msg.dx,
-                dy: msg.dy,
-                isRelative: msg.relative ?? false,
-                spec: spec,
-                targetPID: pid,
-                fallbackSourceFrameCG: fallback,
-                stageDisplayID: stageID
-            )
-
-        case "pointerDown":
-            guard allowControl,
-                  let (_, spec, pid, fallback, stageID) = resolveWSContext(msg: msg, clientID: clientID)
-            else {
-                if !allowControl {
-                    sendWSMessage(CompanionWSServerMessage(type: "toast", ok: false, message: "当前为只读观看模式"), to: clientID)
-                }
-                return
-            }
-            let outcome = await quickActController.handleRemotePointerDown(
-                nx: msg.nx,
-                ny: msg.ny,
-                button: msg.button ?? .left,
-                clickCount: msg.clickCount ?? 1,
-                modifiers: msg.modifiers,
-                spec: spec,
-                targetPID: pid,
-                fallbackSourceFrameCG: fallback,
-                stageDisplayID: stageID
-            )
-            notifyIfPointerRejected(outcome, to: clientID)
-
-        case "pointerDrag":
-            guard allowControl,
-                  let (_, spec, pid, fallback, stageID) = resolveWSContext(msg: msg, clientID: clientID)
-            else { return }
-            _ = quickActController.handleRemotePointerDrag(
-                nx: msg.nx,
-                ny: msg.ny,
-                dx: msg.dx,
-                dy: msg.dy,
-                isRelative: msg.relative ?? false,
-                button: msg.button ?? .left,
-                modifiers: msg.modifiers,
-                spec: spec,
-                targetPID: pid,
-                fallbackSourceFrameCG: fallback,
-                stageDisplayID: stageID
-            )
-
-        case "pointerUp":
-            guard allowControl,
-                  let (session, spec, pid, fallback, stageID) = resolveWSContext(msg: msg, clientID: clientID)
-            else { return }
-            let outcome = quickActController.handleRemotePointerUp(
-                nx: msg.nx,
-                ny: msg.ny,
-                button: msg.button ?? .left,
-                modifiers: msg.modifiers,
-                spec: spec,
-                targetPID: pid,
-                fallbackSourceFrameCG: fallback,
-                stageDisplayID: stageID
-            )
-            notifyIfPointerRejected(outcome, to: clientID)
-
-            if spec.kind != .display && spec.kind != .pinnedDesktop, let pid {
-                let targetPinID = session.id
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if let drift = await self.quickActController.detectFocusDrift(expectedPID: pid, spec: spec) {
-                        self.sendWSMessage(
-                            CompanionWSServerMessage(
-                                type: "focusDrift",
-                                ok: true,
-                                message: "操作切到了「\(drift.appName)」",
-                                pinId: targetPinID.uuidString,
-                                driftedAppName: drift.appName,
-                                driftedBundleId: drift.bundleID
-                            ),
-                            to: clientID
-                        )
-                    }
-                }
-            }
-
-        case "scroll":
-            guard allowControl,
-                  let (_, spec, pid, fallback, stageID) = resolveWSContext(msg: msg, clientID: clientID)
-            else { return }
-            _ = quickActController.handleRemoteContinuousScroll(
-                nx: msg.nx,
-                ny: msg.ny,
-                deltaX: msg.deltaX ?? 0,
-                deltaY: msg.deltaY ?? 0,
-                isPinchZoom: msg.isPinchZoom ?? false,
-                spec: spec,
-                targetPID: pid,
-                fallbackSourceFrameCG: fallback,
-                stageDisplayID: stageID
-            )
-
-        case "keyEvent":
-            guard allowControl else {
-                sendWSMessage(CompanionWSServerMessage(type: "toast", ok: false, message: "当前为只读观看模式"), to: clientID)
-                return
-            }
-            guard let keyCode = msg.keyCode,
-                  let (_, spec, pid, _, _) = resolveWSContext(msg: msg, clientID: clientID)
-            else { return }
-            let res = await quickActController.handleRemoteKeyEvent(
-                keyCode: keyCode,
-                isDown: msg.isDown ?? true,
-                modifiers: msg.modifiers,
-                spec: spec,
-                targetPID: pid
-            )
-            if !res.ok {
-                sendWSMessage(CompanionWSServerMessage(type: "toast", ok: false, message: res.message), to: clientID)
-            }
-
-        case "textCommit":
-            guard allowControl else {
-                sendWSMessage(CompanionWSServerMessage(type: "toast", ok: false, message: "当前为只读观看模式"), to: clientID)
-                return
-            }
-            guard let text = msg.text,
-                  let (_, spec, pid, _, _) = resolveWSContext(msg: msg, clientID: clientID)
-            else { return }
-            let pressReturn = (msg.submitMode ?? "none") == "return"
-            let res = await quickActController.commitRemoteText(text, pressReturn: pressReturn, spec: spec, targetPID: pid)
-            switch res {
-            case .delivered(_, let m):
-                sendWSMessage(CompanionWSServerMessage(type: "toast", ok: true, message: m), to: clientID)
-            case .failed(let m), .needsAccessibilityPermission(let m):
-                sendWSMessage(CompanionWSServerMessage(type: "toast", ok: false, message: m), to: clientID)
-            case .blockedHighRisk(let safety, _):
-                sendWSMessage(CompanionWSServerMessage(type: "toast", ok: false, message: safety.reasonSummary), to: clientID)
-            }
-
-        case "stageMode":
-            guard allowControl,
-                  let (session, spec, pid, fallback, _) = resolveWSContext(msg: msg, clientID: clientID)
-            else { return }
-            let pinID = session.id
-            guard spec.kind == .window else {
-                sendWSMessage(
-                    CompanionWSServerMessage(
-                        type: "stageStatus",
-                        ok: false,
-                        message: "整屏或区域源无需切换舞台",
-                        pinId: pinID.uuidString,
-                        stageActive: false,
-                        stageMode: "off",
-                        stageSupported: stageManager.isVirtualDisplaySupported
-                    ),
-                    to: clientID
-                )
-                return
-            }
-
-            let enable = msg.stageEnabled ?? true
-            let orientation = msg.stageOrientation ?? "portrait"
-            if enable {
-                guard let pid else {
-                    sendWSMessage(CompanionWSServerMessage(type: "toast", ok: false, message: "未找到目标应用进程"), to: clientID)
-                    return
-                }
-                let enterRes = await stageManager.enterStage(
-                    pinID: pinID,
-                    pid: pid,
-                    windowTitle: spec.windowTitle,
-                    orientation: orientation,
-                    viewportWidth: msg.viewportWidth,
-                    viewportHeight: msg.viewportHeight,
-                    fallbackOriginalFrameCG: fallback,
-                    windowMover: windowMover
-                )
-                if !enterRes.usedFallbackInPlace, let dispID = enterRes.displayID {
-                    savedOriginalFrames.removeValue(forKey: pinID)
-                    session.controller.setStageDisplayOverride(displayID: dispID, includeOnlyPID: pid)
-                    invalidateFrameCache(for: pinID)
-                    pushFramesForSubscribers(of: pinID, force: true)
-                    sendWSMessage(
-                        CompanionWSServerMessage(
-                            type: "stageStatus",
-                            ok: true,
-                            message: enterRes.message,
-                            pinId: pinID.uuidString,
-                            stageActive: true,
-                            stageMode: enterRes.modeLabel,
-                            actualWidth: enterRes.actualFrame.map { Double($0.width) },
-                            actualHeight: enterRes.actualFrame.map { Double($0.height) },
-                            stageSupported: true
-                        ),
-                        to: clientID
-                    )
-                } else {
-                    let reflowPayload = CompanionReflowRequest(
-                        enabled: true,
-                        targetWidth: msg.viewportWidth ?? 430,
-                        targetHeight: msg.viewportHeight ?? 820
-                    )
-                    let reqData = (try? JSONEncoder().encode(reflowPayload)) ?? Data()
-                    _ = handleReflow(pinID: pinID, body: reqData)
-                    invalidateFrameCache(for: pinID)
-                    pushFramesForSubscribers(of: pinID, force: true)
-                    sendWSMessage(
-                        CompanionWSServerMessage(
-                            type: "stageStatus",
-                            ok: true,
-                            message: enterRes.message,
-                            pinId: pinID.uuidString,
-                            stageActive: savedOriginalFrames[pinID] != nil,
-                            stageMode: "inplace",
-                            stageSupported: stageManager.isVirtualDisplaySupported
-                        ),
-                        to: clientID
-                    )
-                }
-            } else {
-                await teardownStageIfActive(for: pinID)
-                if savedOriginalFrames[pinID] != nil {
-                    let offPayload = (try? JSONEncoder().encode(CompanionReflowRequest(enabled: false))) ?? Data()
-                    _ = handleReflow(pinID: pinID, body: offPayload)
-                }
-                invalidateFrameCache(for: pinID)
-                pushFramesForSubscribers(of: pinID, force: true)
-                sendWSMessage(
-                    CompanionWSServerMessage(
-                        type: "stageStatus",
-                        ok: true,
-                        message: "已还原窗口原始位置与尺寸",
-                        pinId: pinID.uuidString,
-                        stageActive: false,
-                        stageMode: "off",
-                        stageSupported: stageManager.isVirtualDisplaySupported
-                    ),
-                    to: clientID
-                )
-            }
-
-        case "returnToTargetApp":
-            guard allowControl,
-                  let (_, spec, pid, _, _) = resolveWSContext(msg: msg, clientID: clientID)
-            else { return }
-            let ok = quickActController.returnFocusToTargetApp(spec: spec, targetPID: pid)
-            sendWSMessage(
-                CompanionWSServerMessage(type: "toast", ok: ok, message: ok ? "已切回 \(spec.appName)" : "切回原应用失败"),
-                to: clientID
-            )
-
-        default:
-            break
-        }
-    }
-
     private func teardownStageIfActive(for pinID: UUID) async {
         if let session = appState?.companionSessions.first(where: { $0.id == pinID }) {
             session.controller.setStageDisplayOverride(displayID: nil, includeOnlyPID: nil)
         }
         await stageManager.leaveStage(pinID: pinID, windowMover: windowMover)
         privacyCurtainManager.updateExcludedVirtualDisplay(stageManager.activeDisplayID)
-    }
-
-    private func resolveWSContext(
-        msg: CompanionWSClientMessage,
-        clientID: UUID
-    ) -> (session: PinSession, spec: PinSourceSpec, pid: Int32?, fallbackFrame: CGRect, stageDisplayID: CGDirectDisplayID?)? {
-        let pinID: UUID?
-        if let raw = msg.pinId, let parsed = UUID(uuidString: raw) {
-            pinID = parsed
-        } else {
-            pinID = wsClients[clientID]?.subscribedPinID
-        }
-        guard let targetID = pinID,
-              let session = appState?.companionSessions.first(where: { $0.id == targetID })
-        else {
-            return nil
-        }
-        let spec = session.controller.currentSpec()
-        let pid = resolveTargetPID(for: session, spec: spec)
-        let fallback = session.controller.currentSourceFrameCG() ?? CGRect(origin: .zero, size: spec.sourceSizePoints)
-        let stageID = stageManager.stageDisplayID(for: targetID)
-        return (session, spec, pid, fallback, stageID)
-    }
-
-    private func notifyIfPointerRejected(_ outcome: RemotePointerOutcome, to clientID: UUID) {
-        switch outcome {
-        case .delivered:
-            break
-        default:
-            let mapped = mapPointerOutcome(outcome)
-            sendWSMessage(CompanionWSServerMessage(type: "toast", ok: false, message: mapped.message), to: clientID)
-        }
-    }
-
-    private func sendWSMessage(_ msg: CompanionWSServerMessage, to clientID: UUID) {
-        guard let client = wsClients[clientID],
-              let data = try? JSONEncoder().encode(msg),
-              let text = String(data: data, encoding: .utf8)
-        else {
-            return
-        }
-        client.connection.sendText(text)
-    }
-
-    private func invalidateFrameCache(for pinID: UUID) {
-        for key in wsClients.keys where wsClients[key]?.subscribedPinID == pinID {
-            wsClients[key]?.lastFrameHash = ""
-        }
-    }
-
-    private func updateFrameObserverBinding() {
-        refreshAccessNotice()
-        let activeTarget = wsClients.values.compactMap(\.subscribedPinID).first
-        guard activeTarget != observedPinID else { return }
-
-        if let prevID = observedPinID,
-           let prevSession = appState?.companionSessions.first(where: { $0.id == prevID }) {
-            prevSession.controller.setCompanionFrameObserver(nil)
-        }
-        observedPinID = activeTarget
-
-        if let nextID = activeTarget,
-           let nextSession = appState?.companionSessions.first(where: { $0.id == nextID }) {
-            nextSession.controller.setCompanionFrameObserver { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.pushFramesForSubscribers(of: nextID, force: false)
-                }
-            }
-        }
-    }
-
-    private func ensureWSHeartbeatRunning() {
-        guard wsHeartbeatTask == nil else { return }
-        wsHeartbeatTask = Task { @MainActor [weak self] in
-            while let self, !Task.isCancelled, !self.wsClients.isEmpty {
-                let subscribedPins = Set(self.wsClients.values.compactMap(\.subscribedPinID))
-                for pinID in subscribedPins {
-                    self.pushFramesForSubscribers(of: pinID, force: false)
-                }
-                try? await Task.sleep(for: .milliseconds(240))
-            }
-            self?.wsHeartbeatTask = nil
-        }
-    }
-
-    private func pushFramesForSubscribers(of pinID: UUID, force: Bool) {
-        guard let session = appState?.companionSessions.first(where: { $0.id == pinID }) else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-
-        for clientID in Array(wsClients.keys) {
-            guard var client = wsClients[clientID],
-                  client.subscribedPinID == pinID,
-                  !client.isEncodingFrame
-            else {
-                continue
-            }
-            if !force && (now - client.lastPushedAt) < 0.032 {
-                continue
-            }
-
-            client.isEncodingFrame = true
-            wsClients[clientID] = client
-
-            let maxWidth = client.maxWidth
-            let quality = client.quality
-            let sinceHash = force ? nil : (client.lastFrameHash.isEmpty ? nil : client.lastFrameHash)
-            let controller = session.controller
-            let connection = client.connection
-
-            Task.detached(priority: .userInitiated) { [weak self] in
-                let snapshot = controller.snapshotJPEGFrame(
-                    maxWidth: maxWidth,
-                    quality: quality,
-                    skipIfMatchingHash: sinceHash
-                )
-                await MainActor.run { [weak self] in
-                    guard let self, var currentClient = self.wsClients[clientID] else { return }
-                    currentClient.isEncodingFrame = false
-                    if let frame = snapshot.frame {
-                        currentClient.frameSeq &+= 1
-                        currentClient.lastFrameHash = frame.frameHash
-                        currentClient.lastPushedAt = ProcessInfo.processInfo.systemUptime
-                        self.wsClients[clientID] = currentClient
-
-                        let header = CompanionWSFrameHeader(
-                            pinId: pinID.uuidString,
-                            width: frame.width,
-                            height: frame.height,
-                            hash: frame.frameHash,
-                            seq: currentClient.frameSeq
-                        )
-                        if let packet = CompanionWSBinaryFrame.encode(header: header, jpegData: frame.jpegData) {
-                            _ = connection.trySendBinaryIfIdle(packet)
-                        }
-                    } else {
-                        self.wsClients[clientID] = currentClient
-                    }
-                }
-            }
-        }
     }
 
     private func resolveTargetPID(for session: PinSession, spec: PinSourceSpec) -> Int32? {
@@ -1792,7 +991,7 @@ public final class CompanionController {
             tlsPort = boundTLSPort
             tlsFingerprintSHA256 = tlsIdentity.fingerprintSHA256Hex
         } catch {
-            DiagnosticLogger.app.warning("RemoteTLSServer startup failed (Web fallback remains active): \(error.localizedDescription)")
+            DiagnosticLogger.app.warning("RemoteTLSServer startup failed: \(error.localizedDescription)")
             tlsPort = 0
         }
     }
@@ -1871,10 +1070,8 @@ public final class CompanionController {
         if !openuuClientConnected { stopMonitorSync() }
         unbindAllRemoteVideoHandlers()
         activeRemotePinID = nil
-        if wsClients.isEmpty {
-            quickActController.endRemoteTakeoverSession(restoreCursor: true)
-            scheduleStageGraceCleanup()
-        }
+        quickActController.endRemoteTakeoverSession(restoreCursor: true)
+        scheduleStageGraceCleanup()
     }
 
     private func unbindAllRemoteVideoHandlers() {
@@ -2968,8 +2165,6 @@ public final class CompanionController {
                 _ = handleReflow(pinID: pinID, body: offPayload)
             }
             remoteMediaState.setPortraitStage(false)
-            invalidateFrameCache(for: pinID)
-            pushFramesForSubscribers(of: pinID, force: true)
             videoEncoder?.forceNextKeyframe()
             return RemoteControlServerMessage(
                 type: "stageState",
@@ -3002,8 +2197,6 @@ public final class CompanionController {
             session.controller.setStageDisplayOverride(displayID: dispID, includeOnlyPID: pid)
             privacyCurtainManager.updateExcludedVirtualDisplay(dispID)
             remoteMediaState.setPortraitStage(orientation == "portrait")
-            invalidateFrameCache(for: pinID)
-            pushFramesForSubscribers(of: pinID, force: true)
             videoEncoder?.forceNextKeyframe()
             return RemoteControlServerMessage(
                 type: "stageState",
@@ -3025,8 +2218,6 @@ public final class CompanionController {
             let reqData = (try? JSONEncoder().encode(reflowPayload)) ?? Data()
             _ = handleReflow(pinID: pinID, body: reqData)
             remoteMediaState.setPortraitStage(false)
-            invalidateFrameCache(for: pinID)
-            pushFramesForSubscribers(of: pinID, force: true)
             videoEncoder?.forceNextKeyframe()
             return RemoteControlServerMessage(
                 type: "stageState",

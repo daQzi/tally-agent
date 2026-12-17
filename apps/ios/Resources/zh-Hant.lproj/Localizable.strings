@@ -227,8 +227,6 @@
 "update.remind_later" = "稍後提醒";
 "update.whats_new" = "更新內容";
 "update.ready_restart" = "安裝包已就緒，點擊重啟";
-"update.web_ready" = "新版網頁端已就緒，點擊重新整理";
-"update.web_ready_in_session" = "新版已就緒，斷開工作階段後重新整理生效";
 "update.install_now" = "立即更新";
 "update.sha256_verified" = "SHA-256 驗證通過";
 "theme.fluid_signature" = "Brushed Reel";

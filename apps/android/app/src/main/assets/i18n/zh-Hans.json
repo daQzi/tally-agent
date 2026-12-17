@@ -699,8 +699,6 @@
   "update.sha256_verified": "SHA-256 校验通过",
   "update.up_to_date": "当前已是最新版本（v%s）",
   "update.verifying": "正在校验 SHA-256…",
-  "update.web_ready": "新版网页端已就绪，点击刷新",
-  "update.web_ready_in_session": "新版已就绪，断开会话后刷新生效",
   "update.whats_new": "更新内容",
   "vm.clipboard_pushed": "已推送剪贴板至远端",
   "vm.connecting_generic": "正在连接...",

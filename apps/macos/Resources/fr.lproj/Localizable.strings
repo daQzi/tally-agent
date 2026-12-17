@@ -348,8 +348,6 @@
 "update.remind_later" = "Plus tard";
 "update.whats_new" = "Nouveautés";
 "update.ready_restart" = "Installateur prêt";
-"update.web_ready" = "Nouvelle version Web prête. Cliquer pour recharger.";
-"update.web_ready_in_session" = "Mise à jour prête après déconnexion";
 "update.install_now" = "Mettre à jour";
 "update.sha256_verified" = "SHA-256 vérifié";
 "theme.fluid_signature" = "Brushed Reel";
@@ -460,10 +458,7 @@
 "remote.access.change_failed" = "Modification de l’accès distant non confirmée. Vérifiez le service en arrière-plan et réessayez.";
 "remote.access.resume" = "Réactiver l’accès distant";
 "settings.remote.panel_title" = "Compagnon mobile Tally";
-"settings.remote.tab_app_qr" = "App mobile";
-"settings.remote.tab_web_console" = "Navigateur web";
 "settings.remote.qr_hint" = "Scannez avec Tally sur iOS ou Android pour vous connecter";
-"settings.remote.web_qr_hint" = "Scannez avec le navigateur du téléphone (sans application)";
 "settings.remote.device_code" = "Code d'appareil à 9 chiffres";
 "settings.remote.access_pin" = "Code PIN à 6 chiffres";
 "settings.remote.allow_control" = "Autoriser le contrôle mobile (clic / défilement / saisie / mise en page)";
@@ -476,7 +471,6 @@
 "settings.remote.pin_rotated" = "PIN réinitialisé ; les appareils appairés devront se réauthentifier";
 "settings.remote.host_failed" = "Échec du démarrage du service hôte";
 "settings.remote.copy_pair_code" = "Copier le code";
-"settings.remote.copy_web_link" = "Copier le lien Web";
 "settings.remote.rotate_pin" = "Nouveau PIN";
 "menubar.open_home" = "Ouvrir Tally";
 "menubar.new_pin" = "Nouvelle surveillance d’app…";

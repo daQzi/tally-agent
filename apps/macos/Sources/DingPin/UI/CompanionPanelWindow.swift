@@ -59,11 +59,6 @@ public final class CompanionPanelController: NSObject, NSWindowDelegate {
     }
 }
 
-private enum CompanionQRMode: String, CaseIterable {
-    case androidNative
-    case webFallback
-}
-
 public struct CompanionWorkspaceContentView: View {
     @Bindable var appState: AppState
     @Bindable var companion: CompanionController
@@ -77,10 +72,9 @@ public struct CompanionWorkspaceContentView: View {
     @State private var copiedCodeFeedback: Bool = false
     @State private var copiedFeedback: Bool = false
     @State private var copiedAPKFeedback: Bool = false
-    @State private var qrMode: CompanionQRMode = .androidNative
     #if DEBUG
     @State private var localTest = true
-    private var useLAN: Bool { localTest && companion.allowDingPinNetwork && qrMode == .androidNative }
+    private var useLAN: Bool { localTest && companion.allowDingPinNetwork }
     private var androidURL: String? { useLAN ? companion.localTestAPKURL : companion.apkDownloadURLString }
     private var nativeQR: String? { useLAN ? companion.localTestQR : companion.openuuPairQRString }
     #else
@@ -255,28 +249,14 @@ public struct CompanionWorkspaceContentView: View {
 
     private var qrCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if companion.allowDingPinNetwork {
-                Picker("配对模式", selection: $qrMode) {
-                    Text(L10n.tr("settings.remote.tab_app_qr", default: "手机 App 扫码")).tag(CompanionQRMode.androidNative)
-                    Text(L10n.tr("settings.remote.tab_web_console", default: "浏览器访问")).tag(CompanionQRMode.webFallback)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-
-            let native = qrMode == .androidNative || !companion.allowDingPinNetwork
             #if DEBUG
-            if companion.allowDingPinNetwork && native {
+            if companion.allowDingPinNetwork {
                 Toggle("局域网调试 · 无需远程授权码", isOn: $localTest)
                 if localTest { Text("手机和电脑连同一 Wi-Fi，在 Tally 手机端扫码。首次配对请点「连接」。")
                     .font(.callout).foregroundStyle(palette.homeMuted) }
             }
             #endif
-            let activeQRString = native ? nativeQR : companion.webDirectQRURLString
-            let copyTargetString = native
-                ? activeQRString
-                : (companion.webDirectShareURLString ?? activeQRString)
-            if let urlString = activeQRString, let qrImage = generateQRNSImage(from: urlString) {
+            if let urlString = nativeQR, let qrImage = generateQRNSImage(from: urlString) {
                 HStack {
                     Spacer()
                     VStack(spacing: 8) {
@@ -287,38 +267,27 @@ public struct CompanionWorkspaceContentView: View {
                             .padding(10)
                             .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                        if native {
-                            Text(L10n.tr("settings.remote.qr_hint", default: "打开 Tally 手机端（iOS / Android）扫一扫即可连接"))
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(palette.homeMuted)
-                                .multilineTextAlignment(.center)
-                        } else {
-                            Text(L10n.tr("settings.remote.web_qr_hint", default: "用手机浏览器扫码打开（无需安装 App）"))
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(palette.homeMuted)
-                        }
+                        Text(L10n.tr("settings.remote.qr_hint", default: "打开 Tally 手机端（iOS / Android）扫一扫即可连接"))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.homeMuted)
+                            .multilineTextAlignment(.center)
                     }
                     Spacer()
                 }
 
                 HStack(spacing: 8) {
-                    let displayCopyText = native
-                        ? pairingSummary
-                        : (copyTargetString ?? urlString)
-                    Text(displayCopyText)
-                        .font(.system(size: 11, design: qrMode == .androidNative ? .default : .monospaced))
+                    Text(pairingSummary)
+                        .font(.system(size: 11))
                         .foregroundStyle(palette.homeMuted)
                         .lineLimit(1)
                         .truncationMode(.middle)
 
                     Spacer()
 
-                    let copyTitle = native
-                        ? L10n.tr("settings.remote.copy_pair_code", default: "复制配对链接")
-                        : L10n.tr("settings.remote.copy_web_link", default: "复制 Web 链接")
+                    let copyTitle = L10n.tr("settings.remote.copy_pair_code", default: "复制配对链接")
                     Button(copiedFeedback ? L10n.tr("common.copied", default: "已复制") : copyTitle) {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(copyTargetString ?? urlString, forType: .string)
+                        NSPasteboard.general.setString(urlString, forType: .string)
                         copiedFeedback = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
                             copiedFeedback = false
@@ -328,7 +297,7 @@ public struct CompanionWorkspaceContentView: View {
                     .buttonStyle(.bordered)
                 }
 
-                if qrMode == .androidNative, let apkURL = androidURL {
+                if let apkURL = androidURL {
                     HStack(spacing: 8) {
                         Text("Android 局域网安装包")
                             .font(.system(size: 11))

@@ -2757,22 +2757,7 @@ public final class AppState {
     }
 
     public func sendTestWebhook() async -> Result<String, Error> {
-        let sampleRemoteURL: String?
-        if persisted.agentHookConfig.externalPushLinkMode != .disabled {
-            if let link = makeExternalRemoteURL(for: sessions.first?.id) {
-                sampleRemoteURL = link
-            } else if persisted.webhookConfig.companionDeepLinkMode != .disabled, let firstPinID = sessions.first?.id {
-                let controller = ensureCompanionController()
-                if !controller.isRunning && !controller.isStarting {
-                    await controller.start()
-                }
-                sampleRemoteURL = controller.makeAlertDeepLinkURL(for: firstPinID, mode: persisted.webhookConfig.companionDeepLinkMode)
-            } else {
-                sampleRemoteURL = nil
-            }
-        } else {
-            sampleRemoteURL = nil
-        }
+        let sampleRemoteURL = makeExternalRemoteURL(for: sessions.first?.id)
         return await webhookDispatcher.sendTest(config: persisted.webhookConfig, sampleRemoteURL: sampleRemoteURL)
     }
 
@@ -2824,31 +2809,8 @@ public final class AppState {
     }
 
     func makeExternalRemoteURL(for pinID: UUID?) -> String? {
-        let mode = persisted.agentHookConfig.externalPushLinkMode
-        guard mode != .disabled, let ctrl = companionController else { return nil }
-        let code = WebDirectLinkBuilder.normalizedDeviceCode(ctrl.openuuDeviceCode)
-        switch mode {
-        case .webRemote:
-            guard var base = WebDirectLinkBuilder.buildShareURL(deviceCode: code) else {
-                return pinID.flatMap { ctrl.makeAlertDeepLinkURL(for: $0, mode: persisted.webhookConfig.companionDeepLinkMode) }
-            }
-            if let pinID {
-                let encoded = pinID.uuidString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? pinID.uuidString
-                base += (base.contains("?") ? "&" : "?") + "pin=\(encoded)"
-            }
-            return base
-        case .appScheme:
-            var comps = URLComponents()
-            comps.scheme = "tally"
-            comps.host = "remote"
-            var items: [URLQueryItem] = []
-            if !code.isEmpty { items.append(URLQueryItem(name: "code", value: code)) }
-            if let pinID { items.append(URLQueryItem(name: "pin", value: pinID.uuidString)) }
-            comps.queryItems = items.isEmpty ? nil : items
-            return comps.string
-        case .disabled:
-            return nil
-        }
+        guard persisted.agentHookConfig.externalPushLinkMode != .disabled else { return nil }
+        return companionController?.appLink(for: pinID)
     }
 
     func dispatchExternalPush(alert: WatchAlertEvent, pinID: UUID?) {
@@ -3145,23 +3107,8 @@ public final class AppState {
         }
         if session.record.watchConfig.webhookEnabled && session.record.watchConfig.aiVision.isEnabled {
             let configSnapshot = persisted.webhookConfig
-            let deepLinkMode = configSnapshot.companionDeepLinkMode
-            if deepLinkMode == .disabled {
-                webhookDispatcher.dispatch(alert: alert, config: configSnapshot, remoteURL: nil)
-            } else if let ctrl = companionController, ctrl.isRunning {
-                let remoteURL = ctrl.makeAlertDeepLinkURL(for: pinID, mode: deepLinkMode)
-                webhookDispatcher.dispatch(alert: alert, config: configSnapshot, remoteURL: remoteURL)
-            } else {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    let ctrl = self.ensureCompanionController()
-                    if !ctrl.isRunning && !ctrl.isStarting {
-                        await ctrl.start()
-                    }
-                    let remoteURL = ctrl.makeAlertDeepLinkURL(for: pinID, mode: deepLinkMode)
-                    self.webhookDispatcher.dispatch(alert: alert, config: configSnapshot, remoteURL: remoteURL)
-                }
-            }
+            let remoteURL = configSnapshot.companionDeepLinkMode == .disabled ? nil : companionController?.appLink(for: pinID)
+            webhookDispatcher.dispatch(alert: alert, config: configSnapshot, remoteURL: remoteURL)
         }
 
         let snapURL = snapshot.map { snapStore.imageURL(for: $0) }

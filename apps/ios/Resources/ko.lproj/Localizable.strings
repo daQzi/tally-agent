@@ -227,8 +227,6 @@
 "update.remind_later" = "나중에 알림";
 "update.whats_new" = "새로운 기능";
 "update.ready_restart" = "설치 준비 완료";
-"update.web_ready" = "새 웹 버전이 준비되었습니다. 클릭하여 새로고침";
-"update.web_ready_in_session" = "연결 해제 후 새 버전 적용";
 "update.install_now" = "지금 업데이트";
 "update.sha256_verified" = "SHA-256 검증 완료";
 "theme.fluid_signature" = "Brushed Reel";

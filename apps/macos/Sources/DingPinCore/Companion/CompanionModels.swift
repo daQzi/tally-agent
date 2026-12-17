@@ -442,48 +442,6 @@ public struct CompanionPinsResponse: Codable, Sendable, Equatable {
     }
 }
 
-public struct CompanionClickRequest: Codable, Sendable, Equatable {
-    public let nx: Double
-    public let ny: Double
-    public let clickCount: Int?
-    public let rightClick: Bool?
-
-    public init(nx: Double, ny: Double, clickCount: Int? = 1, rightClick: Bool? = false) {
-        self.nx = nx
-        self.ny = ny
-        self.clickCount = clickCount
-        self.rightClick = rightClick
-    }
-}
-
-public struct CompanionScrollRequest: Codable, Sendable, Equatable {
-    public let nx: Double
-    public let ny: Double
-    public let deltaX: Int32
-    public let deltaY: Int32
-
-    public init(nx: Double, ny: Double, deltaX: Int32, deltaY: Int32) {
-        self.nx = nx
-        self.ny = ny
-        self.deltaX = deltaX
-        self.deltaY = deltaY
-    }
-}
-
-public struct CompanionDragRequest: Codable, Sendable, Equatable {
-    public let fromNx: Double
-    public let fromNy: Double
-    public let toNx: Double
-    public let toNy: Double
-
-    public init(fromNx: Double, fromNy: Double, toNx: Double, toNy: Double) {
-        self.fromNx = fromNx
-        self.fromNy = fromNy
-        self.toNx = toNx
-        self.toNy = toNy
-    }
-}
-
 public struct CompanionActionRequest: Codable, Sendable, Equatable {
     public let kind: CompanionPresetKind
     public let payload: String
@@ -566,7 +524,7 @@ public enum CompanionSecurityToken {
     }
 }
 
-// MARK: - v1.0 Remote Gesture Presets, Deep Links & WebSocket Protocol
+// MARK: - Remote Gesture Presets & Deep Links
 
 public enum CompanionGesturePreset: String, Codable, Sendable, CaseIterable {
     case content
@@ -577,7 +535,6 @@ public enum CompanionGesturePreset: String, Codable, Sendable, CaseIterable {
 public enum CompanionDeepLinkMode: String, Codable, Sendable, CaseIterable, Identifiable {
     case disabled
     case pinOnly
-    case oneTimeClaim
 
     public var id: String { rawValue }
 }
@@ -599,57 +556,6 @@ public struct CompanionKeyModifiers: Codable, Sendable, Equatable {
         self.ctrl = ctrl
         self.opt = opt
         self.shift = shift
-    }
-}
-
-/// Issues short-lived single-use claim codes bound to one `pinID` for private mobile deep-links (e.g. Bark).
-public struct CompanionOneTimeClaimStore: Sendable {
-    private struct Entry: Sendable {
-        let code: String
-        let pinID: UUID
-        let expiresAt: TimeInterval
-    }
-
-    public let ttlSeconds: TimeInterval
-    private var entries: [Entry] = []
-
-    public init(ttlSeconds: TimeInterval = 300.0) {
-        self.ttlSeconds = max(10.0, ttlSeconds)
-    }
-
-    public mutating func issue(pinID: UUID, now: TimeInterval) -> String {
-        pruneExpired(now: now)
-        if entries.count >= 64 {
-            entries.removeFirst(entries.count - 63)
-        }
-        let code = CompanionSecurityToken.generateHexToken(byteCount: 12)
-        entries.append(Entry(code: code, pinID: pinID, expiresAt: now + ttlSeconds))
-        return code
-    }
-
-    public mutating func consume(code: String, expectedPinID: UUID?, now: TimeInterval) -> UUID? {
-        pruneExpired(now: now)
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        guard let index = entries.firstIndex(where: {
-            CompanionSecurityToken.constantTimeEqual($0.code, trimmed)
-        }) else {
-            return nil
-        }
-        let entry = entries[index]
-        guard entry.expiresAt >= now else {
-            entries.remove(at: index)
-            return nil
-        }
-        if let expectedPinID, entry.pinID != expectedPinID {
-            return nil
-        }
-        entries.remove(at: index)
-        return entry.pinID
-    }
-
-    private mutating func pruneExpired(now: TimeInterval) {
-        entries.removeAll { $0.expiresAt < now }
     }
 }
 
@@ -676,127 +582,5 @@ public enum CompanionRemoteFencePolicy {
             return true
         }
         return false
-    }
-}
-
-public struct CompanionClaimRequest: Codable, Sendable, Equatable {
-    public let claim: String
-    public let pinId: String?
-
-    public init(claim: String, pinId: String? = nil) {
-        self.claim = claim
-        self.pinId = pinId
-    }
-}
-
-public struct CompanionClaimResponse: Codable, Sendable, Equatable {
-    public let ok: Bool
-    public let token: String?
-    public let pinId: String?
-    public let message: String
-
-    public init(ok: Bool, token: String? = nil, pinId: String? = nil, message: String) {
-        self.ok = ok
-        self.token = token
-        self.pinId = pinId
-        self.message = message
-    }
-}
-
-public struct CompanionWSClientMessage: Codable, Sendable, Equatable {
-    public let type: String
-    public let pinId: String?
-    public let maxWidth: Double?
-    public let quality: Double?
-    public let nx: Double?
-    public let ny: Double?
-    public let dx: Double?
-    public let dy: Double?
-    public let relative: Bool?
-    public let button: CompanionMouseButton?
-    public let clickCount: Int?
-    public let modifiers: CompanionKeyModifiers?
-    public let deltaX: Double?
-    public let deltaY: Double?
-    public let isPinchZoom: Bool?
-    public let keyCode: UInt16?
-    public let isDown: Bool?
-    public let text: String?
-    public let submitMode: String?
-    public let stageEnabled: Bool?
-    public let stageOrientation: String?
-    public let viewportWidth: Double?
-    public let viewportHeight: Double?
-    public let dpr: Double?
-}
-
-public struct CompanionWSFrameHeader: Codable, Sendable, Equatable {
-    public let pinId: String
-    public let width: Int
-    public let height: Int
-    public let hash: String
-    public let seq: UInt64
-
-    public init(pinId: String, width: Int, height: Int, hash: String, seq: UInt64) {
-        self.pinId = pinId
-        self.width = width
-        self.height = height
-        self.hash = hash
-        self.seq = seq
-    }
-}
-
-public enum CompanionWSBinaryFrame {
-    /// Packs `[4-byte big-endian headerLen][JSON header][raw JPEG bytes]` for zero-Base64 WebSocket frame streaming.
-    public static func encode(header: CompanionWSFrameHeader, jpegData: Data) -> Data? {
-        guard let headerData = try? JSONEncoder().encode(header) else {
-            return nil
-        }
-        var out = Data(capacity: 4 + headerData.count + jpegData.count)
-        var lenBE = UInt32(headerData.count).bigEndian
-        withUnsafeBytes(of: &lenBE) { out.append(contentsOf: $0) }
-        out.append(headerData)
-        out.append(jpegData)
-        return out
-    }
-}
-
-public struct CompanionWSServerMessage: Codable, Sendable, Equatable {
-    public let type: String
-    public let ok: Bool?
-    public let message: String?
-    public let pinId: String?
-    public let driftedAppName: String?
-    public let driftedBundleId: String?
-    public let stageActive: Bool?
-    public let stageMode: String?
-    public let actualWidth: Double?
-    public let actualHeight: Double?
-    public let stageSupported: Bool?
-
-    public init(
-        type: String,
-        ok: Bool? = nil,
-        message: String? = nil,
-        pinId: String? = nil,
-        driftedAppName: String? = nil,
-        driftedBundleId: String? = nil,
-        stageActive: Bool? = nil,
-        stageMode: String? = nil,
-        actualWidth: Double? = nil,
-        actualHeight: Double? = nil,
-        stageSupported: Bool? = nil
-    ) {
-        self.type = type
-        self.ok = ok
-        self.message = message
-        self.pinId = pinId
-        self.driftedAppName = driftedAppName
-        self.driftedBundleId = driftedBundleId
-        self.stageActive = stageActive
-        self.stageMode = stageMode
-        self.actualWidth = actualWidth
-        self.actualHeight = actualHeight
-        self.stageSupported = stageSupported
     }
 }

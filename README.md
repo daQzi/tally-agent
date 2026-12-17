@@ -9,7 +9,7 @@
 <p>
   <img src="https://img.shields.io/badge/version-v1.0.0-E8392B?style=flat-square" alt="Version v1.0.0" />
   <img src="https://img.shields.io/badge/license-Apache%202.0-1E2022?style=flat-square" alt="License Apache 2.0" />
-  <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Android%20%C2%B7%20iOS%20%C2%B7%20Web-141515?style=flat-square" alt="Platforms" />
+  <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Android%20%C2%B7%20iOS-141515?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/i18n-10%20Languages-4A4E52?style=flat-square" alt="10 Languages" />
 </p>
 
@@ -47,7 +47,7 @@ Crafted around a restrained 1960s studio hardware aesthetic: dual-track system +
 
 ## Mobile Companion & Single-Window Remote Control
 
-Works across **macOS**, **Windows** (with Service mode for lock-screen and elevated-prompt sessions) ↔ **Android**, **iOS / iPadOS**, and a **zero-install browser client**. Mobile clients display only the chosen desktop window adapted cleanly for portrait control; supports automatic LAN discovery, encrypted direct links, Tailscale, a **black-screen Host Privacy Curtain**, encrypted QR pairing, and emergency abort.
+Works across **macOS**, **Windows** (with Service mode for lock-screen and elevated-prompt sessions) ↔ **Android** and **iOS / iPadOS**. Mobile clients display only the chosen desktop window adapted cleanly for portrait control; supports automatic LAN discovery, encrypted direct links, Tailscale, a **black-screen Host Privacy Curtain**, encrypted QR pairing, and emergency abort.
 
 ![Tally Mobile Companion and Single-Window Remote Control](assets/showcase/en/05-mobile-remote.png)
 
@@ -65,7 +65,7 @@ Works across **macOS**, **Windows** (with Service mode for lock-screen and eleva
 
 ## Open-Source Craft, Locales & Roadmap
 
-Ships with **10 system-following locales** (`zh-Hans`, `zh-Hant`, `en`, `ja`, `ko`, `de`, `es`, `fr`, `pt-BR`, `ru`), no hardcoded IPs or private keys, and **free, community-maintained source code under Apache-2.0**. While `v1.0.0` cements the five-platform engineering foundation, future releases advance toward unified multi-task entry, cross-app ticket loops, and visual/voice desktop co-driving.
+Ships with **10 system-following locales** (`zh-Hans`, `zh-Hant`, `en`, `ja`, `ko`, `de`, `es`, `fr`, `pt-BR`, `ru`), no hardcoded IPs or private keys, and **free, community-maintained source code under Apache-2.0**. While `v1.0.0` cements the four-platform engineering foundation, future releases advance toward unified multi-task entry, cross-app ticket loops, and visual/voice desktop co-driving.
 
 ![Tally Open-Source Foundation and Product Roadmap](assets/showcase/en/06-craft-roadmap.png)
 
@@ -79,8 +79,7 @@ Tally/
 │   ├── macos/               # macOS desktop host
 │   ├── windows/             # Windows desktop host & installers
 │   ├── android/             # Android mobile companion
-│   ├── ios/                 # iOS / iPadOS mobile companion
-│   └── web/                 # Zero-install browser remote client
+│   └── ios/                 # iOS / iPadOS mobile companion
 ├── assets/
 │   ├── showcase/            # Visual design gallery spreads (zh/ & en/)
 │   ├── tally-poster.jpg     # Promotional mobile remote poster
@@ -97,7 +96,7 @@ Tally/
 
 ## Quick Start & Self-Hosted Configuration
 
-By default, open-source builds leave remote coordination, relay servers, custom CAs, and web console gateways unconfigured (`""`), so LAN discovery, local Watch/Listen workflows, local knowledge Q&A, and direct IP/Tailscale connections work offline with zero external dependencies.
+By default, open-source builds leave remote coordination, relay servers, and custom CAs unconfigured (`""`), so LAN discovery, local Watch/Listen workflows, local knowledge Q&A, and direct IP/Tailscale connections work offline with zero external dependencies.
 
 When building custom distributions or self-hosted deployments, set compile-time environment hooks instead of editing tracked source files:
 
@@ -108,7 +107,6 @@ When building custom distributions or self-hosted deployments, set compile-time 
 | `TALLY_RELAY_AUTH_TOKEN` | Transport Core | Bearer auth token for private relay servers |
 | `TALLY_CUSTOM_CA_PEM` | Transport Core | Path to a custom root CA PEM file for IP/private-CA endpoints |
 | `TALLY_RELEASES_PAGE` / `TALLY_RELEASES_LIST_API` / `TALLY_LATEST_RELEASE_API` | Transport Core / Desktop | Override default GitHub Releases update URLs (`daQzi/tally`) |
-| `TALLY_WEB_GATEWAY` / `TALLY_WEB_CLIENT_URL` | Web Client / Desktop | Browser Web client origin / share link base URL |
 | `TALLY_SPARKLE_PUBLIC_KEY` / `TALLY_SU_FEED_URL` | `apps/macos/Scripts/bundle_app.sh` | macOS update public key & `appcast.xml` feed URL |
 | `TALLY_KEYSTORE_FILE` / `TALLY_KEYSTORE_PASSWORD` / `TALLY_KEY_ALIAS` / `TALLY_KEY_PASSWORD` | `apps/android` | Android Release APK signing credentials |
 
@@ -128,8 +126,7 @@ python3 scripts/sync_i18n.py --check
 python3 scripts/sync_version.py --check
 python3 scripts/sync_brushed_reel.py --check
 
-# Run Web client tests & Coordinator unit tests
-node --test apps/web/tests/ime-input.test.mjs apps/web/tests/browser-stun.test.mjs
+# Run Coordinator unit tests
 python3 -m unittest discover -s server/coord -p 'test_*.py' -v
 ```
 
@@ -164,12 +161,6 @@ cd apps/android
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 ./apps/ios/scripts/build_ios.sh --simulator
 ./apps/ios/scripts/build_ios.sh --unsigned-ipa
-```
-
-### Web Client (`apps/web/`)
-
-```bash
-./scripts/build_web_client.sh
 ```
 
 ---

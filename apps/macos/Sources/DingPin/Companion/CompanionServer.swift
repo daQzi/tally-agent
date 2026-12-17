@@ -53,178 +53,7 @@ public struct CompanionHTTPResponse: Sendable {
     }
 }
 
-/// Thread-safe RFC 6455 WebSocket session running on an upgraded `NWConnection`.
-public final class CompanionWebSocketConnection: @unchecked Sendable {
-    public let id = UUID()
-    public let remoteIP: String
-
-    private let connection: NWConnection
-    private let queue: DispatchQueue
-    private let lock = NSLock()
-    private var readBuffer = Data()
-    private var fragmentedOpcode: WebSocketOpcode?
-    private var fragmentedPayload = Data()
-    private var inFlightBinaryCount = 0
-    private var isClosed = false
-    private var textHandler: (@Sendable (String) -> Void)?
-    private var closeHandler: (@Sendable () -> Void)?
-
-    init(connection: NWConnection, remoteIP: String, queue: DispatchQueue, initialBuffer: Data = Data()) {
-        self.connection = connection
-        self.remoteIP = remoteIP
-        self.queue = queue
-        self.readBuffer = initialBuffer
-    }
-
-    public func configureHandlers(
-        onText: @escaping @Sendable (String) -> Void,
-        onClose: @escaping @Sendable () -> Void
-    ) {
-        lock.withLock {
-            self.textHandler = onText
-            self.closeHandler = onClose
-        }
-    }
-
-    public func startReceiving() {
-        processBufferedFrames()
-        receiveNextChunk()
-    }
-
-    public func sendText(_ text: String) {
-        let packet = WebSocketFrameCodec.encodeServerFrame(opcode: .text, payload: Data(text.utf8))
-        let canSend = lock.withLock { !isClosed }
-        guard canSend else { return }
-        connection.send(content: packet, completion: .contentProcessed { [weak self] error in
-            if error != nil {
-                self?.close()
-            }
-        })
-    }
-
-    /// Sends a binary frame only when no previous binary send is still in flight (prevents latency queue build-up).
-    public func trySendBinaryIfIdle(_ data: Data) -> Bool {
-        let packet = WebSocketFrameCodec.encodeServerFrame(opcode: .binary, payload: data)
-        let allowed = lock.withLock { () -> Bool in
-            guard !isClosed, inFlightBinaryCount == 0 else { return false }
-            inFlightBinaryCount += 1
-            return true
-        }
-        guard allowed else { return false }
-        connection.send(content: packet, completion: .contentProcessed { [weak self] error in
-            guard let self else { return }
-            self.lock.withLock {
-                self.inFlightBinaryCount = max(0, self.inFlightBinaryCount - 1)
-            }
-            if error != nil {
-                self.close()
-            }
-        })
-        return true
-    }
-
-    public func close() {
-        let handler: (@Sendable () -> Void)? = lock.withLock {
-            guard !isClosed else { return nil }
-            isClosed = true
-            let h = closeHandler
-            closeHandler = nil
-            textHandler = nil
-            return h
-        }
-        guard handler != nil else { return }
-        connection.cancel()
-        handler?()
-    }
-
-    private func receiveNextChunk() {
-        let closed = lock.withLock { isClosed }
-        guard !closed else { return }
-
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
-            guard let self else { return }
-            if error != nil {
-                self.close()
-                return
-            }
-            if let data, !data.isEmpty {
-                self.lock.withLock {
-                    self.readBuffer.append(data)
-                }
-                self.processBufferedFrames()
-            }
-            if isComplete {
-                self.close()
-                return
-            }
-            self.receiveNextChunk()
-        }
-    }
-
-    private func processBufferedFrames() {
-        let frames: [WebSocketFrame]
-        do {
-            frames = try lock.withLock {
-                try WebSocketFrameCodec.decodeFrames(from: &readBuffer, requireMasked: true)
-            }
-        } catch {
-            close()
-            return
-        }
-
-        for frame in frames {
-            switch frame.opcode {
-            case .ping:
-                let pong = WebSocketFrameCodec.encodeServerFrame(opcode: .pong, payload: frame.payload)
-                let alive = lock.withLock { !isClosed }
-                if alive {
-                    connection.send(content: pong, completion: .contentProcessed { _ in })
-                }
-
-            case .pong:
-                break
-
-            case .close:
-                let closePacket = WebSocketFrameCodec.encodeServerFrame(opcode: .close, payload: Data())
-                connection.send(content: closePacket, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in
-                    self?.close()
-                })
-                return
-
-            case .text, .binary:
-                if frame.fin {
-                    if frame.opcode == .text, let text = String(data: frame.payload, encoding: .utf8) {
-                        let cb = lock.withLock { textHandler }
-                        cb?(text)
-                    }
-                } else {
-                    lock.withLock {
-                        fragmentedOpcode = frame.opcode
-                        fragmentedPayload = frame.payload
-                    }
-                }
-
-            case .continuation:
-                let assembledText: String? = lock.withLock {
-                    guard fragmentedOpcode != nil else { return nil }
-                    fragmentedPayload.append(frame.payload)
-                    guard frame.fin else { return nil }
-                    let op = fragmentedOpcode
-                    let data = fragmentedPayload
-                    fragmentedOpcode = nil
-                    fragmentedPayload = Data()
-                    return op == .text ? String(data: data, encoding: .utf8) : nil
-                }
-                if let assembledText {
-                    let cb = lock.withLock { textHandler }
-                    cb?(assembledText)
-                }
-            }
-        }
-    }
-}
-
-/// Lightweight local `NWListener` HTTP/1.1 + RFC 6455 WebSocket server hosting the zero-install mobile companion app.
+/// Local HTTP listener for the Android installer download.
 public final class CompanionServer: @unchecked Sendable {
     public static let candidatePorts: [UInt16] = Array(47920...47929)
 
@@ -235,11 +64,8 @@ public final class CompanionServer: @unchecked Sendable {
     private var rateLimiter = CompanionRateLimiter(perSecond: 120.0, burst: 240.0)
     private var isStopped = false
     private var allowTailscale = true
-    private var activeWebSockets: [UUID: CompanionWebSocketConnection] = [:]
 
     public var requestHandler: (@Sendable (CompanionHTTPRequest) async -> CompanionHTTPResponse)?
-    public var webSocketUpgradeHandler: (@Sendable (CompanionHTTPRequest, CompanionWebSocketConnection) async -> CompanionHTTPResponse?)?
-    public var onActivity: (@Sendable (String) -> Void)?
 
     public init() {}
 
@@ -276,25 +102,14 @@ public final class CompanionServer: @unchecked Sendable {
     }
 
     public func stop() {
-        let (toCancel, socketsToClose) = stateLock.withLock { () -> (NWListener?, [CompanionWebSocketConnection]) in
+        let toCancel = stateLock.withLock { () -> NWListener? in
             isStopped = true
             let current = listener
             listener = nil
             activePort = 0
-            let sockets = Array(activeWebSockets.values)
-            activeWebSockets.removeAll()
-            return (current, sockets)
-        }
-        for ws in socketsToClose {
-            ws.close()
+            return current
         }
         toCancel?.cancel()
-    }
-
-    public func unregisterWebSocket(id: UUID) {
-        stateLock.withLock {
-            _ = activeWebSockets.removeValue(forKey: id)
-        }
     }
 
     public func currentPort() -> UInt16 {
@@ -412,47 +227,6 @@ public final class CompanionServer: @unchecked Sendable {
                     connection.cancel()
                     return
                 }
-                self.onActivity?(remoteIP)
-
-                let isWSUpgrade = parsed.headers["upgrade"]?.lowercased() == "websocket"
-                if isWSUpgrade,
-                   let clientKey = parsed.headers["sec-websocket-key"],
-                   !clientKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   let wsHandler = self.webSocketUpgradeHandler {
-                    let wsConn = CompanionWebSocketConnection(
-                        connection: connection,
-                        remoteIP: remoteIP,
-                        queue: self.queue,
-                        initialBuffer: trailingBytes
-                    )
-                    Task {
-                        if let rejection = await wsHandler(parsed, wsConn) {
-                            self.sendResponse(rejection, over: connection)
-                            return
-                        }
-                        self.stateLock.withLock {
-                            self.activeWebSockets[wsConn.id] = wsConn
-                        }
-                        let acceptKey = WebSocketHandshake.acceptKey(for: clientKey)
-                        let handshake = [
-                            "HTTP/1.1 101 Switching Protocols",
-                            "Upgrade: websocket",
-                            "Connection: Upgrade",
-                            "Sec-WebSocket-Accept: \(acceptKey)"
-                        ].joined(separator: "\r\n") + "\r\n\r\n"
-
-                        connection.send(content: Data(handshake.utf8), completion: .contentProcessed { sendErr in
-                            if sendErr != nil {
-                                self.unregisterWebSocket(id: wsConn.id)
-                                wsConn.close()
-                                return
-                            }
-                            wsConn.startReceiving()
-                        })
-                    }
-                    return
-                }
-
                 let handler = self.requestHandler
                 Task {
                     let response: CompanionHTTPResponse

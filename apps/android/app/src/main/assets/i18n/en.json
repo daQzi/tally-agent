@@ -699,8 +699,6 @@
   "update.sha256_verified": "SHA-256 Verified",
   "update.up_to_date": "Up to date (v%s)",
   "update.verifying": "Verifying SHA-256 checksum…",
-  "update.web_ready": "New web version ready. Click to reload.",
-  "update.web_ready_in_session": "Update ready after disconnect",
   "update.whats_new": "What's New",
   "vm.clipboard_pushed": "Clipboard sent to host",
   "vm.connecting_generic": "Connecting...",

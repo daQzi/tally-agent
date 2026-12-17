@@ -367,7 +367,9 @@ struct AgentHookTests {
         #expect(cfg.disabledAgents.isEmpty)
         #expect(cfg.presenceAwaySeconds == 45)
         #expect(cfg.alwaysDispatchExternalPush == false)
-        #expect(cfg.externalPushLinkMode == .webRemote)
+        #expect(cfg.externalPushLinkMode == .appScheme)
+        let legacy = try JSONDecoder().decode(AgentHookConfig.self, from: Data(#"{"externalPushLinkMode":"webRemote"}"#.utf8))
+        #expect(legacy.externalPushLinkMode == .appScheme)
 
         let decodedState = try JSONDecoder().decode(PersistedAppState.self, from: Data("{}".utf8))
         #expect(decodedState.watchAlertsPaused == false)

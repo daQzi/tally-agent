@@ -348,8 +348,6 @@
 "update.remind_later" = "나중에 알림";
 "update.whats_new" = "새로운 기능";
 "update.ready_restart" = "설치 준비 완료";
-"update.web_ready" = "새 웹 버전이 준비되었습니다. 클릭하여 새로고침";
-"update.web_ready_in_session" = "연결 해제 후 새 버전 적용";
 "update.install_now" = "지금 업데이트";
 "update.sha256_verified" = "SHA-256 검증 완료";
 "theme.fluid_signature" = "Brushed Reel";
@@ -460,10 +458,7 @@
 "remote.access.change_failed" = "원격 접속 상태 변경을 확인할 수 없습니다. 백그라운드 서비스를 확인하고 다시 시도하세요.";
 "remote.access.resume" = "원격 접속 재개";
 "settings.remote.panel_title" = "Tally 모바일 연결";
-"settings.remote.tab_app_qr" = "모바일 앱";
-"settings.remote.tab_web_console" = "웹 브라우저";
 "settings.remote.qr_hint" = "iOS / Android용 Tally 앱으로 스캔하여 연결";
-"settings.remote.web_qr_hint" = "휴대폰 브라우저로 스캔해 바로 열기 (앱 설치 불필요)";
 "settings.remote.device_code" = "9자리 기기 코드";
 "settings.remote.access_pin" = "6자리 액세스 PIN";
 "settings.remote.allow_control" = "모바일 제어 허용 (클릭 / 스크롤 / 입력 / 레이아웃)";
@@ -476,7 +471,6 @@
 "settings.remote.pin_rotated" = "연결 PIN이 재설정되었습니다. 기존 기기는 재인증이 필요합니다";
 "settings.remote.host_failed" = "원격 호스트 서비스 시작 실패";
 "settings.remote.copy_pair_code" = "코드 복사";
-"settings.remote.copy_web_link" = "웹 링크 복사";
 "settings.remote.rotate_pin" = "PIN 재설정";
 "menubar.open_home" = "Tally 홈 열기";
 "menubar.new_pin" = "앱 모니터링 추가…";

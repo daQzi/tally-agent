@@ -14,7 +14,7 @@ This directory provides the lightweight FastAPI coordination service (`app.py`) 
 | --- | --- | --- |
 | `COORD_PUBLIC_URL` | Public HTTPS URL of this coordinator | `https://coord.example.com` |
 | `RELAY_PUBLIC_URLS` | Comma-separated public HTTPS URLs of your relay nodes | `https://relay.example.com` |
-| `COORD_CORS_ORIGINS` | Comma-separated allowed Web Client origins | `https://web.example.com` |
+| `COORD_CORS_ORIGINS` | Comma-separated allowed CORS origins | `https://example.com` |
 | `COORD_DIRECT_DOMAINS` | Optional comma-separated direct domains | `` |
 | `COORD_DB_PATH` | SQLite path for device registrations | `/data/coord.sqlite` |
 | `PUSH_DB_PATH` | SQLite path for encrypted push tokens | `/data/push.sqlite` |
@@ -27,7 +27,7 @@ This directory provides the lightweight FastAPI coordination service (`app.py`) 
    docker run -d --name tally-coord --restart unless-stopped \
      -e COORD_PUBLIC_URL=https://coord.example.com \
      -e RELAY_PUBLIC_URLS=https://relay.example.com \
-     -e COORD_CORS_ORIGINS=https://web.example.com \
+     -e COORD_CORS_ORIGINS=https://example.com \
      -p 127.0.0.1:8080:8080 \
      -v tally-coord-data:/data \
      tally-coord

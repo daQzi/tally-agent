@@ -2735,30 +2735,6 @@
     "pt-BR": "Instalador pronto",
     "ru": "Установщик готов"
   },
-  "update.web_ready": {
-    "en": "New web version ready. Click to reload.",
-    "zh-Hans": "新版网页端已就绪，点击刷新",
-    "zh-Hant": "新版網頁端已就緒，點擊重新整理",
-    "ja": "新しい Web 版が利用可能です。クリックで更新",
-    "ko": "새 웹 버전이 준비되었습니다. 클릭하여 새로고침",
-    "de": "Neue Web-Version bereit. Klicken zum Laden.",
-    "es": "Nueva versión web lista. Pulsa para recargar.",
-    "fr": "Nouvelle version Web prête. Cliquer pour recharger.",
-    "pt-BR": "Nova versão web pronta. Clique para recarregar.",
-    "ru": "Доступна новая веб-версия. Нажмите для обновления."
-  },
-  "update.web_ready_in_session": {
-    "en": "Update ready after disconnect",
-    "zh-Hans": "新版已就绪，断开会话后刷新生效",
-    "zh-Hant": "新版已就緒，斷開工作階段後重新整理生效",
-    "ja": "更新準備完了（切断後に反映）",
-    "ko": "연결 해제 후 새 버전 적용",
-    "de": "Update nach Trennung bereit",
-    "es": "Actualización lista al desconectar",
-    "fr": "Mise à jour prête après déconnexion",
-    "pt-BR": "Atualização pronta após desconectar",
-    "ru": "Обновление готово после отключения"
-  },
   "update.install_now": {
     "en": "Update Now",
     "zh-Hans": "立即更新",

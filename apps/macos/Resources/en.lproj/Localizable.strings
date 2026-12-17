@@ -348,8 +348,6 @@
 "update.remind_later" = "Remind Later";
 "update.whats_new" = "What's New";
 "update.ready_restart" = "Installer Ready";
-"update.web_ready" = "New web version ready. Click to reload.";
-"update.web_ready_in_session" = "Update ready after disconnect";
 "update.install_now" = "Update Now";
 "update.sha256_verified" = "SHA-256 Verified";
 "theme.fluid_signature" = "Brushed Reel";
@@ -460,10 +458,7 @@
 "remote.access.change_failed" = "Could not confirm the remote access change. Check the background service and try again.";
 "remote.access.resume" = "Resume remote access";
 "settings.remote.panel_title" = "Tally Mobile Companion";
-"settings.remote.tab_app_qr" = "Mobile App";
-"settings.remote.tab_web_console" = "Web Browser";
 "settings.remote.qr_hint" = "Scan with Tally on iOS or Android to connect";
-"settings.remote.web_qr_hint" = "Scan with your phone browser (no app needed)";
 "settings.remote.device_code" = "9-Digit Device Code";
 "settings.remote.access_pin" = "6-Digit Access PIN";
 "settings.remote.allow_control" = "Allow mobile control (tap / scroll / input / layout)";
@@ -476,7 +471,6 @@
 "settings.remote.pin_rotated" = "Access PIN reset; paired devices will re-authenticate on next connect";
 "settings.remote.host_failed" = "Failed to start remote host service";
 "settings.remote.copy_pair_code" = "Copy Code";
-"settings.remote.copy_web_link" = "Copy Web Link";
 "settings.remote.rotate_pin" = "Reset PIN";
 "menubar.open_home" = "Open Tally Workbench";
 "menubar.new_pin" = "New App Monitor…";

@@ -381,62 +381,9 @@ jobs:
           path: apps/android/app/build/reports/tests/testDebugUnitTest
           if-no-files-found: ignore
 
-  build-web:
-    name: Browser Web Client (WASM)
-    needs: validate-shared
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Test Web text input & STUN selector
-        run: node --test apps/web/tests/ime-input.test.mjs apps/web/tests/browser-stun.test.mjs
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: third_party/openuu/crates/openuu-web
-          key: web-wasm
-
-      - name: Install wasm-bindgen CLI (0.2.130) & binaryen
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends binaryen
-          mkdir -p "$HOME/.cargo/bin"
-          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz" -o /tmp/wasm-bindgen.tar.gz
-          tar -xzf /tmp/wasm-bindgen.tar.gz --strip-components=1 -C "$HOME/.cargo/bin" wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen
-          rm -f /tmp/wasm-bindgen.tar.gz
-          "$HOME/.cargo/bin/wasm-bindgen" --version
-          wasm-opt --version
-
-      - name: Build Tally Web WASM bundle & verify web client assets
-        run: |
-          ./scripts/build_web_client.sh
-          test -s apps/web/pkg/openuu_web.js
-          test -s apps/web/pkg/openuu_web_bg.wasm
-          test -f apps/web/i18n.js
-          mkdir -p dist-web
-          tar --exclude='.DS_Store' -czf dist-web/Tally-Web-Bundle.tar.gz LICENSE NOTICE THIRD_PARTY_LICENSES -C apps/web .
-          ls -lh dist-web/
-
-      - uses: actions/upload-artifact@v4
-        if: needs.validate-shared.outputs.tag != ''
-        with:
-          name: tally-web
-          retention-days: 7
-          compression-level: 0
-          if-no-files-found: error
-          path: |
-            dist-web/Tally-Web-Bundle.tar.gz
-
   publish:
     name: Verify packages and publish GitHub Release
-    needs: [validate-shared, build-macos, build-ios, build-windows, build-android, build-web]
+    needs: [validate-shared, build-macos, build-ios, build-windows, build-android]
     if: needs.validate-shared.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
@@ -458,7 +405,6 @@ jobs:
           SPARKLE_KEY: ${{ secrets.TALLY_SPARKLE_PRIVATE_KEY }}
         run: |
           test -s "packages/Tally-$TAG-iOS-unsigned.ipa"
-          test -s packages/Tally-Web-Bundle.tar.gz
           test -s packages/android-install.json
           tools=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
           test -x "$tools"
@@ -468,12 +414,11 @@ jobs:
           unset SPARKLE_KEY
           python3 scripts/prepare_release.py packages release --key "$key" \
             --android-tools "$(dirname "$tools")" --notes "$(cat ".github/releases/$TAG.md")"
-          mv packages/Tally-Web-Bundle.tar.gz "release/$TAG/Tally-$TAG-Web-Bundle.tar.gz"
           mv packages/android-install.json "release/$TAG/"
           tar -czf "release/$TAG/Tally-$TAG-Licenses.tar.gz" LICENSE NOTICE THIRD_PARTY_LICENSES
           cd "release/$TAG"
           sha256sum -c SHA256SUMS.txt
-          sha256sum *-Web-Bundle.tar.gz *-Licenses.tar.gz android-install.json latest.json >> SHA256SUMS.txt
+          sha256sum *-Licenses.tar.gz android-install.json latest.json >> SHA256SUMS.txt
 
       - name: Publish only after all assets upload
         env:

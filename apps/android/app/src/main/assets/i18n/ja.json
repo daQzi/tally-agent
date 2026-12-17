@@ -699,8 +699,6 @@
   "update.sha256_verified": "SHA-256 検証済み",
   "update.up_to_date": "最新バージョンです（v%s）",
   "update.verifying": "SHA-256 を検証中…",
-  "update.web_ready": "新しい Web 版が利用可能です。クリックで更新",
-  "update.web_ready_in_session": "更新準備完了（切断後に反映）",
   "update.whats_new": "更新内容",
   "vm.clipboard_pushed": "クリップボードをホストに送信しました",
   "vm.connecting_generic": "接続中...",

@@ -33,7 +33,6 @@ public partial class MainWindow : Window
     private bool _initializingControls = true;
     private UpdateReleaseInfo? _pendingUpdate;
     private bool _isUpdating;
-    private bool _qrModeWeb;
     private UpdateReleaseInfo? _requiredUpdate;
     private bool _showLaunchUpdate;
     private bool _startupUpdateCheckComplete;
@@ -270,9 +269,8 @@ public partial class MainWindow : Window
             });
             SelectComboTag(ExternalLinkModeCombo, _settings.Current.AgentHooks.ExternalPushLinkMode switch
             {
-                ExternalPushLinkMode.AppScheme => "appScheme",
                 ExternalPushLinkMode.Disabled => "disabled",
-                _ => "webRemote"
+                _ => "appScheme"
             });
             WebhookUrlBox.Text = _settings.Current.WebhookUrl;
             WebhookChatIdBox.Text = _settings.Current.WebhookTelegramChatId;
@@ -326,7 +324,6 @@ public partial class MainWindow : Window
 
     private void RefreshLocalizedLabels()
     {
-        UpdateQrModeHint();
         SidebarVersionText.Text = $"v{UpdateService.GetCurrentVersion()}";
         CurrentVersionLabel.Text = L10nService.Instance.Format("update.current_version", UpdateService.GetCurrentVersion());
         LinkDiagnosticsPanel.RefreshLocalizedText();
@@ -533,19 +530,13 @@ public partial class MainWindow : Window
         TailscaleCheck.IsEnabled = !_connectionModesSaving && (allowTailscale || tailscale.Length > 0);
         DeviceCodeText.Text = allowDingPin ? formattedCode : "—";
         AccessPinText.Text = port != 0 && pin.Length > 0 ? pin : "------";
-        var webConsoleConfigured = !string.IsNullOrEmpty(RemoteHostController.ResolveWebClientBaseUrl());
-        QrModeWebBtn.Visibility = (allowDingPin && webConsoleConfigured) ? Visibility.Visible : Visibility.Collapsed;
-        CopyWebLinkBtn.Visibility = QrModeWebBtn.Visibility;
-        if (!allowDingPin || !webConsoleConfigured) _qrModeWeb = false;
-        UpdateQrModeHint();
+        QrHintLabel.Text = l10n.Format("settings.remote.qr_hint", port > 0 ? port : 39481);
         LinkDiagnosticsPanel.UpdateConnectionState();
         PrivacyCurtainBtn.Content = _remoteHost.IsPrivacyCurtainActive
             ? l10n["settings.remote.privacy_exit"]
             : l10n["settings.remote.privacy_btn"];
 
-        var payload = _qrModeWeb
-            ? (port > 0 ? RemoteHostController.BuildWebDirectUrl(code, pin) : "")
-            : RemoteHostController.BuildPairingUri(
+        var payload = RemoteHostController.BuildPairingUri(
                 _servicePairing?.DeviceId ?? _remoteHost.DeviceId, _servicePairing?.Fingerprint ?? _remoteHost.PairingFingerprint, code, pin,
                 _servicePairing?.Lan ?? _remoteHost.LanIp, tailscale, port, allowDingPin, allowTailscale);
         PairingQrFrame.Visibility = payload.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -561,7 +552,7 @@ public partial class MainWindow : Window
             PairingQrImage.Source = _remoteHost.GenerateQrBitmap(payload);
             _lastQrPayloadRendered = payload;
         }
-        if (!_qrModeWeb && payload.Length > 0 && allowDingPin && allowTailscale && tailscale.Length > 0)
+        if (payload.Length > 0 && allowDingPin && allowTailscale && tailscale.Length > 0)
             QrHintLabel.Text = l10n["connection.qr_both"];
     }
 
@@ -681,41 +672,11 @@ public partial class MainWindow : Window
     private void OnMarkAllReadClicked(object sender, RoutedEventArgs e) => _watchEngine.MarkAllAlertsRead();
 
 
-    private void UpdateQrModeHint()
-    {
-        FluidAttachedProps.SetIsActive(QrModeAppBtn, !_qrModeWeb);
-        FluidAttachedProps.SetIsActive(QrModeWebBtn, _qrModeWeb);
-        QrHintLabel.Text = _qrModeWeb
-            ? L10nService.Instance["settings.remote.web_qr_hint"]
-            : L10nService.Instance.Format("settings.remote.qr_hint", _remoteHost.BoundPort > 0 ? _remoteHost.BoundPort : 39481);
-    }
-
-    private void OnQrModeAppClicked(object sender, RoutedEventArgs e)
-    {
-        if (!_qrModeWeb) return;
-        _qrModeWeb = false;
-        RefreshRemoteView();
-    }
-
-    private void OnQrModeWebClicked(object sender, RoutedEventArgs e)
-    {
-        if (_qrModeWeb) return;
-        _qrModeWeb = true;
-        RefreshRemoteView();
-    }
-
     private void OnCopyDeviceCodeClicked(object sender, RoutedEventArgs e)
     {
         var code = _servicePairing?.Code ?? _remoteHost.DeviceCode;
         if (_settings.Current.AllowDingPinNetwork && !string.IsNullOrEmpty(code))
             System.Windows.Clipboard.SetText(code);
-    }
-
-    private void OnCopyWebLinkClicked(object sender, RoutedEventArgs e)
-    {
-        if (!_settings.Current.AllowDingPinNetwork) return;
-        var url = RemoteHostController.BuildWebDirectUrl(_servicePairing?.Code ?? _remoteHost.DeviceCode);
-        if (!string.IsNullOrEmpty(url)) System.Windows.Clipboard.SetText(url);
     }
 
     private void OnRevokePhones(object sender, RoutedEventArgs e)
@@ -1214,9 +1175,8 @@ public partial class MainWindow : Window
         {
             hooks.ExternalPushLinkMode = linkItem.Tag?.ToString() switch
             {
-                "appScheme" => ExternalPushLinkMode.AppScheme,
                 "disabled" => ExternalPushLinkMode.Disabled,
-                _ => ExternalPushLinkMode.WebRemote
+                _ => ExternalPushLinkMode.AppScheme
             };
         }
         _settings.Save();

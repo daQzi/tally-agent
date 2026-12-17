@@ -227,8 +227,6 @@
 "update.remind_later" = "Plus tard";
 "update.whats_new" = "Nouveautés";
 "update.ready_restart" = "Installateur prêt";
-"update.web_ready" = "Nouvelle version Web prête. Cliquer pour recharger.";
-"update.web_ready_in_session" = "Mise à jour prête après déconnexion";
 "update.install_now" = "Mettre à jour";
 "update.sha256_verified" = "SHA-256 vérifié";
 "theme.fluid_signature" = "Brushed Reel";

@@ -423,51 +423,6 @@ struct RemoteFeaturesTests {
         #expect(remoteTunPrompt.contains("linux"))
     }
 
-    @Test("WebDirectLinkBuilder puts #pin in QR only, strips #pin from share links, and normalizes codes")
-    func webDirectLinkBuilderBehavior() {
-        #expect(WebDirectLinkBuilder.normalizedDeviceCode("123 456 789") == "123456789")
-
-        let qrURL = WebDirectLinkBuilder.buildQRURL(
-            deviceCode: "123 456 789",
-            pin: "654321",
-            baseURL: "https://tally.example.com/web/",
-            offlineFallback: "http://192.168.1.2:47920/#t=abc"
-        )
-        #expect(qrURL == "https://tally.example.com/web/?code=123456789#pin=654321")
-
-        let shareURL = WebDirectLinkBuilder.buildShareURL(
-            deviceCode: "123 456 789",
-            baseURL: "https://tally.example.com/web/",
-            offlineFallback: "http://192.168.1.2:47920/#t=abc"
-        )
-        #expect(shareURL == "https://tally.example.com/web/?code=123456789")
-        #expect(!(shareURL?.contains("#pin=") ?? true))
-
-        let emptyPinQR = WebDirectLinkBuilder.buildQRURL(
-            deviceCode: "987654321",
-            pin: "",
-            baseURL: "https://tally.example.com/web/"
-        )
-        #expect(emptyPinQR == "https://tally.example.com/web/?code=987654321")
-
-        let unconfiguredQR = WebDirectLinkBuilder.buildQRURL(
-            deviceCode: "123 456 789",
-            pin: "654321",
-            baseURL: "",
-            offlineFallback: "http://192.168.1.2:47920/#t=abc"
-        )
-        #expect(unconfiguredQR == "http://192.168.1.2:47920/#t=abc")
-        #expect(WebDirectLinkBuilder.buildShareURL(deviceCode: "123456789", baseURL: "") == nil)
-
-        let fallbackURL = WebDirectLinkBuilder.buildQRURL(
-            deviceCode: "",
-            pin: "654321",
-            baseURL: "https://tally.example.com/web/",
-            offlineFallback: "http://192.168.1.2:47920/#t=abc"
-        )
-        #expect(fallbackURL == "http://192.168.1.2:47920/#t=abc")
-    }
-
     @Test("App lists exclude pooled windows and inactive tabs but keep restorable windows")
     func selectableAppWindows() {
         func selectable(_ width: Double, _ height: Double, layer: Int = 0, alpha: Double = 1,

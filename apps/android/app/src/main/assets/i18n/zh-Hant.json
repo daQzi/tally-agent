@@ -699,8 +699,6 @@
   "update.sha256_verified": "SHA-256 驗證通過",
   "update.up_to_date": "目前已是最新版本（v%s）",
   "update.verifying": "正在驗證 SHA-256…",
-  "update.web_ready": "新版網頁端已就緒，點擊重新整理",
-  "update.web_ready_in_session": "新版已就緒，斷開工作階段後重新整理生效",
   "update.whats_new": "更新內容",
   "vm.clipboard_pushed": "已推送剪貼簿至遠端",
   "vm.connecting_generic": "正在連線...",

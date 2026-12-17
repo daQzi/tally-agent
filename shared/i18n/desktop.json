@@ -635,30 +635,6 @@
     "pt-BR": "Companheiro móvel Tally",
     "ru": "Мобильный помощник Tally"
   },
-  "settings.remote.tab_app_qr": {
-    "en": "Mobile App",
-    "zh-Hans": "手机 App 扫码",
-    "zh-Hant": "手機 App 掃碼",
-    "ja": "スマホアプリ",
-    "ko": "모바일 앱",
-    "de": "Mobile App",
-    "es": "App móvil",
-    "fr": "App mobile",
-    "pt-BR": "App móvel",
-    "ru": "Мобильное приложение"
-  },
-  "settings.remote.tab_web_console": {
-    "en": "Web Browser",
-    "zh-Hans": "浏览器访问",
-    "zh-Hant": "瀏覽器存取",
-    "ja": "ブラウザ接続",
-    "ko": "웹 브라우저",
-    "de": "Webbrowser",
-    "es": "Navegador web",
-    "fr": "Navigateur web",
-    "pt-BR": "Navegador web",
-    "ru": "Веб-браузер"
-  },
   "settings.remote.qr_hint": {
     "en": "Scan with Tally on iOS or Android to connect",
     "zh-Hans": "打开 Tally 手机端（iOS / Android）扫一扫即可连接",
@@ -670,18 +646,6 @@
     "fr": "Scannez avec Tally sur iOS ou Android pour vous connecter",
     "pt-BR": "Escaneie com o Tally no iOS ou Android para conectar",
     "ru": "Отсканируйте в Tally на iOS или Android для подключения"
-  },
-  "settings.remote.web_qr_hint": {
-    "en": "Scan with your phone browser (no app needed)",
-    "zh-Hans": "用手机浏览器扫码打开（无需安装 App）",
-    "zh-Hant": "用手機瀏覽器掃碼開啟（免安裝 App）",
-    "ja": "スマホのブラウザでスキャンして開く（アプリ不要）",
-    "ko": "휴대폰 브라우저로 스캔해 바로 열기 (앱 설치 불필요)",
-    "de": "Mit dem Smartphone-Browser scannen (keine App nötig)",
-    "es": "Escanea con el navegador de tu teléfono (sin instalar app)",
-    "fr": "Scannez avec le navigateur du téléphone (sans application)",
-    "pt-BR": "Escaneie com o navegador do celular (sem instalar app)",
-    "ru": "Отсканируйте браузером телефона (без установки приложения)"
   },
   "settings.remote.device_code": {
     "en": "9-Digit Device Code",
@@ -826,18 +790,6 @@
     "fr": "Copier le code",
     "pt-BR": "Copiar código",
     "ru": "Копировать код"
-  },
-  "settings.remote.copy_web_link": {
-    "en": "Copy Web Link",
-    "zh-Hans": "复制 Web 链接",
-    "zh-Hant": "複製 Web 連結",
-    "ja": "Webリンクをコピー",
-    "ko": "웹 링크 복사",
-    "de": "Web-Link kopieren",
-    "es": "Copiar enlace web",
-    "fr": "Copier le lien Web",
-    "pt-BR": "Copiar link Web",
-    "ru": "Копировать веб-ссылку"
   },
   "settings.remote.rotate_pin": {
     "en": "Reset PIN",

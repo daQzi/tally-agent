@@ -348,8 +348,6 @@
 "update.remind_later" = "あとで通知";
 "update.whats_new" = "更新内容";
 "update.ready_restart" = "インストーラー準備完了";
-"update.web_ready" = "新しい Web 版が利用可能です。クリックで更新";
-"update.web_ready_in_session" = "更新準備完了（切断後に反映）";
 "update.install_now" = "今すぐ更新";
 "update.sha256_verified" = "SHA-256 検証済み";
 "theme.fluid_signature" = "Brushed Reel";
@@ -460,10 +458,7 @@
 "remote.access.change_failed" = "リモートアクセスの変更を確認できません。バックグラウンドサービスを確認して再試行してください。";
 "remote.access.resume" = "リモートアクセスを再開";
 "settings.remote.panel_title" = "Tally スマホ連携";
-"settings.remote.tab_app_qr" = "スマホアプリ";
-"settings.remote.tab_web_console" = "ブラウザ接続";
 "settings.remote.qr_hint" = "iOS / Android の Tally アプリでスキャンして接続";
-"settings.remote.web_qr_hint" = "スマホのブラウザでスキャンして開く（アプリ不要）";
 "settings.remote.device_code" = "9桁デバイスコード";
 "settings.remote.access_pin" = "6桁アクセスPIN";
 "settings.remote.allow_control" = "モバイルからの操作を許可（クリック・スクロール・入力）";
@@ -476,7 +471,6 @@
 "settings.remote.pin_rotated" = "接続PINをリセットしました。次回接続時に再認証が必要です";
 "settings.remote.host_failed" = "リモートホストの起動に失敗しました";
 "settings.remote.copy_pair_code" = "コードをコピー";
-"settings.remote.copy_web_link" = "Webリンクをコピー";
 "settings.remote.rotate_pin" = "PINリセット";
 "menubar.open_home" = "Tally ホームを開く";
 "menubar.new_pin" = "アプリの監視を追加…";

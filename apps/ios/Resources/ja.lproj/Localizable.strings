@@ -227,8 +227,6 @@
 "update.remind_later" = "あとで通知";
 "update.whats_new" = "更新内容";
 "update.ready_restart" = "インストーラー準備完了";
-"update.web_ready" = "新しい Web 版が利用可能です。クリックで更新";
-"update.web_ready_in_session" = "更新準備完了（切断後に反映）";
 "update.install_now" = "今すぐ更新";
 "update.sha256_verified" = "SHA-256 検証済み";
 "theme.fluid_signature" = "Brushed Reel";

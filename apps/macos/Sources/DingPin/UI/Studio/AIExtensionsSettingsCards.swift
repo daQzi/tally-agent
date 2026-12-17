@@ -786,10 +786,7 @@ struct AIExtensionsSettingsCards: View {
                             Text("通用 JSON Webhook").tag(WebhookProviderKind.genericJSON)
                         }
                         .labelsHidden()
-                        .onChange(of: appState.persisted.webhookConfig.provider) { _, newProvider in
-                            if newProvider == .bark && appState.persisted.webhookConfig.companionDeepLinkMode == .pinOnly {
-                                appState.persisted.webhookConfig.companionDeepLinkMode = .oneTimeClaim
-                            }
+                        .onChange(of: appState.persisted.webhookConfig.provider) { _, _ in
                             appState.schedulePersist()
                         }
                     }
@@ -830,8 +827,7 @@ struct AIExtensionsSettingsCards: View {
                                 .frame(width: 90, alignment: .leading)
                             Picker("", selection: $appState.persisted.webhookConfig.companionDeepLinkMode) {
                                 Text("不附带").tag(CompanionDeepLinkMode.disabled)
-                                Text("仅附带窗口链接").tag(CompanionDeepLinkMode.pinOnly)
-                                Text("附带单次直连码（推荐 Bark）").tag(CompanionDeepLinkMode.oneTimeClaim)
+                                Text("Tally App 窗口链接").tag(CompanionDeepLinkMode.pinOnly)
                             }
                             .labelsHidden()
                             .onChange(of: appState.persisted.webhookConfig.companionDeepLinkMode) { _, _ in appState.schedulePersist() }

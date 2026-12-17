@@ -9,7 +9,7 @@
 <p>
   <img src="https://img.shields.io/badge/version-v1.0.0-E8392B?style=flat-square" alt="Version v1.0.0" />
   <img src="https://img.shields.io/badge/license-Apache%202.0-1E2022?style=flat-square" alt="License Apache 2.0" />
-  <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Android%20%C2%B7%20iOS%20%C2%B7%20Web-141515?style=flat-square" alt="Platforms" />
+  <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Android%20%C2%B7%20iOS-141515?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/i18n-10%20Languages-4A4E52?style=flat-square" alt="10 Languages" />
 </p>
 
@@ -47,7 +47,7 @@
 
 ## 手机伴侣与单窗级跨端远控
 
-支持 **macOS**、**Windows**（含锁屏与管理员界面后台服务）↔ **Android**、**iOS / iPadOS** 与**浏览器免安装网页端**。手机端只显示选中的单个应用窗口并自适应竖屏布局，应用随手切换；支持局域网自动发现、跨网加密直连与 Tailscale 直连，并配备**电脑纯黑防窥幕布**、扫码加密配对与一键紧急中止。
+支持 **macOS**、**Windows**（含锁屏与管理员界面后台服务）↔ **Android**、**iOS / iPadOS**。手机端只显示选中的单个应用窗口并自适应竖屏布局，应用随手切换；支持局域网自动发现、跨网加密直连与 Tailscale 直连，并配备**电脑纯黑防窥幕布**、扫码加密配对与一键紧急中止。
 
 ![Tally 手机伴侣与单窗级跨端远控](assets/showcase/zh/05-mobile-remote.png)
 
@@ -65,7 +65,7 @@
 
 ## 开源底线、多语种与演进路线（Roadmap）
 
-内置 `简体中文`、`繁體中文`、`English`、`日本語`、`한국어`、`Deutsch`、`Español`、`Français`、`Português (BR)`、`Русский` **10 语种系统跟随**，无付费门槛、生产 IP 或私有密钥，采用 **Apache-2.0 协议开源，由社区共同维护**；`v1.0.0` 已验证五端工程底座，后续将面向**「一处入口 · 几件事并行 · 人机共驾」**继续演进。
+内置 `简体中文`、`繁體中文`、`English`、`日本語`、`한국어`、`Deutsch`、`Español`、`Français`、`Português (BR)`、`Русский` **10 语种系统跟随**，无付费门槛、生产 IP 或私有密钥，采用 **Apache-2.0 协议开源，由社区共同维护**；`v1.0.0` 已验证四端工程底座，后续将面向**「一处入口 · 几件事并行 · 人机共驾」**继续演进。
 
 ![Tally 开源架构与产品演进路线图](assets/showcase/zh/06-craft-roadmap.png)
 
@@ -79,8 +79,7 @@ Tally/
 │   ├── macos/               # macOS 桌面端应用
 │   ├── windows/             # Windows 桌面端应用与安装程序
 │   ├── android/             # Android 手机伴侣客户端
-│   ├── ios/                 # iOS / iPadOS 手机伴侣客户端
-│   └── web/                 # 浏览器免安装远控网页端
+│   └── ios/                 # iOS / iPadOS 手机伴侣客户端
 ├── assets/
 │   ├── showcase/            # 中英文产品设计图册（zh/ 与 en/）
 │   ├── tally-poster.jpg     # 手机远控实机宣传图
@@ -97,7 +96,7 @@ Tally/
 
 ## 自托管配置与编译期注入钩子
 
-开源默认配置下，协调服务地址、中继节点、私有 CA 与网页端入口均为空值（`""`）；局域网发现、本地盯屏/听窗、本地知识问答与手动 IP / Tailscale 直连均可零依赖离线使用。
+开源默认配置下，协调服务地址、中继节点与私有 CA均为空值（`""`）；局域网发现、本地盯屏/听窗、本地知识问答与手动 IP / Tailscale 直连均可零依赖离线使用。
 
 如需打包私有或自托管发行版，请使用编译期环境变量注入，切勿将真实密钥或私网地址写入 Git：
 
@@ -108,7 +107,6 @@ Tally/
 | `TALLY_RELAY_AUTH_TOKEN` | 传输核心 | 私有中继鉴权 Bearer Token |
 | `TALLY_CUSTOM_CA_PEM` | 传输核心 | 自签根证书 / 私有 CA PEM 文件路径 |
 | `TALLY_RELEASES_PAGE` / `TALLY_RELEASES_LIST_API` / `TALLY_LATEST_RELEASE_API` | 传输核心 / 桌面端 | 覆盖默认 GitHub Releases 更新源（`daQzi/tally`） |
-| `TALLY_WEB_GATEWAY` / `TALLY_WEB_CLIENT_URL` | 网页端 / 桌面端 | 网页端网关或分享链接基础 URL |
 | `TALLY_SPARKLE_PUBLIC_KEY` / `TALLY_SU_FEED_URL` | `apps/macos/Scripts/bundle_app.sh` | macOS 自动更新公钥与 `appcast.xml` 地址 |
 | `TALLY_KEYSTORE_FILE` / `TALLY_KEYSTORE_PASSWORD` / `TALLY_KEY_ALIAS` / `TALLY_KEY_PASSWORD` | `apps/android` | Android Release APK 签名密钥配置 |
 
@@ -128,8 +126,7 @@ python3 scripts/sync_i18n.py --check
 python3 scripts/sync_version.py --check
 python3 scripts/sync_brushed_reel.py --check
 
-# 运行网页端测试 & 协调服务单元测试
-node --test apps/web/tests/ime-input.test.mjs apps/web/tests/browser-stun.test.mjs
+# 运行协调服务单元测试
 python3 -m unittest discover -s server/coord -p 'test_*.py' -v
 ```
 
@@ -164,12 +161,6 @@ cd apps/android
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 ./apps/ios/scripts/build_ios.sh --simulator
 ./apps/ios/scripts/build_ios.sh --unsigned-ipa
-```
-
-### 浏览器网页端（`apps/web/`）
-
-```bash
-./scripts/build_web_client.sh
 ```
 
 ---

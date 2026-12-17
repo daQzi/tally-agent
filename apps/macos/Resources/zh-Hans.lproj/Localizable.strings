@@ -348,8 +348,6 @@
 "update.remind_later" = "稍后提醒";
 "update.whats_new" = "更新内容";
 "update.ready_restart" = "安装包已就绪，点击重启";
-"update.web_ready" = "新版网页端已就绪，点击刷新";
-"update.web_ready_in_session" = "新版已就绪，断开会话后刷新生效";
 "update.install_now" = "立即更新";
 "update.sha256_verified" = "SHA-256 校验通过";
 "theme.fluid_signature" = "Brushed Reel";
@@ -460,10 +458,7 @@
 "remote.access.change_failed" = "未能确认远控状态是否已更改。请检查后台服务并重试。";
 "remote.access.resume" = "恢复远控";
 "settings.remote.panel_title" = "Tally 手机伴侣";
-"settings.remote.tab_app_qr" = "手机 App 扫码";
-"settings.remote.tab_web_console" = "浏览器访问";
 "settings.remote.qr_hint" = "打开 Tally 手机端（iOS / Android）扫一扫即可连接";
-"settings.remote.web_qr_hint" = "用手机浏览器扫码打开（无需安装 App）";
 "settings.remote.device_code" = "9 位设备识别码";
 "settings.remote.access_pin" = "6 位访问密码";
 "settings.remote.allow_control" = "允许手机操控电脑（点击 / 滚动 / 输入 / 适配）";
@@ -476,7 +471,6 @@
 "settings.remote.pin_rotated" = "已重置远控连接密码，旧设备需重新扫码或输入新密码";
 "settings.remote.host_failed" = "远控服务启动失败";
 "settings.remote.copy_pair_code" = "复制配对码";
-"settings.remote.copy_web_link" = "复制 Web 链接";
 "settings.remote.rotate_pin" = "重置密码";
 "menubar.open_home" = "打开 Tally 主页";
 "menubar.new_pin" = "新建应用监控…";

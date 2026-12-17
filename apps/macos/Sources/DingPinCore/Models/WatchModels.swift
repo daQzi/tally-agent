@@ -470,6 +470,7 @@ public struct WebhookConfig: Codable, Sendable, Equatable {
         endpointURL = try c.decodeIfPresent(String.self, forKey: .endpointURL) ?? ""
         telegramChatID = try c.decodeIfPresent(String.self, forKey: .telegramChatID) ?? ""
         shortcutsName = try c.decodeIfPresent(String.self, forKey: .shortcutsName) ?? ""
-        companionDeepLinkMode = try c.decodeIfPresent(CompanionDeepLinkMode.self, forKey: .companionDeepLinkMode) ?? .pinOnly
+        companionDeepLinkMode = try c.decodeIfPresent(String.self, forKey: .companionDeepLinkMode)
+            .flatMap(CompanionDeepLinkMode.init(rawValue:)) ?? .pinOnly
     }
 }

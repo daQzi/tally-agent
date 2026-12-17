@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Companion Mobile Remote Control, Geometry Fence, Network Inspector & Safety Challenge")
 struct CompanionDemoTests {
-    @Test("Projects Web top-left normalized points into CG screen coordinates with crop and multi-monitor offsets")
+    @Test("Projects mobile top-left normalized points into CG screen coordinates with crop and multi-monitor offsets")
     func normalizedTopLeftProjection() {
         let frame = CGRect(x: -1440, y: 120, width: 1000, height: 800)
 
@@ -143,97 +143,9 @@ struct CompanionDemoTests {
         #expect(!CompanionSecurityToken.constantTimeEqual(tok, tok + "0"))
     }
 
-    @Test("Encodes and decodes CompanionDragRequest and RemoteSpecialKey.cmdA cleanly")
-    func dragRequestAndSpecialKeyRoundTrip() throws {
-        let drag = CompanionDragRequest(fromNx: 0.15, fromNy: 0.25, toNx: 0.85, toNy: 0.75)
-        let encoded = try JSONEncoder().encode(drag)
-        let decoded = try JSONDecoder().decode(CompanionDragRequest.self, from: encoded)
-        #expect(decoded == drag)
+    @Test("Supports select all with the remote keyboard")
+    func selectAllShortcut() {
         #expect(RemoteSpecialKey.allCases.contains(.cmdA))
-    }
-
-    @Test("RFC 6455 WebSocket handshake, masked client frames, partial/coalesced slicing & server binary encode")
-    func webSocketHandshakeAndFrameCodec() throws {
-        // RFC 6455 official test vector
-        let accept = WebSocketHandshake.acceptKey(for: "dGhlIHNhbXBsZSBub25jZQ==")
-        #expect(accept == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
-
-        func buildMaskedClientFrame(opcode: UInt8, payload: Data, mask: [UInt8] = [0x37, 0xFA, 0x21, 0x3D]) -> Data {
-            var frame = Data([0x80 | opcode])
-            if payload.count < 126 {
-                frame.append(0x80 | UInt8(payload.count))
-            } else {
-                frame.append(0x80 | 126)
-                var lenBE = UInt16(payload.count).bigEndian
-                withUnsafeBytes(of: &lenBE) { frame.append(contentsOf: $0) }
-            }
-            frame.append(contentsOf: mask)
-            for (idx, byte) in payload.enumerated() {
-                frame.append(byte ^ mask[idx & 3])
-            }
-            return frame
-        }
-
-        // Partial read + coalesced two frames (short text + 126 extended payload)
-        let smallText = Data("{\"type\":\"ack\"}".utf8)
-        let largeText = Data(repeating: 0x41, count: 310)
-        let coalesced = buildMaskedClientFrame(opcode: WebSocketOpcode.text.rawValue, payload: smallText)
-            + buildMaskedClientFrame(opcode: WebSocketOpcode.ping.rawValue, payload: largeText)
-
-        var streamBuffer = Data(coalesced.prefix(5))
-        let partialFrames = try WebSocketFrameCodec.decodeFrames(from: &streamBuffer, requireMasked: true)
-        #expect(partialFrames.isEmpty)
-        #expect(streamBuffer.count == 5)
-
-        streamBuffer.append(coalesced.dropFirst(5))
-        let decoded = try WebSocketFrameCodec.decodeFrames(from: &streamBuffer, requireMasked: true)
-        #expect(streamBuffer.isEmpty)
-        #expect(decoded.count == 2)
-        #expect(decoded[0] == WebSocketFrame(fin: true, opcode: .text, payload: smallText))
-        #expect(decoded[1] == WebSocketFrame(fin: true, opcode: .ping, payload: largeText))
-
-        // Unmasked client frame rejected when requireMasked == true
-        var unmasked = WebSocketFrameCodec.encodeServerFrame(opcode: .text, payload: smallText)
-        #expect(throws: WebSocketFrameCodecError.unmaskedClientFrame) {
-            _ = try WebSocketFrameCodec.decodeFrames(from: &unmasked, requireMasked: true)
-        }
-
-        // Server binary packet round-trip + header length prefix
-        let header = CompanionWSFrameHeader(pinId: "abc", width: 430, height: 820, hash: "f1", seq: 7)
-        let jpegBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
-        let packet = CompanionWSBinaryFrame.encode(header: header, jpegData: jpegBytes)
-        #expect(packet != nil)
-        if let packet {
-            var encodedWS = WebSocketFrameCodec.encodeServerFrame(opcode: .binary, payload: packet)
-            let serverFrames = try WebSocketFrameCodec.decodeFrames(from: &encodedWS, requireMasked: false)
-            #expect(serverFrames.count == 1)
-            #expect(serverFrames[0].payload == packet)
-        }
-    }
-
-    @Test("One-time deep-link claim store enforces pin binding, single use, and TTL expiration")
-    func oneTimeClaimStoreSecurity() {
-        var store = CompanionOneTimeClaimStore(ttlSeconds: 300.0)
-        let pinA = UUID()
-        let pinB = UUID()
-
-        let code = store.issue(pinID: pinA, now: 1000.0)
-        #expect(code.count == 24)
-
-        // Wrong pin fails without destroying claim for real pin
-        let mismatched = store.consume(code: code, expectedPinID: pinB, now: 1050.0)
-        #expect(mismatched == nil)
-
-        // Valid pin consumes once, replay returns nil
-        let consumed = store.consume(code: code, expectedPinID: pinA, now: 1100.0)
-        #expect(consumed == pinA)
-        let replay = store.consume(code: code, expectedPinID: pinA, now: 1101.0)
-        #expect(replay == nil)
-
-        // Expired claim fails
-        let staleCode = store.issue(pinID: pinA, now: 2000.0)
-        let expiredResult = store.consume(code: staleCode, expectedPinID: pinA, now: 2305.0)
-        #expect(expiredResult == nil)
     }
 
     @Test("Single-app shortcut fence blocks switcher chords while full-desktop display mode allows them")
@@ -278,10 +190,10 @@ struct CompanionDemoTests {
             ocrExcerpt: "Allow tool execution?",
             triggeredAt: Date(timeIntervalSince1970: 1_700_000_000)
         )
-        let remoteURL = "http://100.88.1.2:47920/?pin=\(pinID.uuidString)&claim=abc123"
+        let remoteURL = "tally://remote?pin=\(pinID.uuidString)"
 
         // Bark includes "url"
-        let barkCfg = WebhookConfig(provider: .bark, endpointURL: "https://api.day.app/key", companionDeepLinkMode: .oneTimeClaim)
+        let barkCfg = WebhookConfig(provider: .bark, endpointURL: "https://api.day.app/key", companionDeepLinkMode: .pinOnly)
         let barkReq = try #require(WebhookPayloadBuilder.buildRequest(config: barkCfg, alert: alert, remoteURL: remoteURL))
         let barkObj = try #require(JSONSerialization.jsonObject(with: barkReq.body) as? [String: Any])
         #expect(barkObj["url"] as? String == remoteURL)

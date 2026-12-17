@@ -32,9 +32,6 @@ public sealed partial class RemoteHostController : IDisposable
     public const uint FullDesktopWindowId = 0x7FFF_FF00;
     public const string FullDesktopBundleId = "__openuu_full_desktop__";
 
-    public static string ResolveWebClientBaseUrl() =>
-        Environment.GetEnvironmentVariable("TALLY_WEB_CLIENT_URL")?.Trim() ?? string.Empty;
-
     private readonly SettingsStore _settings;
     private readonly WatchEngine _watchEngine;
     private readonly ListenEngine _listenEngine;
@@ -146,17 +143,6 @@ public sealed partial class RemoteHostController : IDisposable
         };
         return "tally://connect?" + string.Join("&", values.Where(kv => kv.Value.Length > 0)
             .Select(kv => $"{kv.Key}={Uri.EscapeDataString(kv.Value)}"));
-    }
-
-    public static string BuildWebDirectUrl(string code, string pin = "")
-    {
-        var baseUrl = ResolveWebClientBaseUrl();
-        if (string.IsNullOrEmpty(baseUrl)) return string.Empty;
-        if (!baseUrl.EndsWith('/')) baseUrl += "/";
-        var digits = new string(code.Where(char.IsAsciiDigit).ToArray());
-        if (digits.Length != 9) return string.Empty;
-        var share = $"{baseUrl}?code={digits}";
-        return string.IsNullOrWhiteSpace(pin) ? share : $"{share}#pin={Uri.EscapeDataString(pin.Trim())}";
     }
 
     public event Action? StateChanged;
@@ -578,7 +564,7 @@ public sealed partial class RemoteHostController : IDisposable
                     var x = evt.X ?? 0;
                     var y = evt.Y ?? 0;
                     if (!float.IsFinite(x) || !float.IsFinite(y)) break;
-                    // Preserve the legacy bridge's fractions. Android/Web positions use
+                    // Preserve the legacy bridge's fractions. Android positions use
                     // the dimensions advertised in topology and the video header.
                     var logical = evt.Normalized == false;
                     if (logical && (_inputSize.Width <= 0 || _inputSize.Height <= 0)) break;

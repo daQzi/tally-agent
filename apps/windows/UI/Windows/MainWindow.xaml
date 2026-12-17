@@ -318,17 +318,6 @@
                             </Grid.ColumnDefinitions>
 
                             <StackPanel Grid.Column="0" HorizontalAlignment="Center">
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,10">
-                                    <Button x:Name="QrModeAppBtn" Click="OnQrModeAppClicked"
-                                            Style="{StaticResource FluidGhostButtonStyle}"
-                                            styles:FluidAttachedProps.IsActive="True"
-                                            Content="{Binding [settings.remote.tab_app_qr], Source={x:Static svc:L10nService.Instance}}"
-                                            Padding="10,4" Margin="0,0,6,0" />
-                                    <Button x:Name="QrModeWebBtn" Click="OnQrModeWebClicked"
-                                            Style="{StaticResource FluidGhostButtonStyle}"
-                                            Content="{Binding [settings.remote.tab_web_console], Source={x:Static svc:L10nService.Instance}}"
-                                            Padding="10,4" />
-                                </StackPanel>
                                 <Border x:Name="PairingQrFrame" Background="White" CornerRadius="10" Padding="10" Width="184" Height="184">
                                     <Image x:Name="PairingQrImage" Stretch="Uniform" />
                                 </Border>
@@ -345,10 +334,6 @@
                                     <Button Content="{Binding [settings.remote.copy_pair_code], Source={x:Static svc:L10nService.Instance}}"
                                             Style="{StaticResource FluidGhostButtonStyle}"
                                             Click="OnCopyDeviceCodeClicked" Margin="14,0,0,0" Padding="10,4" />
-                                    <Button x:Name="CopyWebLinkBtn"
-                                            Content="{Binding [settings.remote.copy_web_link], Source={x:Static svc:L10nService.Instance}}"
-                                            Style="{StaticResource FluidGhostButtonStyle}"
-                                            Click="OnCopyWebLinkClicked" Margin="8,0,0,0" Padding="10,4" />
                                 </StackPanel>
 
                                 <TextBlock Text="{Binding [settings.remote.access_pin], Source={x:Static svc:L10nService.Instance}}"
@@ -656,7 +641,6 @@
                                         <WrapPanel Margin="0,0,0,8">
                                             <TextBlock Text="远控链接" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource DpInkBrush}" />
                                             <ComboBox x:Name="ExternalLinkModeCombo" Width="210" SelectionChanged="OnAgentHookSettingChanged">
-                                                <ComboBoxItem Tag="webRemote" Content="网页远控直链（推荐通用）" />
                                                 <ComboBoxItem Tag="appScheme" Content="Tally App 链接（推荐 Bark）" />
                                                 <ComboBoxItem Tag="disabled" Content="不附带" />
                                             </ComboBox>

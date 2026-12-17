@@ -318,7 +318,6 @@ public struct AgentSessionSnapshot: Identifiable, Sendable, Equatable {
 
 /// Deep-link URL style attached to external push notifications (Bark / Feishu / WeCom / Telegram / ntfy).
 public enum ExternalPushLinkMode: String, Codable, Sendable, CaseIterable, Identifiable {
-    case webRemote
     case appScheme
     case disabled
 
@@ -326,7 +325,6 @@ public enum ExternalPushLinkMode: String, Codable, Sendable, CaseIterable, Ident
 
     public var displayName: String {
         switch self {
-        case .webRemote: return "网页远控直链（推荐通用）"
         case .appScheme: return "Tally App 链接（推荐 Bark）"
         case .disabled: return "不附带"
         }
@@ -371,7 +369,7 @@ public struct AgentHookConfig: Codable, Sendable, Equatable {
         presenceAwaySeconds: Int = 45,
         alwaysDispatchExternalPush: Bool = false,
         botExternalPushEnabled: Bool = false,
-        externalPushLinkMode: ExternalPushLinkMode = .webRemote,
+        externalPushLinkMode: ExternalPushLinkMode = .appScheme,
         autoInstallDetectedAgents: Bool = true,
         disabledAgents: [String] = []
     ) {
@@ -397,7 +395,8 @@ public struct AgentHookConfig: Codable, Sendable, Equatable {
         presenceAwaySeconds = max(10, min(600, rawAway))
         alwaysDispatchExternalPush = try c.decodeIfPresent(Bool.self, forKey: .alwaysDispatchExternalPush) ?? false
         botExternalPushEnabled = try c.decodeIfPresent(Bool.self, forKey: .botExternalPushEnabled) ?? false
-        externalPushLinkMode = try c.decodeIfPresent(ExternalPushLinkMode.self, forKey: .externalPushLinkMode) ?? .webRemote
+        externalPushLinkMode = try c.decodeIfPresent(String.self, forKey: .externalPushLinkMode)
+            .flatMap(ExternalPushLinkMode.init(rawValue:)) ?? .appScheme
         autoInstallDetectedAgents = try c.decodeIfPresent(Bool.self, forKey: .autoInstallDetectedAgents) ?? true
         disabledAgents = try c.decodeIfPresent([String].self, forKey: .disabledAgents) ?? []
     }

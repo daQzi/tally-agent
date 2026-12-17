@@ -348,8 +348,6 @@
 "update.remind_later" = "Напомнить позже";
 "update.whats_new" = "Что нового";
 "update.ready_restart" = "Установщик готов";
-"update.web_ready" = "Доступна новая веб-версия. Нажмите для обновления.";
-"update.web_ready_in_session" = "Обновление готово после отключения";
 "update.install_now" = "Обновить сейчас";
 "update.sha256_verified" = "SHA-256 проверен";
 "theme.fluid_signature" = "Brushed Reel";
@@ -460,10 +458,7 @@
 "remote.access.change_failed" = "Не удалось подтвердить изменение удалённого доступа. Проверьте фоновую службу и повторите попытку.";
 "remote.access.resume" = "Возобновить доступ";
 "settings.remote.panel_title" = "Мобильный помощник Tally";
-"settings.remote.tab_app_qr" = "Мобильное приложение";
-"settings.remote.tab_web_console" = "Веб-браузер";
 "settings.remote.qr_hint" = "Отсканируйте в Tally на iOS или Android для подключения";
-"settings.remote.web_qr_hint" = "Отсканируйте браузером телефона (без установки приложения)";
 "settings.remote.device_code" = "9-значный код устройства";
 "settings.remote.access_pin" = "6-значный PIN-код доступа";
 "settings.remote.allow_control" = "Разрешить управление с телефона (нажатия / прокрутка / ввод / масштаб)";
@@ -476,7 +471,6 @@
 "settings.remote.pin_rotated" = "PIN сброшен; привязанным устройствам потребуется повторный вход";
 "settings.remote.host_failed" = "Не удалось запустить службу удалённого доступа";
 "settings.remote.copy_pair_code" = "Копировать код";
-"settings.remote.copy_web_link" = "Копировать веб-ссылку";
 "settings.remote.rotate_pin" = "Сбросить PIN";
 "menubar.open_home" = "Открыть Tally";
 "menubar.new_pin" = "Добавить мониторинг…";

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate native and browser probes from the ordered, shared provider list."""
+"""Generate native probes from the ordered, shared provider list."""
 import argparse
 import json
 from pathlib import Path
@@ -25,5 +25,3 @@ if __name__ == '__main__':
     servers = json.loads((ROOT / 'shared/protocol/stun-servers.json').read_text())
     sync('third_party/openuu/crates/openuu-core/src/wan.rs', 'const STUN_SERVERS: &[&str] = &[',
          [f'    "{s["address"]}",' for s in servers], check)
-    sync('apps/web/stun.js', 'const STUN_SERVERS = [',
-         [f'  {{ provider: "{s["provider"]}", url: "stun:{s["address"]}" }},' for s in servers], check)

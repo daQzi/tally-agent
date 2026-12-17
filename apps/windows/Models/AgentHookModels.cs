@@ -244,9 +244,9 @@ internal sealed class AgentSessionSnapshot
 
 public enum ExternalPushLinkMode
 {
-    WebRemote,
-    AppScheme,
-    Disabled
+    // Preserve numeric values used by existing settings.
+    AppScheme = 1,
+    Disabled = 2
 }
 
 public enum WebhookProviderKind
@@ -271,7 +271,7 @@ public sealed class AgentHookConfig
     public int PresenceAwaySeconds { get; set; } = 45;
     public bool AlwaysDispatchExternalPush { get; set; } = false;
     public bool BotExternalPushEnabled { get; set; } = false;
-    public ExternalPushLinkMode ExternalPushLinkMode { get; set; } = ExternalPushLinkMode.WebRemote;
+    public ExternalPushLinkMode ExternalPushLinkMode { get; set; } = ExternalPushLinkMode.AppScheme;
     /// <summary>Default true: automatically configure detected Agent CLIs/IDEs on startup.</summary>
     public bool AutoInstallDetectedAgents { get; set; } = true;
     public List<string> DisabledAgents { get; set; } = [];

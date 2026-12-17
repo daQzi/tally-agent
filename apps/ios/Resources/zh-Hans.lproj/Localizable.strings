@@ -227,8 +227,6 @@
 "update.remind_later" = "稍后提醒";
 "update.whats_new" = "更新内容";
 "update.ready_restart" = "安装包已就绪，点击重启";
-"update.web_ready" = "新版网页端已就绪，点击刷新";
-"update.web_ready_in_session" = "新版已就绪，断开会话后刷新生效";
 "update.install_now" = "立即更新";
 "update.sha256_verified" = "SHA-256 校验通过";
 "theme.fluid_signature" = "Brushed Reel";

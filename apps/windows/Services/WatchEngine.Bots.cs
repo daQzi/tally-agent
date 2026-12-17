@@ -144,19 +144,10 @@ public sealed partial class WatchEngine
         if (cfg.ExternalPushLinkMode == ExternalPushLinkMode.Disabled) return null;
         var codeRaw = RemotePresenceProvider?.Invoke().DeviceCode ?? "";
         var digits = new string(codeRaw.Where(char.IsAsciiDigit).ToArray());
-        if (cfg.ExternalPushLinkMode == ExternalPushLinkMode.AppScheme)
-        {
-            var query = new List<string>();
-            if (digits.Length == 9) query.Add($"code={digits}");
-            if (!string.IsNullOrEmpty(pinId)) query.Add($"pin={Uri.EscapeDataString(pinId)}");
-            return query.Count > 0 ? "tally://remote?" + string.Join("&", query) : null;
-        }
-        var baseUrl = RemoteHostController.ResolveWebClientBaseUrl();
-        if (string.IsNullOrEmpty(baseUrl) || digits.Length != 9) return null;
-        if (!baseUrl.EndsWith('/')) baseUrl += "/";
-        var url = $"{baseUrl}?code={digits}";
-        if (!string.IsNullOrEmpty(pinId)) url += $"&pin={Uri.EscapeDataString(pinId)}";
-        return url;
+        var query = new List<string>();
+        if (digits.Length == 9) query.Add($"code={digits}");
+        if (!string.IsNullOrEmpty(pinId)) query.Add($"pin={Uri.EscapeDataString(pinId)}");
+        return query.Count > 0 ? "tally://remote?" + string.Join("&", query) : null;
     }
 
     internal bool HasRecentHook(string pinId)

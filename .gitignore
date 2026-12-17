@@ -8,8 +8,6 @@ apps/macos/build/
 apps/macos/Vendor/
 
 third_party/openuu/target/
-third_party/openuu/crates/openuu-web/target/
-apps/web/pkg/
 apps/android/app/src/main/jniLibs-static/
 
 state.json

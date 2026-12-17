@@ -227,8 +227,6 @@
 "update.remind_later" = "Remind Later";
 "update.whats_new" = "What's New";
 "update.ready_restart" = "Installer Ready";
-"update.web_ready" = "New web version ready. Click to reload.";
-"update.web_ready_in_session" = "Update ready after disconnect";
 "update.install_now" = "Update Now";
 "update.sha256_verified" = "SHA-256 Verified";
 "theme.fluid_signature" = "Brushed Reel";

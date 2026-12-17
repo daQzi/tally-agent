@@ -699,8 +699,6 @@
   "update.sha256_verified": "SHA-256 geprüft",
   "update.up_to_date": "Auf dem neuesten Stand (v%s)",
   "update.verifying": "Prüfe SHA-256-Prüfsumme…",
-  "update.web_ready": "Neue Web-Version bereit. Klicken zum Laden.",
-  "update.web_ready_in_session": "Update nach Trennung bereit",
   "update.whats_new": "Neuerungen",
   "vm.clipboard_pushed": "Zwischenablage an Host gesendet",
   "vm.connecting_generic": "Verbinde...",

@@ -149,9 +149,6 @@ fi
 if [[ -n "${TALLY_SU_FEED_URL:-}" ]]; then
   plutil -replace SUFeedURL -string "$TALLY_SU_FEED_URL" "$CONTENTS_DIR/Info.plist"
 fi
-if [[ -n "${TALLY_WEB_CLIENT_URL:-}" ]]; then
-  plutil -replace TallyWebClientURL -string "$TALLY_WEB_CLIENT_URL" "$CONTENTS_DIR/Info.plist"
-fi
 if [[ -f "$PROJECT_DIR/Resources/AppIcon.icns" ]]; then
   cp "$PROJECT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 fi

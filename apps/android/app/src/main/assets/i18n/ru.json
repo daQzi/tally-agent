@@ -699,8 +699,6 @@
   "update.sha256_verified": "SHA-256 проверен",
   "update.up_to_date": "Установлена актуальная версия (v%s)",
   "update.verifying": "Проверка контрольной суммы SHA-256…",
-  "update.web_ready": "Доступна новая веб-версия. Нажмите для обновления.",
-  "update.web_ready_in_session": "Обновление готово после отключения",
   "update.whats_new": "Что нового",
   "vm.clipboard_pushed": "Буфер обмена отправлен",
   "vm.connecting_generic": "Подключение...",
