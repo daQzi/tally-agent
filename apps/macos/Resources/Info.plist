@@ -63,7 +63,7 @@
     <key>SUFeedURL</key>
     <string>https://github.com/daQzi/tally/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key>
-    <string></string>
+    <string>mmPf7m/Mq4nyANhAUhDWLIWtneZkGlEb8AtvfHCsn+M=</string>
     <key>SUEnableAutomaticChecks</key>
     <false/>
     <key>SUAutomaticallyUpdate</key>

@@ -6,6 +6,11 @@ on:
     tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Publish from main after all checks pass (e.g. v1.0.0); leave blank for CI only'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -16,6 +21,8 @@ concurrency:
 
 jobs:
   validate-shared:
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     name: Shared i18n, Brand & Rust Core Tests
     runs-on: ubuntu-latest
     steps:
@@ -31,6 +38,23 @@ jobs:
         with:
           workspaces: third_party/openuu
           key: shared
+
+      - name: Check requested release against the source version
+        id: release
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            REQUESTED_TAG="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo 'Manual publication must use main.' >&2
+            exit 1
+          fi
+          VERSION=$(python3 -c 'import plistlib; print(plistlib.load(open("apps/macos/Resources/Info.plist", "rb"))["CFBundleShortVersionString"])')
+          [[ "$REQUESTED_TAG" == "v$VERSION" ]]
+          test -s ".github/releases/$REQUESTED_TAG.md"
+          echo "tag=$REQUESTED_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Verify 10-language catalogs, versions, and brand hygiene
         run: |
@@ -85,7 +109,7 @@ jobs:
         run: ./scripts/build_transport_core.sh --macos-universal
 
       - name: Import optional macOS code signing certificate & notarization profile
-        if: env.HAS_MACOS_CERT == 'true'
+        if: needs.validate-shared.outputs.tag != '' && env.HAS_MACOS_CERT == 'true'
         env:
           HAS_MACOS_CERT: ${{ secrets.MACOS_SIGN_CERT_P12_BASE64 != '' }}
           MACOS_SIGN_CERT_P12_BASE64: ${{ secrets.MACOS_SIGN_CERT_P12_BASE64 }}
@@ -140,7 +164,19 @@ jobs:
               exit 1
             fi
           done
+          VERSION=$(plutil -extract CFBundleShortVersionString raw build/Tally.app/Contents/Info.plist)
+          ditto -c -k --sequesterRsrc --keepParent build/Tally.app "build/Tally-v${VERSION}-macOS-universal.zip"
 
+      - uses: actions/upload-artifact@v4
+        if: needs.validate-shared.outputs.tag != ''
+        with:
+          name: tally-macos
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            apps/macos/build/Tally-v*-macOS-universal.dmg
+            apps/macos/build/Tally-v*-macOS-universal.zip
 
   build-ios:
     name: iOS Client (Simulator + Unsigned IPA)
@@ -173,6 +209,15 @@ jobs:
       - name: Build and verify unsigned iPhone/iPad IPA
         run: ./apps/ios/scripts/build_ios.sh --unsigned-ipa
 
+      - uses: actions/upload-artifact@v4
+        if: needs.validate-shared.outputs.tag != ''
+        with:
+          name: tally-ios
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            apps/ios/build/Tally-v*-iOS-unsigned.ipa
 
   build-windows:
     name: Windows Host (C++ Media + .NET 8 WPF)
@@ -215,6 +260,28 @@ jobs:
         run: |
           & .\apps\windows\scripts\build.ps1 -Configuration Release -Runtime win-x64
 
+      - name: Package Windows x64 installer
+        if: needs.validate-shared.outputs.tag != ''
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          & $iscc "/O$env:GITHUB_WORKSPACE\dist" "apps\windows\installer\Tally.iss"
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed' }
+
+      - uses: actions/upload-artifact@v4
+        if: needs.validate-shared.outputs.tag != ''
+        with:
+          name: tally-windows
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            dist/Tally-v*-Windows-Setup-x64.exe
 
   build-android:
     name: Android Client (NDK + Gradle)
@@ -255,32 +322,36 @@ jobs:
           workspaces: third_party/openuu
           key: android
 
-      - name: Build Android transport staticlib & APK
+      - name: Build Android transport and run tests
         env:
           ANDROID_NDK_VERSION: 28.2.13676358
-          TALLY_KEYSTORE_BASE64: ${{ secrets.TALLY_KEYSTORE_BASE64 }}
-          TALLY_KEYSTORE_PASSWORD: ${{ secrets.TALLY_KEYSTORE_PASSWORD }}
-          TALLY_KEY_ALIAS: ${{ secrets.TALLY_KEY_ALIAS }}
-          TALLY_KEY_PASSWORD: ${{ secrets.TALLY_KEY_PASSWORD }}
         run: |
           ./scripts/build_transport_core.sh --android
-          VER="$(grep -E 'versionName\s*=' apps/android/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
-          VER="${VER:-1.0.0}"
-          mkdir -p dist
-
           cd apps/android
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest --no-daemon
-          if [[ -n "${TALLY_KEYSTORE_BASE64:-}" && -n "${TALLY_KEYSTORE_PASSWORD:-}" && -n "${TALLY_KEY_ALIAS:-}" && -n "${TALLY_KEY_PASSWORD:-}" ]]; then
-            echo "$TALLY_KEYSTORE_BASE64" | base64 --decode > /tmp/tally-release.jks
-            export TALLY_KEYSTORE_FILE=/tmp/tally-release.jks
+
+      - name: Assemble and verify APK
+        env:
+          RELEASE_TAG: ${{ needs.validate-shared.outputs.tag }}
+          TALLY_KEYSTORE_BASE64: ${{ needs.validate-shared.outputs.tag != '' && secrets.TALLY_KEYSTORE_BASE64 || '' }}
+          TALLY_KEYSTORE_PASSWORD: ${{ needs.validate-shared.outputs.tag != '' && secrets.TALLY_KEYSTORE_PASSWORD || '' }}
+          TALLY_KEY_ALIAS: ${{ needs.validate-shared.outputs.tag != '' && secrets.TALLY_KEY_ALIAS || '' }}
+          TALLY_KEY_PASSWORD: ${{ needs.validate-shared.outputs.tag != '' && secrets.TALLY_KEY_PASSWORD || '' }}
+        run: |
+          mkdir -p dist
+          cd apps/android
+          if [[ -n "$RELEASE_TAG" ]]; then
+            VER="${RELEASE_TAG#v}"
+            export TALLY_KEYSTORE_FILE="$RUNNER_TEMP/tally-release.jks"
+            trap 'rm -f "$TALLY_KEYSTORE_FILE"' EXIT
+            printf '%s' "${TALLY_KEYSTORE_BASE64:?Missing release keystore}" | base64 --decode > "$TALLY_KEYSTORE_FILE"
             ./gradlew assembleRelease --no-daemon
             APK_NAME="Tally-v${VER}-Android-arm64.apk"
             cp app/build/outputs/apk/release/app-release.apk "../../dist/$APK_NAME"
-            rm -f /tmp/tally-release.jks
           else
             ./gradlew assembleDebug --no-daemon
-            APK_NAME="Tally-v${VER}-Android-arm64-debug.apk"
+            APK_NAME="Tally-Android-arm64-debug.apk"
             cp app/build/outputs/apk/debug/app-debug.apk "../../dist/$APK_NAME"
           fi
           APK_SIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
@@ -291,6 +362,16 @@ jobs:
           printf '{"name":"%s","signer_sha256":"%s","version_code":%s}\n' "$APK_NAME" "$APK_CERT" "$APK_VERSION_CODE" > ../../dist/android-install.json
           ls -lh ../../dist/
 
+      - uses: actions/upload-artifact@v4
+        if: needs.validate-shared.outputs.tag != ''
+        with:
+          name: tally-android
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            dist/Tally-v*-Android-arm64.apk
+            dist/android-install.json
 
       - name: Upload failed Android unit test reports
         if: failure()
@@ -340,5 +421,75 @@ jobs:
           test -s apps/web/pkg/openuu_web_bg.wasm
           test -f apps/web/i18n.js
           mkdir -p dist-web
-          tar --exclude='.DS_Store' -C apps/web -czf dist-web/Tally-Web-Bundle.tar.gz .
+          tar --exclude='.DS_Store' -czf dist-web/Tally-Web-Bundle.tar.gz LICENSE NOTICE THIRD_PARTY_LICENSES -C apps/web .
           ls -lh dist-web/
+
+      - uses: actions/upload-artifact@v4
+        if: needs.validate-shared.outputs.tag != ''
+        with:
+          name: tally-web
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            dist-web/Tally-Web-Bundle.tar.gz
+
+  publish:
+    name: Verify packages and publish GitHub Release
+    needs: [validate-shared, build-macos, build-ios, build-windows, build-android, build-web]
+    if: needs.validate-shared.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.validate-shared.outputs.tag }}
+      TALLY_RELEASES_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tally-*
+          path: packages
+          merge-multiple: true
+      - name: Prepare release and verify signatures, versions and checksums
+        env:
+          SPARKLE_KEY: ${{ secrets.TALLY_SPARKLE_PRIVATE_KEY }}
+        run: |
+          test -s "packages/Tally-$TAG-iOS-unsigned.ipa"
+          test -s packages/Tally-Web-Bundle.tar.gz
+          test -s packages/android-install.json
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          test -x "$tools"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "${SPARKLE_KEY:?Missing Sparkle key}" > "$key"
+          unset SPARKLE_KEY
+          python3 scripts/prepare_release.py packages release --key "$key" \
+            --android-tools "$(dirname "$tools")" --notes "$(cat ".github/releases/$TAG.md")"
+          mv packages/Tally-Web-Bundle.tar.gz "release/$TAG/Tally-$TAG-Web-Bundle.tar.gz"
+          mv packages/android-install.json "release/$TAG/"
+          tar -czf "release/$TAG/Tally-$TAG-Licenses.tar.gz" LICENSE NOTICE THIRD_PARTY_LICENSES
+          cd "release/$TAG"
+          sha256sum -c SHA256SUMS.txt
+          sha256sum *-Web-Bundle.tar.gz *-Licenses.tar.gz android-install.json latest.json >> SHA256SUMS.txt
+
+      - name: Publish only after all assets upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            flags+=(--verify-tag)
+          else
+            refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')
+            if grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
+              echo "Tag $TAG already exists. Refusing to repoint it." >&2
+              exit 1
+            fi
+            flags+=(--target "$GITHUB_SHA")
+          fi
+          if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" --title "Tally $TAG" --notes-file ".github/releases/$TAG.md" \
+            "${flags[@]}" "release/$TAG/"*
