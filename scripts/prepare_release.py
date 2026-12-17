@@ -118,7 +118,16 @@ def stage_version(args, plist, names, dest):
     write_ios_install_marker(dest, args.ios_install_url)
     apk = dest / (prefix + 'Android-arm64.apk')
     signer = subprocess.check_output([args.android_tools / 'apksigner', 'verify', '--print-certs', apk], text=True)
-    cert = re.search(r'Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})', signer)[1]
+    match = re.search(r'^Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F]{64})[ \t]*$', signer, re.MULTILINE)
+    if not match:
+        raise ValueError('Cannot read APK signer SHA-256 digest; use Android build-tools 35.0.0')
+    cert = match[1].lower()
+    marker = args.packages / 'android-install.json'
+    if marker.exists():
+        metadata = json.loads(marker.read_text())
+        if (metadata.get('name') != apk.name or metadata.get('signer_sha256', '').lower() != cert or
+                metadata.get('version_code') != int(plist['CFBundleVersion'])):
+            raise ValueError('Android update metadata does not match the signed APK')
     package = subprocess.check_output([args.android_tools / 'aapt', 'dump', 'badging', apk], text=True).splitlines()
     if f"name='app.tally.remote' versionCode='{plist['CFBundleVersion']}' versionName='{version}'" not in package[0]:
         raise ValueError('Android identity or version mismatch')

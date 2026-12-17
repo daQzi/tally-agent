@@ -46,6 +46,16 @@ class ReleaseRecovery(unittest.TestCase):
             self.prepare()
         self.assertEqual((self.final / self.archive.name).read_bytes(), b'fixed')
 
+    def test_mismatched_android_marker_blocks_publication(self):
+        apk = next(self.args.packages.glob('*.apk'))
+        info = plistlib.loads((release.ROOT / 'apps/macos/Resources/Info.plist').read_bytes())
+        marker = self.args.packages / 'android-install.json'
+        marker.write_text(json.dumps(dict(name=apk.name, signer_sha256='b' * 64,
+                                          version_code=int(info['CFBundleVersion']))))
+        with self.assertRaisesRegex(ValueError, 'Android update metadata'):
+            self.prepare()
+        self.assertFalse(self.final.exists())
+
     def test_corrupt_zip_does_not_reserve_tag(self):
         with self.assertRaises(zipfile.BadZipFile):
             release.prepare(self.args)

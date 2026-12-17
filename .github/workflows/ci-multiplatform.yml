@@ -11,6 +11,10 @@ on:
         description: 'Publish from main after all checks pass (e.g. v1.0.0); leave blank for CI only'
         required: false
         type: string
+      packages_run_id:
+        description: 'Optional failed main release run with identical app sources and four successful builds'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -21,6 +25,9 @@ concurrency:
 
 jobs:
   validate-shared:
+    permissions:
+      contents: read
+      actions: read
     outputs:
       tag: ${{ steps.release.outputs.tag }}
     name: Shared i18n, Brand & Rust Core Tests
@@ -56,6 +63,26 @@ jobs:
           test -s ".github/releases/$REQUESTED_TAG.md"
           echo "tag=$REQUESTED_TAG" >> "$GITHUB_OUTPUT"
 
+      - name: Check original build before reusing release packages
+        if: inputs.packages_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.packages_run_id }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          [[ -n "$TAG" && "$GITHUB_REF" == refs/heads/main && "$RUN_ID" =~ ^[0-9]+$ ]]
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+          source=$(gh api "$run" | jq -er 'select(
+            .head_repository.full_name == env.GITHUB_REPOSITORY and .head_branch == "main" and
+            .path == ".github/workflows/ci-multiplatform.yml" and .event == "workflow_dispatch" and
+            .conclusion == "failure") | .head_sha')
+          gh api "$run/jobs" | jq -e '
+            ([.jobs[] | select(.conclusion == "success") | .name | split(" ")[0]] | sort) ==
+            ["Android", "Shared", "Windows", "iOS", "macOS"]' >/dev/null
+          git fetch --no-tags --depth=1 origin "$source"
+          git diff --exit-code --stat "$source" HEAD -- . ':!.github/workflows/ci-multiplatform.yml' \
+            ':!scripts/prepare_release.py' ':!scripts/test_prepare_release.py'
+
       - name: Verify 10-language catalogs, versions, and brand hygiene
         run: |
           python3 scripts/sync_stun.py --check
@@ -86,6 +113,7 @@ jobs:
           python3 -m unittest discover -s server/coord -p 'test_*.py' -v
 
   build-macos:
+    if: inputs.packages_run_id == ''
     name: macOS Host (Universal arm64+x64 DMG)
     needs: validate-shared
     runs-on: macos-15
@@ -179,6 +207,7 @@ jobs:
             apps/macos/build/Tally-v*-macOS-universal.zip
 
   build-ios:
+    if: inputs.packages_run_id == ''
     name: iOS Client (Simulator + Unsigned IPA)
     needs: validate-shared
     runs-on: macos-15
@@ -220,6 +249,7 @@ jobs:
             apps/ios/build/Tally-v*-iOS-unsigned.ipa
 
   build-windows:
+    if: inputs.packages_run_id == ''
     name: Windows Host (C++ Media + .NET 8 WPF)
     needs: validate-shared
     runs-on: windows-latest
@@ -284,6 +314,7 @@ jobs:
             dist/Tally-v*-Windows-Setup-x64.exe
 
   build-android:
+    if: inputs.packages_run_id == ''
     name: Android Client (NDK + Gradle)
     needs: validate-shared
     runs-on: ubuntu-latest
@@ -384,10 +415,15 @@ jobs:
   publish:
     name: Verify packages and publish GitHub Release
     needs: [validate-shared, build-macos, build-ios, build-windows, build-android]
-    if: needs.validate-shared.outputs.tag != ''
+    if: >-
+      !cancelled() && needs.validate-shared.result == 'success' && needs.validate-shared.outputs.tag != '' &&
+      (inputs.packages_run_id != '' ||
+       (needs.build-macos.result == 'success' && needs.build-ios.result == 'success' &&
+        needs.build-windows.result == 'success' && needs.build-android.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     env:
       TAG: ${{ needs.validate-shared.outputs.tag }}
       TALLY_RELEASES_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/
@@ -397,23 +433,30 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.packages_run_id || github.run_id }}
           pattern: tally-*
           path: packages
           merge-multiple: true
+      - name: Use the same Android build tools as the APK build
+        run: |
+          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          fi
       - name: Prepare release and verify signatures, versions and checksums
         env:
           SPARKLE_KEY: ${{ secrets.TALLY_SPARKLE_PRIVATE_KEY }}
         run: |
           test -s "packages/Tally-$TAG-iOS-unsigned.ipa"
           test -s packages/android-install.json
-          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
-          test -x "$tools"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$tools/apksigner"
           key=$(mktemp)
           trap 'rm -f "$key"' EXIT
           printf '%s' "${SPARKLE_KEY:?Missing Sparkle key}" > "$key"
           unset SPARKLE_KEY
           python3 scripts/prepare_release.py packages release --key "$key" \
-            --android-tools "$(dirname "$tools")" --notes "$(cat ".github/releases/$TAG.md")"
+            --android-tools "$tools" --notes "$(cat ".github/releases/$TAG.md")"
           mv packages/android-install.json "release/$TAG/"
           tar -czf "release/$TAG/Tally-$TAG-Licenses.tar.gz" LICENSE NOTICE THIRD_PARTY_LICENSES
           cd "release/$TAG"
