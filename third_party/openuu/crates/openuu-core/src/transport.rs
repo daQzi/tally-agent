@@ -3704,6 +3704,21 @@ mod tests {
         assert!(ack.accepted);
         let (host_sess, mut host_ch, _hello, _) = host_task.await.unwrap();
 
+        let p2p_frame = VideoFrame {
+            codec: VideoCodec::H264,
+            flags: VIDEO_FLAG_KEYFRAME,
+            window_id: 501,
+            timestamp_us: 123_456,
+            width: 1280,
+            height: 720,
+            payload: Bytes::from(vec![0x55u8; 32 * 1024]),
+        };
+
+        // Queue during the initial hold, before SDP creation / candidate gathering
+        // can consume the 600ms grace on a busy runner. Do not extend the hold.
+        host_sess.send_video_frame(&p2p_frame).await.unwrap();
+        eprintln!("first frame queued: {:?}", connected_at.elapsed());
+
         // Browser creates str0m WebRTC offer with "openuu-ctrl" + "openuu-media"
         let browser_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let browser_addr = browser_sock.local_addr().unwrap();
@@ -3787,20 +3802,9 @@ mod tests {
         let mut media_open = false;
         let mut buf = vec![0u8; 2048];
 
-        let p2p_frame = VideoFrame {
-            codec: VideoCodec::H264,
-            flags: VIDEO_FLAG_KEYFRAME,
-            window_id: 501,
-            timestamp_us: 123_456,
-            width: 1280,
-            height: 720,
-            payload: Bytes::from(vec![0x55u8; 32 * 1024]),
-        };
-
-        // Let the initial ICE grace period expire without pumping the browser.
-        // Even a static window must receive a local recovery request, and a
-        // P-frame from the discarded chain must not reach the fallback stream.
-        host_sess.send_video_frame(&p2p_frame).await.unwrap();
+        // The first frame was queued before signaling. The bounded grace must
+        // request a fresh IDR even when the browser has not pumped ICE yet.
+        eprintln!("ICE answer accepted: {:?}", connected_at.elapsed());
         let request = tokio::time::timeout(Duration::from_millis(1200), host_ch.control_rx.recv())
             .await
             .unwrap()
@@ -3811,6 +3815,7 @@ mod tests {
                 pb::RequestKeyframe { window_id: 501 }
             ))
         ));
+        eprintln!("recovery request received: {:?}", connected_at.elapsed());
         let mut delta = p2p_frame.clone();
         delta.flags = 0;
         host_sess.send_video_frame(&delta).await.unwrap();

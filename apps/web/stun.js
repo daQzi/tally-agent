@@ -1,9 +1,11 @@
+// Generated list: scripts/sync_stun.py
 // Keep independent providers. Browsers may gather the supplied URLs in parallel.
 const STUN_SERVERS = [
   { provider: "bilibili", url: "stun:stun.chat.bilibili.com:3478" },
+  { provider: "miwifi", url: "stun:stun.miwifi.com:3478" },
+  { provider: "douyu", url: "stun:stun.douyucdn.cn:18000" },
   { provider: "cloudflare", url: "stun:stun.cloudflare.com:3478" },
   { provider: "metered", url: "stun:stun.relay.metered.ca:80" },
-  { provider: "douyu", url: "stun:stun.douyucdn.cn:18000" },
   { provider: "sipgate", url: "stun:stun.sipgate.net:10000" },
 ];
 

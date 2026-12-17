@@ -51,7 +51,7 @@ function mockNetwork(nodes) {
   return { env, peers, timers, selector, advance };
 }
 
-test("native probes, browser ICE and service worker precache match the 5 public STUN providers", () => {
+test("native probes, browser ICE and service worker precache match the 6 public STUN providers", () => {
   const read = (path) => readFileSync(new URL("../../../" + path, import.meta.url), "utf8");
   const configured = mockNetwork().selector.urls().map((url) => url.slice(5));
   const native = read("third_party/openuu/crates/openuu-core/src/wan.rs")
@@ -84,16 +84,17 @@ test("a fast session retains alternate ports and the fastest two responders win"
   const urls = selector.urls();
   assert.deepEqual(urls, [
     "stun:stun.chat.bilibili.com:3478",
+    "stun:stun.miwifi.com:3478",
+    "stun:stun.douyucdn.cn:18000",
     "stun:stun.cloudflare.com:3478",
     "stun:stun.relay.metered.ca:80",
-    "stun:stun.douyucdn.cn:18000",
     "stun:stun.sipgate.net:10000",
   ]);
   selector.warmup();
   await Promise.resolve();
   advance(42);
   peers[4].emit();
-  assert.deepEqual(selector.urls(), [urls[4], ...urls.slice(0, 4)]);
+  assert.deepEqual(selector.urls(), [urls[4], ...urls.filter((_, i) => i !== 4)]);
   advance(10);
   peers[2].emit();
   assert.deepEqual(selector.urls(), [urls[4], urls[2]]);
@@ -215,7 +216,7 @@ test("the session preserves TURN and sends the offer before unbundled trickle ca
   client.irohSession = { send_control_json: (msg) => sent.push(JSON.parse(msg)), close() {} };
   await client.startWebRtcUpgrade({ url: " turn:example.org:3478 ", username: "u", credential: "p" });
   const [stun, turn] = client.pc.config.iceServers;
-  assert.equal(stun.urls.length, 5);
+  assert.deepEqual(stun.urls, mockNetwork().selector.urls());
   assert.ok(stun.urls.every((url) => url.startsWith("stun:")));
   assert.deepEqual(turn, { urls: "turn:example.org:3478", username: "u", credential: "p" });
   assert.deepEqual(sent.map((msg) => msg.kind), [0, 2]);

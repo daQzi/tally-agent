@@ -1,0 +1,26 @@
+[
+  {
+    "provider": "bilibili",
+    "address": "stun.chat.bilibili.com:3478"
+  },
+  {
+    "provider": "miwifi",
+    "address": "stun.miwifi.com:3478"
+  },
+  {
+    "provider": "douyu",
+    "address": "stun.douyucdn.cn:18000"
+  },
+  {
+    "provider": "cloudflare",
+    "address": "stun.cloudflare.com:3478"
+  },
+  {
+    "provider": "metered",
+    "address": "stun.relay.metered.ca:80"
+  },
+  {
+    "provider": "sipgate",
+    "address": "stun.sipgate.net:10000"
+  }
+]
