@@ -60,27 +60,6 @@ def write_feed(folder, archive, plist, key, notes, now):
     ET.ElementTree(rss).write(folder / 'appcast.xml', xml_declaration=True, encoding='utf-8')
 
 
-def add_update_aliases(root, release):
-    # v1.1.0 only discovers DingPin-prefixed files and requires exact name/URL matches.
-    # Keep the bridge in the update API, after the canonical files used by the website.
-    if release['tag_name'] != 'v1.1.1':
-        return
-    folder = root / release['tag_name']
-    aliases = []
-    for asset in release['assets']:
-        name = asset['name']
-        if not name.startswith('Tally-') or name.endswith('.dmg'):
-            continue
-        alias = name.replace('Tally-', 'DingPin-', 1)
-        path = folder / alias
-        if not path.exists():
-            path.hardlink_to(folder / name)
-        elif hashlib.sha256(path.read_bytes()).hexdigest() != asset['digest'].removeprefix('sha256:'):
-            raise ValueError(f'Inconsistent update alias: {alias}')
-        aliases.append(dict(asset, name=alias, browser_download_url=f'{BASE}{folder.name}/{alias}'))
-    release['assets'].extend(aliases)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('packages', type=Path)
@@ -158,8 +137,6 @@ def main():
                         f'<ul>{links}</ul>{ios_note}<a href="{label}/SHA256SUMS.txt">SHA-256 校验文件</a></section>')
     page = (ROOT / 'shared/release/index.html').read_text().replace('<!-- releases -->', '\n'.join(sections))
     (args.output / 'index.html').write_text(page, encoding='utf-8')
-    for release in releases:
-        add_update_aliases(args.output, release)
     write_json(args.output / 'releases.json', releases)
     print(f'{tag}: verified Sparkle signature, APK signer and {len(checksums)} checksums')
 

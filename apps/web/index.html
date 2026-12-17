@@ -6,7 +6,7 @@
   <title>Tally Web — 浏览器直连远控与独立窗口</title>
   <meta name="theme-color" content="#090a0c" />
   <meta name="color-scheme" content="dark light" />
-  <meta name="description" content="Tally Web Client — zero-install browser remote control with WebRTC P2P direct upgrade, WebCodecs hardware decoding, and independent pop-out windows." />
+  <meta name="description" content="Tally Web Client — zero-install browser remote control with direct peer-to-peer links, hardware video decoding, and independent pop-out windows." />
   <link rel="manifest" href="./manifest.webmanifest?v=1.0.0" />
   <link rel="icon" type="image/png" href="./assets/favicon.png" />
   <link rel="apple-touch-icon" href="./assets/tally-maskable.png" />
@@ -85,7 +85,7 @@
       </select>
       <a href="/" class="btn btn-ghost tb-btn tb-compact" id="btn-back-home" data-i18n-title="backHome">
         <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 10.5L12 4.5l7.5 6V19a1 1 0 0 1-1 1H15v-5.5H9V20H5.5a1 1 0 0 1-1-1z"/></svg>
-        <span class="tb-label" data-i18n="backHome">返回官网</span>
+        <span class="tb-label" data-i18n="backHome">返回首页</span>
       </a>
     </div>
   </header>
@@ -185,7 +185,7 @@
         </div>
         <div class="hero-text">
           <h1 data-i18n="heroTitle">在浏览器里直连你的远端电脑</h1>
-          <p data-i18n="heroSub">零新增服务器 · 复用现有节点敲门 · 局域网 / IPv6 / 普通宽带自动升级 WebRTC P2P 直连，双对称 NAT 自动回退加密中继。</p>
+          <p data-i18n="heroSub">无需安装客户端 · 自动优先局域网与跨网直连，复杂网络自动切换加密中继。</p>
         </div>
       </div>
 
@@ -262,7 +262,7 @@
           <div class="card side-card">
             <h2 class="card-title" data-i18n="browserHintTitle">网页端独立窗口与能力说明</h2>
             <p class="hint-box" data-i18n="browserHintBody">
-              支持 WebCodecs 硬解、中文输入法直打、拆出多个本机独立窗口（安装为 Chrome/Edge 桌面应用可彻底去掉地址栏）。注：非全屏下浏览器会保留 Cmd/Ctrl+W 关窗键，请优先使用工具栏快捷按钮。
+              支持硬件高清解码、中文输入法直打、拆出多个本机独立窗口（安装为 Chrome/Edge 桌面应用可彻底去掉地址栏）。注：非全屏下浏览器会保留 Cmd/Ctrl+W 关窗键，请优先使用工具栏快捷按钮。
             </p>
             <div id="browser-capability-pill" class="cap-pill">检查浏览器能力...</div>
           </div>

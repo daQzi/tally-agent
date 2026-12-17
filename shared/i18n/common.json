@@ -733,7 +733,7 @@
   },
   "update.ios_hint": {
     "en": "iOS Simulator builds can be downloaded from Tally; App Store builds update via TestFlight or the App Store.",
-    "zh-Hans": "iOS 模拟器包可从 Tally 官网获取，商店版将通过 TestFlight / App Store 更新。",
+    "zh-Hans": "iOS 模拟器包可从 Tally 发布页获取，商店版将通过 TestFlight / App Store 更新。",
     "zh-Hant": "iOS 模擬器版本可從 Tally 取得，商店版將透過 TestFlight / App Store 更新。",
     "ja": "iOS シミュレータ版は Tally から取得でき、ストア版は TestFlight / App Store 経由で更新されます。",
     "ko": "iOS 시뮬레이터 빌드는 Tally에서 받을 수 있으며, 스토어 버전은 TestFlight / App Store로 업데이트됩니다.",

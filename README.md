@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/i18n-10%20Languages-4A4E52?style=flat-square" alt="10 Languages" />
 </p>
 
-[简体中文](README.zh-CN.md) · [Website](https://tally.code1024.cc) · [Design System](DESIGN.md) · [Protocol Spec](shared/protocol/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[简体中文](README.zh-CN.md) · [Website](https://tally.code1024.cc) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 </div>
 
@@ -23,7 +23,7 @@
 
 ## Window Watch & 18 Built-in Bots
 
-Like a broadcast studio **Tally Light**, Tally watches important windows quietly with **zero-LLM local pixel and keyword rules first**, calling AI analysis only when triggered or requested. Outbound helpers own the draft while **you own the last mile**—replies are only drafted and bug notes are never auto-submitted (defined in [`shared/bots/templates.json`](shared/bots/templates.json), with Webhooks and presence-aware alert routing).
+Like a broadcast studio **Tally Light**, Tally watches important windows quietly with **local rules first (zero model calls when idle)**, calling AI analysis only when triggered or requested. Outbound helpers own the draft while **you own the last mile**—replies are only drafted and bug notes are never auto-submitted, with Webhooks and presence-aware alert routing.
 
 ![Tally 18 Built-in Watch Bots](assets/showcase/en/02-watch-bots.png)
 
@@ -33,21 +33,21 @@ Like a broadcast studio **Tally Light**, Tally watches important windows quietly
 
 Integrates natively with **Claude Code, Codex, Cursor, Antigravity, Gemini CLI, Cline, OpenCode, GitHub Copilot CLI, Kimi Code, Qwen Code**, and 19+ total coding tools or custom CLIs. Exit hooks never assume passing tests without verification, preserving full source context while ensuring **stopping a watcher never kills your running terminal or IDE**.
 
-![Tally Coding Agent Hooks and Verification](assets/showcase/en/03-coding-hooks.png)
+![Tally Coding Assistants and Test Verification](assets/showcase/en/03-coding-hooks.png)
 
 ---
 
-## Listen Notes, Embedded Pi & SQLite FTS5
+## Listen Notes & Local Knowledge
 
-Crafted around the 1960s studio **Brushed Reel** instrumentation strip ([`DESIGN.md`](DESIGN.md)): dual-track system + microphone capture, offline ONNX or cloud Whisper transcription, automatic screen-keyframe alignment, and Markdown/quiz export—paired with an isolated embedded **Pi workbench** ([`shared/pi`](shared/pi/README.md), BYO API key or local Ollama), hybrid **SQLite FTS5** search (BM25 + CJK substring recall), `~/.tally/skills`, and host-gated MCP tools.
+Crafted around a restrained 1960s studio hardware aesthetic: dual-track system + microphone capture, offline or cloud transcription, automatic screen-keyframe alignment, and visual notes/quiz export—paired with an isolated read-only Q&A assistant and instant offline full-text search (BYO API key or local Ollama), custom skills, and permissioned tools that trace every answer back to the exact quote.
 
-![Brushed Reel Listen and Embedded Pi Workbench](assets/showcase/en/04-listen-pi.png)
+![Tally Synced Listen Notes and Local Knowledge](assets/showcase/en/04-listen-notes.png)
 
 ---
 
 ## Mobile Companion & Single-Window Remote Control
 
-**macOS (`arm64` + `x86_64`)** & **Windows (`x64`, with Service mode for lock-screen / UAC sessions)** ↔ **Android (`arm64-v8a`)**, **iOS / iPadOS (`17+`)**, and **Web (`apps/web/`, WASM + PWA)**. Mobile clients display only the chosen desktop window adapted cleanly for portrait control; powered by Rust **Iroh QUIC (`BBRv3`)**, **WebRTC P2P**, LAN mDNS, and Tailscale with encrypted `tally://connect` pairing, a **black-screen Host Privacy Curtain**, and emergency abort.
+Works across **macOS**, **Windows** (with Service mode for lock-screen and elevated-prompt sessions) ↔ **Android**, **iOS / iPadOS**, and a **zero-install browser client**. Mobile clients display only the chosen desktop window adapted cleanly for portrait control; supports automatic LAN discovery, encrypted direct links, Tailscale, a **black-screen Host Privacy Curtain**, encrypted QR pairing, and emergency abort.
 
 ![Tally Mobile Companion and Single-Window Remote Control](assets/showcase/en/05-mobile-remote.png)
 
@@ -76,27 +76,20 @@ Ships with **10 system-following locales** (`zh-Hans`, `zh-Hant`, `en`, `ja`, `k
 ```text
 Tally/
 ├── apps/
-│   ├── macos/               # Swift 6 + SwiftUI/AppKit desktop host (DingPin / DingPinCore)
-│   ├── windows/             # .NET 8 WPF + C++ media host + Inno Setup / NSIS installers
-│   ├── android/             # Kotlin + Jetpack Compose + NDK remote client
-│   ├── ios/                 # SwiftUI client + XcodeGen project generator
-│   └── web/                 # Browser PWA + WebRTC/WASM remote client
+│   ├── macos/               # macOS desktop host
+│   ├── windows/             # Windows desktop host & installers
+│   ├── android/             # Android mobile companion
+│   ├── ios/                 # iOS / iPadOS mobile companion
+│   └── web/                 # Zero-install browser remote client
 ├── assets/
 │   ├── showcase/            # Visual design gallery spreads (zh/ & en/)
 │   ├── tally-poster.jpg     # Promotional mobile remote poster
 │   └── tally-mobile-demo.mp4# Mobile remote demo video
 ├── server/
-│   └── coord/               # Optional self-hosted coordination service (FastAPI + Docker)
-├── shared/
-│   ├── bots/                # Preset Watch Bot templates and rule specs
-│   ├── brand/               # Brushed Reel tokens and cross-platform icon generators
-│   ├── i18n/                # 10-language source JSON catalogs (desktop + mobile)
-│   ├── network/             # Default endpoint template (blank by default) + Rust loader
-│   ├── pi/                  # Embedded Pi coding agent runtime & local model tests
-│   └── protocol/            # Cross-platform signaling, pairing URI, and control protocol
-├── scripts/                 # Rust build scripts, i18n sync, version sync, release helpers
-├── third_party/
-│   └── openuu/              # Rust QUIC / Iroh / WebRTC transport engine (`openuu-core`, `openuu-web`)
+│   └── coord/               # Optional self-hosted coordination service (Docker)
+├── shared/                  # Shared configs, 10-language i18n, bot presets & helpers
+├── scripts/                 # Build scripts, i18n sync, version sync & release helpers
+├── third_party/             # Third-party transport core & runtime dependencies
 └── THIRD_PARTY_LICENSES/    # Retained third-party MIT/ISC notices (`NOTICE`)
 ```
 
@@ -104,19 +97,19 @@ Tally/
 
 ## Quick Start & Self-Hosted Configuration
 
-By default, open-source builds leave remote coordination, relay servers, custom CAs, and web console gateways unconfigured (`""`), so LAN discovery, local Watch/Listen/Pi workflows, and direct IP/Tailscale connections work offline with zero external dependencies.
+By default, open-source builds leave remote coordination, relay servers, custom CAs, and web console gateways unconfigured (`""`), so LAN discovery, local Watch/Listen workflows, local knowledge Q&A, and direct IP/Tailscale connections work offline with zero external dependencies.
 
 When building custom distributions or self-hosted deployments, set compile-time environment hooks instead of editing tracked source files:
 
 | Environment Variable | Target | Purpose |
 |---|---|---|
-| `TALLY_COORD_URL` | `openuu-core` | Self-hosted coordination API URL (e.g. `https://coord.example.com`) |
-| `TALLY_RELAY_URL` | `openuu-core` | Self-hosted relay server URL(s), comma-separated |
-| `TALLY_RELAY_AUTH_TOKEN` | `openuu-core` | Bearer auth token for private relay servers |
-| `TALLY_CUSTOM_CA_PEM` | `openuu-core` | Path to a custom root CA PEM file for IP/private-CA endpoints |
-| `TALLY_RELEASES_PAGE` / `TALLY_RELEASES_LIST_API` / `TALLY_LATEST_RELEASE_API` | `openuu-core` / Desktop | Override default GitHub Releases update URLs (`daQzi/tally`) |
-| `TALLY_WEB_GATEWAY` / `TALLY_WEB_CLIENT_URL` | `openuu-web` / Desktop | Browser Web client origin / share link base URL |
-| `TALLY_SPARKLE_PUBLIC_KEY` / `TALLY_SU_FEED_URL` | `apps/macos/Scripts/bundle_app.sh` | Sparkle EdDSA public key & `appcast.xml` feed URL |
+| `TALLY_COORD_URL` | Transport Core | Self-hosted coordination API URL (e.g. `https://coord.example.com`) |
+| `TALLY_RELAY_URL` | Transport Core | Self-hosted relay server URL(s), comma-separated |
+| `TALLY_RELAY_AUTH_TOKEN` | Transport Core | Bearer auth token for private relay servers |
+| `TALLY_CUSTOM_CA_PEM` | Transport Core | Path to a custom root CA PEM file for IP/private-CA endpoints |
+| `TALLY_RELEASES_PAGE` / `TALLY_RELEASES_LIST_API` / `TALLY_LATEST_RELEASE_API` | Transport Core / Desktop | Override default GitHub Releases update URLs (`daQzi/tally`) |
+| `TALLY_WEB_GATEWAY` / `TALLY_WEB_CLIENT_URL` | Web Client / Desktop | Browser Web client origin / share link base URL |
+| `TALLY_SPARKLE_PUBLIC_KEY` / `TALLY_SU_FEED_URL` | `apps/macos/Scripts/bundle_app.sh` | macOS update public key & `appcast.xml` feed URL |
 | `TALLY_KEYSTORE_FILE` / `TALLY_KEYSTORE_PASSWORD` / `TALLY_KEY_ALIAS` / `TALLY_KEY_PASSWORD` | `apps/android` | Android Release APK signing credentials |
 
 See [`server/coord/README.md`](server/coord/README.md) and [`server/coord/docker-compose.example.yml`](server/coord/docker-compose.example.yml) to run your own coordination service with Docker.
@@ -125,7 +118,9 @@ See [`server/coord/README.md`](server/coord/README.md) and [`server/coord/docker
 
 ## Build & Test
 
-### Shared Checks & Rust Transport Core
+### Shared Checks & Verification
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full low-level test suite, contribution workflow, and dependency prerequisites.
 
 ```bash
 # Verify 10-language catalogs and design tokens
@@ -133,21 +128,12 @@ python3 scripts/sync_i18n.py --check
 python3 scripts/sync_version.py --check
 python3 scripts/sync_brushed_reel.py --check
 
-# Run Pi agent tests
-cd shared/pi && npm ci --ignore-scripts --no-audit --no-fund && npm test
-
-# Run Rust transport & Web WASM checks
-cargo test --manifest-path third_party/openuu/Cargo.toml -p openuu-core
-cargo check --manifest-path third_party/openuu/crates/openuu-web/Cargo.toml --target wasm32-unknown-unknown
-
-# Run Web IME input tests
-node --test apps/web/tests/ime-input.test.mjs
-
-# Run Coordinator unit tests (Python 3.11+)
+# Run Web client tests & Coordinator unit tests
+node --test apps/web/tests/ime-input.test.mjs apps/web/tests/browser-stun.test.mjs
 python3 -m unittest discover -s server/coord -p 'test_*.py' -v
 ```
 
-### macOS (`macOS 15.2+`, Universal `arm64 + x86_64`)
+### macOS (`macOS 15.2+`)
 
 ```bash
 ./scripts/build_transport_core.sh --macos-universal
@@ -156,15 +142,15 @@ cd apps/macos
 ./Scripts/bundle_app.sh --release
 ```
 
-### Windows (`x64`, `.NET 8 SDK` + MSVC)
+### Windows (`x64`)
 
 ```powershell
 .\apps\windows\scripts\build.ps1 -Configuration Release -Runtime win-x64
 ```
 
-Optional installer packaging uses `apps/windows/installer/Tally.iss` (Inno Setup 6) or `apps/windows/installer/Tally.nsi` (NSIS).
+Optional installer packaging uses `apps/windows/installer/Tally.iss` or `apps/windows/installer/Tally.nsi`.
 
-### Android (`arm64-v8a`, `JDK 17` + `NDK 28.2.13676358`)
+### Android
 
 ```bash
 ./scripts/build_transport_core.sh --android
@@ -172,7 +158,7 @@ cd apps/android
 ./gradlew testDebugUnitTest assembleDebug --no-daemon
 ```
 
-### iOS (`Xcode` + `Swift 6`, `iOS 17+`)
+### iOS (`iOS 17+`)
 
 ```bash
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
@@ -180,7 +166,7 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 ./apps/ios/scripts/build_ios.sh --unsigned-ipa
 ```
 
-### Web Client (`apps/web/`, WASM + PWA)
+### Web Client (`apps/web/`)
 
 ```bash
 ./scripts/build_web_client.sh

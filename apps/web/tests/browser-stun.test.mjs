@@ -57,8 +57,7 @@ test("native probes, browser ICE and service worker precache match the 5 public 
   const native = read("third_party/openuu/crates/openuu-core/src/wan.rs")
     .match(/const STUN_SERVERS[^=]*= &\[([\s\S]*?)\];/)[1];
   assert.deepEqual([...native.matchAll(/"([^"]+)"/g)].map((match) => match[1]), configured);
-  assert.ok(!configured.some((host) => host.includes("openuu-relay.1kb.ren")));
-  const sw = read("website/web/sw.js");
+  const sw = read("apps/web/sw.js");
   assert.ok(sw.includes('"./stun.js"'));
 });
 

@@ -117,7 +117,7 @@
 "replay.ask_frame" = "Спросить ИИ о кадре";
 "preset.title" = "Сценарии окон";
 "preset.combo_found" = "Найдена частая комбинация";
-"settings.tab.license" = "Лицензия и обновления";
+"settings.tab.license" = "О программе и обновления";
 "update.check.button" = "Проверить обновления";
 "power.benchmark.copy" = "Копировать отчёт о питании";
 "app.name" = "Tally";

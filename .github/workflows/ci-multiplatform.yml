@@ -297,8 +297,8 @@ jobs:
         with:
           node-version: 22
 
-      - name: Test Web text input
-        run: node --test apps/web/tests/ime-input.test.mjs
+      - name: Test Web text input & STUN selector
+        run: node --test apps/web/tests/ime-input.test.mjs apps/web/tests/browser-stun.test.mjs
 
       - uses: dtolnay/rust-toolchain@stable
         with:

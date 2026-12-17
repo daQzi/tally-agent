@@ -676,7 +676,7 @@
   "update.ignore_version": "忽略此版本",
   "update.install_failed": "更新安装失败，请重试。",
   "update.install_now": "立即更新",
-  "update.ios_hint": "iOS 模拟器包可从 Tally 官网获取，商店版将通过 TestFlight / App Store 更新。",
+  "update.ios_hint": "iOS 模拟器包可从 Tally 发布页获取，商店版将通过 TestFlight / App Store 更新。",
   "update.now": "立即更新",
   "update.open_releases": "查看版本下载页",
   "update.package_incompatible": "这个安装包无法更新当前的 Tally。",

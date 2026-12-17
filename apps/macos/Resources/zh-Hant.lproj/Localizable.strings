@@ -117,7 +117,7 @@
 "replay.ask_frame" = "歷史影格 ✨ 問屏";
 "preset.title" = "一鍵場景劇本";
 "preset.combo_found" = "發現高頻組合";
-"settings.tab.license" = "授權與更新";
+"settings.tab.license" = "關於與更新";
 "update.check.button" = "立即檢查更新";
 "power.benchmark.copy" = "複製實測功耗報告";
 "app.name" = "Tally";

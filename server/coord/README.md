@@ -4,7 +4,7 @@ This directory provides the lightweight FastAPI coordination service (`app.py`) 
 
 ## Features
 
-- **Device Code Lookup (`/v1/register`, `/v1/resolve/{code}`, `/v1/resolve-endpoint/{id}`)**: Ed25519 signature verification and zero-knowledge salted PIN proof (`X-OpenUU-Pin-Proof`) with per-IP and per-code rate limiting.
+- **Device Code Lookup (`/v1/register`, `/v1/resolve/{code}`, `/v1/resolve-endpoint/{id}`)**: Ed25519 signature verification and zero-knowledge salted PIN proof with per-IP and per-code rate limiting.
 - **Bootstrap Discovery (`/v1/bootstrap`)**: Advertises your configured coordinator and relay pool URLs.
 - **Blind Push Relay (`/v1/push/*`)**: Forwards client-encrypted notification payloads without inspecting content.
 
@@ -13,7 +13,7 @@ This directory provides the lightweight FastAPI coordination service (`app.py`) 
 | Variable | Description | Example |
 | --- | --- | --- |
 | `COORD_PUBLIC_URL` | Public HTTPS URL of this coordinator | `https://coord.example.com` |
-| `RELAY_PUBLIC_URLS` | Comma-separated public HTTPS URLs of your `iroh-relay` nodes | `https://relay.example.com` |
+| `RELAY_PUBLIC_URLS` | Comma-separated public HTTPS URLs of your relay nodes | `https://relay.example.com` |
 | `COORD_CORS_ORIGINS` | Comma-separated allowed Web Client origins | `https://web.example.com` |
 | `COORD_DIRECT_DOMAINS` | Optional comma-separated direct domains | `` |
 | `COORD_DB_PATH` | SQLite path for device registrations | `/data/coord.sqlite` |

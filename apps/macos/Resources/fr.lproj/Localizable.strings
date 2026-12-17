@@ -117,7 +117,7 @@
 "replay.ask_frame" = "Questionner cette image";
 "preset.title" = "Préréglages de scène";
 "preset.combo_found" = "Combinaison fréquente détectée";
-"settings.tab.license" = "Licence & Mises à jour";
+"settings.tab.license" = "À propos et mises à jour";
 "update.check.button" = "Rechercher des mises à jour";
 "power.benchmark.copy" = "Copier le benchmark";
 "app.name" = "Tally";

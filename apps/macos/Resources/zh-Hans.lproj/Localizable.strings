@@ -117,7 +117,7 @@
 "replay.ask_frame" = "历史帧 ✨ 问屏";
 "preset.title" = "一键场景剧本";
 "preset.combo_found" = "发现高频组合";
-"settings.tab.license" = "授权与更新";
+"settings.tab.license" = "关于与更新";
 "update.check.button" = "立即检查更新";
 "power.benchmark.copy" = "复制实测功耗报告";
 "app.name" = "Tally";
@@ -181,7 +181,7 @@
 "update.ready_install" = "安装包已就绪";
 "update.failed" = "检查更新失败：%@";
 "update.open_releases" = "查看版本下载页";
-"update.ios_hint" = "iOS 模拟器包可从 Tally 官网获取，商店版将通过 TestFlight / App Store 更新。";
+"update.ios_hint" = "iOS 模拟器包可从 Tally 发布页获取，商店版将通过 TestFlight / App Store 更新。";
 "diag.btn_auto_balanced" = "恢复智能自动均衡";
 "diag.btn_copy_proxy_ai" = "复制代理分流 AI 提示词";
 "diag.btn_copy_proxy_rules" = "复制直连规则片段";

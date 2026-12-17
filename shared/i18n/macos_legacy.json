@@ -1416,16 +1416,16 @@
     "ru": "Найдена частая комбинация"
   },
   "settings.tab.license": {
-    "en": "License & Updates",
-    "zh-Hans": "授权与更新",
-    "zh-Hant": "授權與更新",
-    "ja": "ライセンスと更新",
-    "ko": "라이선스 및 업데이트",
-    "de": "Lizenz & Updates",
-    "es": "Licencia y Actualizaciones",
-    "fr": "Licence & Mises à jour",
-    "pt-BR": "Licença e Atualizações",
-    "ru": "Лицензия и обновления"
+    "en": "About & Updates",
+    "zh-Hans": "关于与更新",
+    "zh-Hant": "關於與更新",
+    "ja": "アプリ情報と更新",
+    "ko": "정보 및 업데이트",
+    "de": "Über & Updates",
+    "es": "Acerca de y actualizaciones",
+    "fr": "À propos et mises à jour",
+    "pt-BR": "Sobre e atualizações",
+    "ru": "О программе и обновления"
   },
   "update.check.button": {
     "en": "Check for Updates",

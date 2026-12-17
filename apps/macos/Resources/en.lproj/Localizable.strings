@@ -117,7 +117,7 @@
 "replay.ask_frame" = "Visual Ask on Frame";
 "preset.title" = "Scene Presets";
 "preset.combo_found" = "Frequent Combo Discovered";
-"settings.tab.license" = "License & Updates";
+"settings.tab.license" = "About & Updates";
 "update.check.button" = "Check for Updates";
 "power.benchmark.copy" = "Copy Power Benchmark";
 "app.name" = "Tally";

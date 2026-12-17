@@ -117,7 +117,7 @@
 "replay.ask_frame" = "Preguntar sobre este cuadro";
 "preset.title" = "Escenas rápidas";
 "preset.combo_found" = "Combinación frecuente detectada";
-"settings.tab.license" = "Licencia y Actualizaciones";
+"settings.tab.license" = "Acerca de y actualizaciones";
 "update.check.button" = "Buscar actualizaciones";
 "power.benchmark.copy" = "Copiar informe de consumo";
 "app.name" = "Tally";

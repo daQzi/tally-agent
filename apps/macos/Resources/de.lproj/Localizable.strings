@@ -117,7 +117,7 @@
 "replay.ask_frame" = "KI zu Frame fragen";
 "preset.title" = "Szenen-Presets";
 "preset.combo_found" = "Häufige Kombination erkannt";
-"settings.tab.license" = "Lizenz & Updates";
+"settings.tab.license" = "Über & Updates";
 "update.check.button" = "Nach Updates suchen";
 "power.benchmark.copy" = "Energie-Benchmark kopieren";
 "app.name" = "Tally";

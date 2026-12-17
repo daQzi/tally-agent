@@ -117,7 +117,7 @@
 "replay.ask_frame" = "과거 프레임 ✨ 질문";
 "preset.title" = "원클릭 씬 프리셋";
 "preset.combo_found" = "자주 쓰는 창 조합 발견";
-"settings.tab.license" = "라이선스 및 업데이트";
+"settings.tab.license" = "정보 및 업데이트";
 "update.check.button" = "업데이트 확인";
 "power.benchmark.copy" = "전력 벤치마크 복사";
 "app.name" = "Tally";

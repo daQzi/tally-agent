@@ -117,7 +117,7 @@
 "replay.ask_frame" = "過去フレーム ✨ 質問";
 "preset.title" = "シーンプリセット";
 "preset.combo_found" = "よく使う組み合わせを検出";
-"settings.tab.license" = "ライセンスと更新";
+"settings.tab.license" = "アプリ情報と更新";
 "update.check.button" = "アップデートを確認";
 "power.benchmark.copy" = "消費電力レポートをコピー";
 "app.name" = "Tally";
