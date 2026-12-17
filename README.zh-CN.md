@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/i18n-10%20Languages-4A4E52?style=flat-square" alt="10 Languages" />
 </p>
 
-[English](README.md) · [项目主页](https://tally.code1024.cc) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md)
+[English](README.md) · [项目主页](https://tally.code1024.cc) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md) · [微信交流](#微信交流)
 
 </div>
 
@@ -164,6 +164,17 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 ./apps/ios/scripts/build_ios.sh --simulator
 ./apps/ios/scripts/build_ios.sh --unsigned-ipa
 ```
+
+---
+
+## 微信交流
+
+<p align="center">
+  <a href="assets/wechat-qr.png">
+    <img src="assets/wechat-qr.png" alt="Tally 微信交流二维码" width="220" />
+  </a>
+</p>
+<p align="center">欢迎用微信扫码，交流 Tally 的使用心得和建议。</p>
 
 ---
 

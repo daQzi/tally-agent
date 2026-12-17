@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/i18n-10%20Languages-4A4E52?style=flat-square" alt="10 Languages" />
 </p>
 
-[简体中文](README.zh-CN.md) · [Website](https://tally.code1024.cc) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[简体中文](README.zh-CN.md) · [Website](https://tally.code1024.cc) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [WeChat](#wechat)
 
 </div>
 
@@ -164,6 +164,17 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 ./apps/ios/scripts/build_ios.sh --simulator
 ./apps/ios/scripts/build_ios.sh --unsigned-ipa
 ```
+
+---
+
+## WeChat
+
+<p align="center">
+  <a href="assets/wechat-qr.png">
+    <img src="assets/wechat-qr.png" alt="Tally WeChat QR code" width="220" />
+  </a>
+</p>
+<p align="center">Scan with WeChat to discuss Tally.</p>
 
 ---
 
