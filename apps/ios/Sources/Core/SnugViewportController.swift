@@ -93,9 +93,18 @@ public final class SnugViewportController {
         return markers.contains { low.contains($0) }
     }
 
+    private var hostID = ""
+    private var hostKey: String { hostID.isEmpty ? Self.enabledKey : Self.enabledKey + "." + hostID }
+
+    func selectHost(_ id: String) {
+        hostID = id
+        let defaults = UserDefaults.standard
+        spec.enabled = defaults.object(forKey: hostKey) as? Bool ?? defaults.object(forKey: Self.enabledKey) as? Bool ?? true
+    }
+
     public func toggleEnabled() {
         spec.enabled.toggle()
-        UserDefaults.standard.set(spec.enabled, forKey: Self.enabledKey)
+        UserDefaults.standard.set(spec.enabled, forKey: hostKey)
     }
 
     public func setDensity(_ preset: SnugDensityPreset) -> Int {
@@ -135,7 +144,7 @@ public final class SnugViewportController {
 
     public func disableForRestore() {
         spec.enabled = false
-        UserDefaults.standard.set(false, forKey: Self.enabledKey)
+        UserDefaults.standard.set(false, forKey: hostKey)
     }
 }
 

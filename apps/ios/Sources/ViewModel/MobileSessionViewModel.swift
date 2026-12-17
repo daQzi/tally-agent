@@ -267,6 +267,42 @@ public final class MobileSessionViewModel {
     private static let touchModePrefKey = "dingpin.touch.mode"
     private static let bezelModePrefKey = "dingpin.remote.bezel_mode"
     private static let fullDesktopViewModePrefKey = "dingpin.remote.full_desktop_view_mode"
+    private(set) var supportsVirtualDisplay = true
+    private(set) var lastWatchSync: Date?
+    private var notifiedEvents: [String] = []
+    private var awaitingAlerts: [RemoteWatchAlertPush] = []
+
+    private func stillUnread(_ push: RemoteWatchAlertPush) -> Bool {
+        guard watchedPins.contains(where: { $0.id == push.pinId }), let rule = watchRules[push.pinId] else { return false }
+        let keys = [push.alertId, "wa-" + push.alertId, "wr-" + push.alertId]
+        return rule.timelineItems.contains { keys.contains($0.id) && $0.unread == true }
+            || rule.live?.bot?.pending.contains { keys.contains($0.id) } == true
+    }
+
+    private func reconcileAlerts() {
+        if let alert = inAppWatchAlert, !stillUnread(alert) { inAppWatchAlert = nil }
+        for push in awaitingAlerts where stillUnread(push) {
+            inAppWatchAlert = push
+            deliverLocalAlertNotification(push)
+        }
+        awaitingAlerts.removeAll()
+    }
+
+    private var displayPreferenceKey: String {
+        let id = bookStore.lastDeviceID
+        return Self.virtualDisplayPrefKey + (id.isEmpty ? "" : "." + id)
+    }
+    var displayMode: String {
+        if !snugController.spec.enabled { return "original" }
+        return supportsVirtualDisplay && virtualDisplayEnabled ? "dedicated" : "fit"
+    }
+    func setDisplayMode(_ mode: String) {
+        guard allowControl, connectionPhase.isConnected else { return }
+        if snugController.spec.enabled != (mode != "original") { snugController.toggleEnabled() }
+        toggleVirtualDisplayAdapt(mode == "dedicated")
+        if route == .remote { syncSnugViewport(forceRestoreAll: mode == "original") }
+    }
+
     private static let virtualDisplayPrefKey = "dingpin.remote.use_virtual_display_v2"
     private static let updateChannelPrefKey = "dingpin.update.channel"
     private static let requiredUpdatePrefKey = "dingpin.update.required"
@@ -769,7 +805,9 @@ public final class MobileSessionViewModel {
         audioPlayer.stop()
         layoutWait?.cancel()
         videoStage = .waiting
-        videoPipeline.resetForWindow(0)
+        pendingVisit = nil
+        videoSelection &+= 1
+        videoPipeline.resetForWindow(0, selection: videoSelection)
 
         connectionPhase = .idle
         if wasConnected { connectionSource = "" }
@@ -786,6 +824,9 @@ public final class MobileSessionViewModel {
             otherUnread[bookStore.lastDeviceID] = watchedPins.reduce(0) { $0 + ($1.unreadAlertCount ?? 0) }
         }
         watchedPins = []
+        lastWatchSync = nil
+        awaitingAlerts.removeAll()
+        inAppWatchAlert = nil
         studio = nil
         follows = nil
         pinThumbnails = [:]
@@ -894,38 +935,22 @@ public final class MobileSessionViewModel {
     func markVisibleRead(_ rows: [InboxRow]) {
         guard allowControl, follows != nil else { return }
         for (pin, entries) in Dictionary(grouping: rows, by: { $0.pin.id }) {
-            let ids = entries.compactMap { $0.entry?.id }
-            if !ids.isEmpty {
-                sendExt("workspace_read_items", payload: ["pinId": pin, "botId": watchRules[pin]?.live?.bot?.id ?? "", "entryIds": ids])
-            } else {
-                sendExt("workspace_read", payload: ["pinId": pin])
-            }
+            sendReadItems(pin, ids: entries.compactMap { $0.entry?.id })
+        }
+    }
+
+    private func sendReadItems(_ pin: String, ids: [String]) {
+        for batch in WorkspaceRead.batches(ids) {
+            sendExt("workspace_read_items", payload: ["pinId": pin, "botId": watchRules[pin]?.live?.bot?.id ?? "", "entryIds": batch])
         }
     }
 
     func markPinAllRead(_ pinId: String) {
         guard allowControl, follows != nil else { return }
         let rule = watchRules[pinId]
-        var seen = Set<String>()
-        var ids: [String] = []
-        for entry in rule?.live?.bot?.pending ?? [] {
-            if seen.insert(entry.id).inserted { ids.append(entry.id) }
-        }
-        for item in rule?.timelineItems ?? [] where item.unread == true {
-            if seen.insert(item.id).inserted { ids.append(item.id) }
-        }
-        if !ids.isEmpty {
-            sendExt("workspace_read_items", payload: ["pinId": pinId, "botId": rule?.live?.bot?.id ?? "", "entryIds": ids])
-        } else {
-            sendExt("workspace_read", payload: ["pinId": pinId])
-        }
-    }
-
-    private func hasUnreadAlerts(_ pin: CompanionPinSummary) -> Bool {
-        if (pin.unreadAlertCount ?? 0) > 0 { return true }
-        let rule = watchRules[pin.id]
-        if !(rule?.live?.bot?.pending.isEmpty ?? true) { return true }
-        return rule?.timelineItems.contains(where: { $0.unread == true }) == true
+        let pending = rule?.live?.bot?.pending.map(\.id) ?? []
+        let timeline = rule?.timelineItems.filter { $0.unread == true }.map(\.id) ?? []
+        sendReadItems(pinId, ids: pending + timeline)
     }
 
     func markEntryRead(_ pinId: String, entryID: String) {
@@ -947,7 +972,19 @@ public final class MobileSessionViewModel {
         selectedPinDetailID = nil
     }
 
-    private var pendingVisit: (pin: String, window: UInt32, bot: String, event: String)?
+    private var videoSelection: UInt64 = 0
+    private var pendingVisit: WorkspaceRead?
+
+    private func validVisit(_ visit: WorkspaceRead, pin: String?, window: UInt32) -> Bool {
+        guard let rule = watchRules[visit.pin], watchedPins.contains(where: { $0.id == visit.pin && $0.windowId == window }) else { return false }
+        let bot = rule.live?.bot
+        let pending = bot?.pending.contains { $0.id == visit.event } == true
+        let unread = pending || rule.timelineItems.contains { $0.id == visit.event && $0.unread == true }
+        return visit.matches(host: bookStore.lastDeviceID, pin: pin, window: window,
+                             control: connectionPhase.isConnected && allowControl && !hostScreenLocked,
+                             unread: unread, bot: pending ? bot?.id : nil)
+    }
+
     public func openWatchedPinRemote(_ pin: CompanionPinSummary, entryID: String? = nil) {
         selectedPinDetailID = nil
         if pin.isFullDesktop == true {
@@ -957,14 +994,13 @@ public final class MobileSessionViewModel {
 
         awaitRemoteWindow(RemoteWindowTarget(bundleID: pin.bundleID, windowID: pin.windowId ?? 0),
                           title: pin.title.isEmpty ? pin.appName : pin.title, pinID: pin.id)
-        if let entryID, allowControl, let id = pin.windowId, id != 0, let bot = watchRules[pin.id]?.live?.bot,
-           !bot.id.isEmpty, bot.pending.contains(where: { $0.id == entryID }) {
-            pendingVisit = (pin.id, id, bot.id, entryID)
+        if let entryID, let id = pin.windowId {
+            let bot = watchRules[pin.id]?.live?.bot
+            let visit = WorkspaceRead(host: bookStore.lastDeviceID, pin: pin.id, window: id,
+                                      bot: bot?.pending.contains { $0.id == entryID } == true ? bot?.id : nil, event: entryID)
+            if validVisit(visit, pin: pin.id, window: id) { pendingVisit = visit }
         }
-        if allowControl && hasUnreadAlerts(pin) {
-            markPinAllRead(pin.id)
-        }
-        let wantVD = virtualDisplayEnabled
+        let wantVD = displayMode == "dedicated" && allowControl
         sendExt("start_watch_pin_remote", payload: ["pinId": pin.id, "useVirtualDisplay": wantVD])
         if (pin.windowId ?? 0) == 0 && !remoteApps.contains(where: { $0.bundle_id == pin.bundleID && !($0.windows ?? []).isEmpty }) {
             bridge?.requestAppList(includeInstalled: false)
@@ -976,13 +1012,10 @@ public final class MobileSessionViewModel {
     public func toggleVirtualDisplayAdapt(_ enabled: Bool? = nil) {
         let next = enabled ?? !virtualDisplayEnabled
         virtualDisplayEnabled = next
-        UserDefaults.standard.set(next, forKey: Self.virtualDisplayPrefKey)
-        if connectionPhase.isConnected {
+        UserDefaults.standard.set(next, forKey: displayPreferenceKey)
+        if connectionPhase.isConnected && allowControl && route == .remote {
             sendExt("adapt_config", payload: ["useVirtualDisplay": next])
         }
-        var updated = activeAdaptState
-        updated.useVirtualDisplay = next
-        activeAdaptState = updated
     }
 
     public func requestRestoreAllHostWindows() {
@@ -1338,7 +1371,7 @@ public final class MobileSessionViewModel {
         activeAdaptState = .empty
         activeAdaptState.pinId = pinID
         activeAdaptState.bundleId = target.bundleID
-        activeAdaptState.useVirtualDisplay = virtualDisplayEnabled && target.windowID != DingPinLinkConstants.fullDesktopWindowID
+        activeAdaptState.useVirtualDisplay = displayMode == "dedicated" && target.windowID != DingPinLinkConstants.fullDesktopWindowID
         route = .remote
         setActiveRemoteWindow(0)
         windowTopology = []
@@ -1368,7 +1401,8 @@ public final class MobileSessionViewModel {
         videoTelemetry = VideoTelemetry()
         layoutWait?.cancel()
         videoStage = .waiting
-        videoPipeline.resetForWindow(windowID)
+        videoSelection &+= 1
+        videoPipeline.resetForWindow(windowID, selection: videoSelection)
         activeWindowId = windowID
         if windowID != 0 { bridge?.requestKeyframe(windowID: windowID) }
     }
@@ -1455,14 +1489,12 @@ public final class MobileSessionViewModel {
         }) { openWatchedPinRemote(pin); return }
         guard allowControl || (app.is_installed_only != true && windowID != 0) else { return }
         selectedPinDetailID = nil
-        if allowControl {
-            for watched in watchedPins where watched.bundleID.caseInsensitiveCompare(app.bundle_id) == .orderedSame && hasUnreadAlerts(watched) {
-                markPinAllRead(watched.id)
-            }
-        }
         awaitRemoteWindow(RemoteWindowTarget(bundleID: app.bundle_id, windowID: windowID), title: app.name)
         if app.is_installed_only == true || windowID == 0 {
             performAppAction(action: 0, bundleID: app.bundle_id, pid: app.pid, windowID: windowID)
+        }
+        if allowControl && supportsVirtualDisplay {
+            sendExt("adapt_config", payload: ["useVirtualDisplay": displayMode == "dedicated"])
         }
         bridge?.startRemoteSession(bundleID: app.bundle_id, windowID: windowID)
         bridge?.sendStreamQuality(preset: streamQualityPreset, disableHEVC: hevcFailedThisSession)
@@ -1876,10 +1908,14 @@ public final class MobileSessionViewModel {
         videoStage = .ready
         if let visit = self.pendingVisit {
             self.pendingVisit = nil
-            if self.route == .remote, self.allowControl, id == visit.window, self.activeAdaptState.pinId == visit.pin,
-               let bot = self.watchRules[visit.pin]?.live?.bot, bot.id == visit.bot,
-               bot.pending.contains(where: { $0.id == visit.event }) {
-                self.updateLiveTask(visit.pin, "botHandle", value: visit.bot, name: visit.event)
+            if validVisit(visit, pin: activeAdaptState.pinId, window: id) {
+                if follows != nil {
+                    sendReadItems(visit.pin, ids: [visit.event])
+                } else if let bot = visit.bot {
+                    updateLiveTask(visit.pin, "botHandle", value: bot, name: visit.event)
+                } else {
+                    sendExt("workspace_read_item", payload: ["pinId": visit.pin, "entryId": visit.event])
+                }
             }
         }
         if let app = self.currentApp, app.windows?.contains(where: { $0.id == id }) == true {
@@ -1888,9 +1924,9 @@ public final class MobileSessionViewModel {
     }
 
     private func setupMediaCallbacks() {
-        videoPipeline.onVideoStage = { [weak self] id, stage in
+        videoPipeline.onVideoStage = { [weak self] id, stage, selection in
             Task { @MainActor [weak self] in
-                guard let self, self.activeWindowId == id else { return }
+                guard let self, self.videoSelection == selection, self.activeWindowId == id else { return }
                 if stage == .waiting && [.recovering, .failed, .inTransit].contains(self.videoStage) { return }
                 if stage == .ready { self.firstPicture(id) }
                 else { self.layoutWait?.cancel(); self.videoStage = stage }
@@ -1935,6 +1971,10 @@ public final class MobileSessionViewModel {
                 route = .home
             }
             recordSuccessfulConnection(alias: resolvedAlias)
+            supportsVirtualDisplay = true
+            snugController.selectHost(bookStore.lastDeviceID)
+            virtualDisplayEnabled = UserDefaults.standard.object(forKey: displayPreferenceKey) as? Bool
+                ?? UserDefaults.standard.object(forKey: Self.virtualDisplayPrefKey) as? Bool ?? true
             requestSnapshot()
             startSnapshotPolling()
         } else if raw.hasPrefix("disconnected") || raw.hasPrefix("closed") {
@@ -2113,7 +2153,10 @@ public final class MobileSessionViewModel {
             case "recovering", "failed":
                 layoutWait?.cancel()
                 videoStage = response["state"] as? String == "failed" ? .failed : .recovering
-                videoPipeline.resetForWindow(activeWindowId)
+                if videoStage == .failed { pendingVisit = nil }
+                layoutWait?.cancel()
+                videoSelection &+= 1
+                videoPipeline.resetForWindow(activeWindowId, selection: videoSelection)
             case "streaming" where [.waiting, .recovering, .failed].contains(videoStage):
                 let resuming = videoStage != .waiting
                 videoStage = .inTransit
@@ -2149,6 +2192,8 @@ public final class MobileSessionViewModel {
         case "watch_pins_snapshot":
             if let snap = try? decoder.decode(DingPinPinsSnapshotExt.self, from: data) {
                 if !snap.allowControl || snap.hostScreenLocked { studio = nil }
+                supportsVirtualDisplay = snap.supportsVirtualDisplay ?? true
+                lastWatchSync = Date()
                 allowControl = snap.allowControl
                 follows = snap.follows
                 watchedPins = snap.pins.filter { ($0.sourceKind ?? "window") == "window" && $0.isFullDesktop != true }
@@ -2159,8 +2204,10 @@ public final class MobileSessionViewModel {
                 workspaceDrafts = workspaceDrafts.filter { snap.watchRules[$0.key] != nil }
                 workspaceSkills = workspaceSkills.filter { snap.watchRules[$0.key] != nil }
                 watchRules = snap.watchRules
+                reconcileAlerts()
                 otherUnread[bookStore.lastDeviceID] = nil
                 hostScreenLocked = snap.hostScreenLocked
+                if let visit = pendingVisit, !validVisit(visit, pin: visit.pin, window: visit.window) { pendingVisit = nil }
                 offerStudioEnrollment()
                 keepAwakeActive = snap.keepAwakeActive
                 resolveWatchNotification()
@@ -2198,8 +2245,13 @@ public final class MobileSessionViewModel {
 
         case "watch_alert_push":
             if let push = try? decoder.decode(RemoteWatchAlertPush.self, from: data) {
-                inAppWatchAlert = push
-                deliverLocalAlertNotification(push)
+                let key = "\(bookStore.lastDeviceID):\(push.pinId):\(push.alertId)"
+                guard !push.alertId.isEmpty, !notifiedEvents.contains(key) else { return }
+                notifiedEvents.append(key)
+                if notifiedEvents.count > 512 { notifiedEvents.removeFirst() }
+                if awaitingAlerts.count == 120 { awaitingAlerts.removeFirst() }
+                awaitingAlerts.append(push)
+                requestSnapshot()
             }
 
         case "listen_state":
@@ -2222,11 +2274,11 @@ public final class MobileSessionViewModel {
                     ?? windowTopology.first(where: { $0.window_id == activeWindowId })?.bundle_id
                 if let selectedBundle, !selectedBundle.isEmpty,
                    selectedBundle.caseInsensitiveCompare(ext.bundleId) != .orderedSame { return }
-                activeAdaptState = ext
-                if ext.bundleId != DingPinLinkConstants.fullDesktopBundleID {
-                    virtualDisplayEnabled = ext.useVirtualDisplay
-                    UserDefaults.standard.set(ext.useVirtualDisplay, forKey: Self.virtualDisplayPrefKey)
+                if allowControl, displayMode == "dedicated", activeAdaptState.useVirtualDisplay, !ext.useVirtualDisplay,
+                   ext.bundleId != DingPinLinkConstants.fullDesktopBundleID, route == .remote {
+                    showToast(L10nStore.shared.t("settings.fallback"))
                 }
+                activeAdaptState = ext
                 if let name = watchedPins.first(where: { $0.id == ext.pinId })?.appName,
                    hostName.isEmpty {
                     hostName = name
@@ -2250,7 +2302,7 @@ public final class MobileSessionViewModel {
         content.body = alert.summary
         content.userInfo = ["deviceID": bookStore.lastDeviceID, "pinID": alert.pinId, "alertID": alert.alertId]
         content.sound = .default
-        let req = UNNotificationRequest(identifier: "watch-\(alert.alertId)", content: content, trigger: nil)
+        let req = UNNotificationRequest(identifier: "watch-\(bookStore.lastDeviceID)-\(alert.pinId)-\(alert.alertId)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
     }
 

@@ -64,7 +64,7 @@ object WatchAlertNotifier {
 
         val pendingIntent = PendingIntent.getActivity(
             context,
-            alert.alertId.hashCode(),
+            "$deviceId:${alert.pinId}:${alert.alertId}".hashCode(),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -93,7 +93,7 @@ object WatchAlertNotifier {
         }
 
         runCatching {
-            NotificationManagerCompat.from(context).notify(alert.alertId.hashCode(), builder.build())
+            NotificationManagerCompat.from(context).notify("$deviceId:${alert.pinId}:${alert.alertId}".hashCode(), builder.build())
         }
     }
 

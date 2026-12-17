@@ -721,6 +721,13 @@
 "settings.group_remote" = "Controle remoto";
 "settings.group_general" = "Geral";
 "settings.group_about" = "Sobre";
+"settings.layout" = "Layout da janela";
+"settings.dedicated" = "Tela dedicada";
+"settings.fit" = "Ajustar na tela original";
+"settings.original" = "Manter layout original";
+"settings.fallback" = "Tela dedicada indisponível. Layout mantido.";
+"settings.synced" = "Última sincronização";
+"settings.offline" = "Offline · Atualiza ao reconectar";
 "settings.vd_title" = "Isolamento em tela virtual";
 "settings.vd_sub" = "Mantém a área de trabalho principal intacta e restaura janelas ao sair.";
 "settings.restore_windows_title" = "Restaurar tamanho das janelas";

@@ -721,6 +721,13 @@
 "settings.group_remote" = "远控体验";
 "settings.group_general" = "通用";
 "settings.group_about" = "关于";
+"settings.layout" = "窗口布局";
+"settings.dedicated" = "专属屏幕";
+"settings.fit" = "原屏自适应";
+"settings.original" = "保持原布局";
+"settings.fallback" = "无法创建专属屏幕，已保留原布局。";
+"settings.synced" = "最后同步";
+"settings.offline" = "已断线，重连后补看提醒";
 "settings.vd_title" = "虚拟屏无感隔离";
 "settings.vd_sub" = "电脑主屏不乱跳，退出自动还原尺寸";
 "settings.restore_windows_title" = "一键还原电脑窗口尺寸";

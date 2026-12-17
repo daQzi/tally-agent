@@ -721,6 +721,13 @@
 "settings.group_remote" = "Fernsteuerung";
 "settings.group_general" = "Allgemein";
 "settings.group_about" = "Über";
+"settings.layout" = "Fensterlayout";
+"settings.dedicated" = "Eigener Bildschirm";
+"settings.fit" = "Auf aktuellem Bildschirm anpassen";
+"settings.original" = "Layout beibehalten";
+"settings.fallback" = "Eigener Bildschirm nicht verfügbar. Layout bleibt erhalten.";
+"settings.synced" = "Letzte Synchronisierung";
+"settings.offline" = "Offline · Aktualisierung nach Verbindung";
 "settings.vd_title" = "Virtueller Bildschirm-Schutz";
 "settings.vd_sub" = "Hält den Hauptbildschirm ruhig und stellt Fenster beim Beenden wieder her.";
 "settings.restore_windows_title" = "PC-Fenstergrößen wiederherstellen";

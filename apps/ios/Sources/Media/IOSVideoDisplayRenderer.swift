@@ -30,7 +30,8 @@ public final class IOSVideoPipeline: @unchecked Sendable {
     private var lastHeight: Int = 0
 
     var onTelemetryUpdate: ((UInt32, VideoTelemetry) -> Void)?
-    var onVideoStage: ((UInt32, RemoteVideoStage) -> Void)?
+    private var selection: UInt64 = 0
+    var onVideoStage: ((UInt32, RemoteVideoStage, UInt64) -> Void)?
     public var onHevcFailure: ((UInt32) -> Void)?
     public var onNeedKeyframe: ((UInt32) -> Void)?
 
@@ -82,9 +83,10 @@ public final class IOSVideoPipeline: @unchecked Sendable {
         }
     }
 
-    public func resetForWindow(_ windowID: UInt32) {
+    public func resetForWindow(_ windowID: UInt32, selection: UInt64 = 0) {
         decodeQueue.async { [weak self] in
             guard let self else { return }
+            self.selection = selection
             self.beginStartup(windowID: windowID)
             self.formatDescription = nil
             self.cachedSPS = nil
@@ -116,7 +118,7 @@ public final class IOSVideoPipeline: @unchecked Sendable {
         lastKeyframeRequestAt = 0
         guard windowID != 0 else { return }
         let generation = startup.generation
-        onVideoStage?(windowID, .waiting)
+        onVideoStage?(windowID, .waiting, selection)
         decodeQueue.asyncAfter(deadline: .now() + .milliseconds(650)) { [weak self] in
             guard let self, self.displayLayer != nil, self.startup.needsEarlyProbe(generation: generation) else { return }
             self.requestKeyframeThrottled(windowID)
@@ -128,7 +130,7 @@ public final class IOSVideoPipeline: @unchecked Sendable {
                     guard self.startup.shouldRetry(generation: generation, observesDisplay: true) else { return }
                     if layer.isReadyForDisplay, self.startup.markReady(generation: generation, at: DispatchTime.now().uptimeNanoseconds) {
                         self.stopMonitoringDisplayReady()
-                        self.onVideoStage?(windowID, .ready)
+                        self.onVideoStage?(windowID, .ready, self.selection)
                         return
                     }
                 } else if !self.startup.shouldRetry(generation: generation, observesDisplay: false) { return }
@@ -155,7 +157,7 @@ public final class IOSVideoPipeline: @unchecked Sendable {
                       self.startup.markReady(generation: generation, at: DispatchTime.now().uptimeNanoseconds)
                 else { return }
                 self.stopMonitoringDisplayReady()
-                self.onVideoStage?(self.startup.windowID, .ready)
+                self.onVideoStage?(self.startup.windowID, .ready, self.selection)
                 self.log.info("First picture ready window=\(self.startup.windowID) attempt=\(generation) elapsed_ms=\(self.startup.ready ?? 0)")
             }
         }
@@ -173,7 +175,7 @@ public final class IOSVideoPipeline: @unchecked Sendable {
             windowID: packet.windowID, keyframe: isKeyframe, at: DispatchTime.now().uptimeNanoseconds
         )
         if first {
-            onVideoStage?(packet.windowID, .decoding)
+            onVideoStage?(packet.windowID, .decoding, selection)
             log.info("First packet received window=\(packet.windowID) attempt=\(self.startup.generation) elapsed_ms=\(self.startup.firstPacket ?? 0) keyframe=\(isKeyframe)")
         }
         guard usable else {
@@ -343,7 +345,7 @@ public final class IOSVideoPipeline: @unchecked Sendable {
         }
         if layer.status == .rendering { hevcFailures = 0 }
         layer.enqueue(readySample)
-        if #unavailable(iOS 17.4), firstSample { onVideoStage?(packet.windowID, .ready) }
+        if #unavailable(iOS 17.4), firstSample { onVideoStage?(packet.windowID, .ready, selection) }
 
         let resized = Int(packet.width) != lastWidth || Int(packet.height) != lastHeight
         if packet.width > 0 { self.lastWidth = Int(packet.width) }

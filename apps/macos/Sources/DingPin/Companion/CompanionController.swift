@@ -90,6 +90,12 @@ public final class CompanionController {
     private var openuuPendingDroppedFiles: [UInt32: [URL]] = [:]
     private var openuuPendingDropTasks: [UInt32: Task<Void, Never>] = [:]
     private var openuuActiveWatchPinID: UUID?
+    // A remote focus change also fires NSWorkspace.didActivateApplicationNotification.
+    func isRemoteFocus(_ bundleID: String) -> Bool {
+        guard openuuClientConnected, let active = openuuActiveBundleID else { return false }
+        return active == MultiWindowCaptureManager.fullDesktopBundleID || active.caseInsensitiveCompare(bundleID) == .orderedSame
+    }
+
     private var openuuActiveBundleID: String? {
         didSet { previewTask?.cancel() }
     }
@@ -3099,7 +3105,8 @@ public final class CompanionController {
         let timelineItems: [OpenUUWatchTimelineDTO]
     }
 
-    private struct OpenUUPinsSnapshotExt: Codable {
+    private struct OpenUUPinsSnapshotExt: Encodable {
+        let supportsVirtualDisplay = true
         let allowControl: Bool
         let pins: [CompanionPinSummary]
         let follows: [FollowStatus]
@@ -3296,7 +3303,8 @@ public final class CompanionController {
         _ = bridge.setDirectOnly(directOnlyNoRelay)
 
         capManager.virtualDisplayManager = openuuVirtualDisplay
-        capManager.useVirtualDisplayMode = true
+        dedicatedDisplayFailed = false
+        capManager.useVirtualDisplayMode = allowControl
         capManager.dynamicResolutionEnabled = true
         capManager.targetFPS = 45
 
@@ -3606,6 +3614,18 @@ public final class CompanionController {
         }
     }
 
+    private var dedicatedDisplayFailed = false
+
+    private func prepareDedicatedDisplay() async {
+        let ready = await openuuVirtualDisplay.ensureVirtualDisplayReady(preferredLogicalSize: lastMobileVirtualDisplaySize)
+        guard !Task.isCancelled else { return }
+        dedicatedDisplayFailed = !ready
+        openuuCaptureManager?.useVirtualDisplayMode = ready
+        guard ready else { return }
+        openuuInjector.setVirtualDisplayID(openuuVirtualDisplay.displayID)
+        privacyCurtainManager.updateExcludedVirtualDisplay(openuuVirtualDisplay.displayID)
+    }
+
     private func pushOpenUUAdaptState(for session: PinSession?) {
         guard openuuClientConnected, let bridge = openuuBridge else { return }
         let useVD = openuuCaptureManager?.useVirtualDisplayMode ?? false
@@ -3851,17 +3871,12 @@ public final class CompanionController {
                 openuuActiveWatchPinID = matchedSession?.id
                 openuuActiveBundleID = bid
                 openuuInjector.magneticSnapEnabled = true
-                pushOpenUUAdaptState(for: matchedSession)
-                if openuuCaptureManager?.useVirtualDisplayMode == true {
-                    _ = await openuuVirtualDisplay.ensureVirtualDisplayReady(
-                        preferredLogicalSize: lastMobileVirtualDisplaySize
-                    )
+                if allowControl && openuuCaptureManager?.useVirtualDisplayMode == true {
+                    await prepareDedicatedDisplay()
                     guard !Task.isCancelled else { return }
-                    openuuInjector.setVirtualDisplayID(openuuVirtualDisplay.displayID)
-                    privacyCurtainManager.updateExcludedVirtualDisplay(openuuVirtualDisplay.displayID)
                 }
+                pushOpenUUAdaptState(for: matchedSession)
                 await openuuCaptureManager?.addSharedApp(bundleID: bid, requestedWindowID: evt.window_id ?? 0)
-                appState?.acknowledgeUnreadAlerts(forBundleID: bid, pinID: matchedSession?.id)
                 refreshOpenUUDiagState()
             }
 
@@ -3898,6 +3913,7 @@ public final class CompanionController {
             guard allowControl else { return }
             let targetID = evt.target_window_id ?? 0
             let changesWindow = evt.enabled == true && evt.force_restore_all != true
+            if changesWindow && dedicatedDisplayFailed { return }
             if changesWindow && openuuCaptureManager?.acceptsMobileViewport(windowID: targetID) != true { return }
             if evt.force_restore_all == true {
                 lastMobileVirtualDisplaySize = nil
@@ -4441,18 +4457,16 @@ public final class CompanionController {
         case "adapt_config":
             guard allowControl else { return }
             let wantVD = incoming?.useVirtualDisplay ?? !(openuuCaptureManager?.useVirtualDisplayMode ?? false)
+            if !dedicatedDisplayFailed, openuuCaptureManager?.useVirtualDisplayMode == wantVD,
+               openuuVirtualDisplay.isActive == wantVD { return }
+            dedicatedDisplayFailed = false
             openuuCaptureManager?.useVirtualDisplayMode = wantVD
             openuuCaptureManager?.isRelocationPaused = false
             if wantVD {
                 stopSessionVDTeardownTask?.cancel()
                 stopSessionVDTeardownTask = nil
-                let ready = await openuuVirtualDisplay.ensureVirtualDisplayReady(
-                    preferredLogicalSize: lastMobileVirtualDisplaySize
-                )
-                if ready {
-                    openuuInjector.setVirtualDisplayID(openuuVirtualDisplay.displayID)
-                    privacyCurtainManager.updateExcludedVirtualDisplay(openuuVirtualDisplay.displayID)
-                }
+                await prepareDedicatedDisplay()
+                guard !Task.isCancelled else { return }
             } else {
                 await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
                 openuuInjector.setVirtualDisplayID(0)
@@ -4462,7 +4476,7 @@ public final class CompanionController {
             }
             await openuuCaptureManager?.syncNow()
             await openuuCaptureManager?.restartNormalEnginesForDisplayMove()
-            await mobileViewportCoordinator.refitActiveWindowForDisplayChange()
+            if !dedicatedDisplayFailed { await mobileViewportCoordinator.refitActiveWindowForDisplayChange() }
             let activeSession = openuuActiveWatchPinID.flatMap { id in appState?.companionSessions.first(where: { $0.id == id }) }
             pushOpenUUAdaptState(for: activeSession)
 
@@ -4481,7 +4495,6 @@ public final class CompanionController {
                         openuuActiveWatchPinID = matched?.id
                         pushOpenUUAdaptState(for: matched)
                     }
-                    appState?.acknowledgeUnreadAlerts(forBundleID: bundle, pinID: matched?.id)
                 }
             }
 
@@ -4548,16 +4561,13 @@ public final class CompanionController {
             }
             let targetBundleID = isDesktop ? MultiWindowCaptureManager.fullDesktopBundleID : spec.bundleID
 
-            if !isDesktop {
+            if !isDesktop && allowControl {
+                dedicatedDisplayFailed = false
                 let wantVD = incoming?.useVirtualDisplay ?? (openuuCaptureManager?.useVirtualDisplayMode ?? true)
                 openuuCaptureManager?.useVirtualDisplayMode = wantVD
                 if wantVD {
-                    _ = await openuuVirtualDisplay.ensureVirtualDisplayReady(
-                        preferredLogicalSize: lastMobileVirtualDisplaySize
-                    )
+                    await prepareDedicatedDisplay()
                     guard !Task.isCancelled else { return }
-                    openuuInjector.setVirtualDisplayID(openuuVirtualDisplay.displayID)
-                    privacyCurtainManager.updateExcludedVirtualDisplay(openuuVirtualDisplay.displayID)
                 } else {
                     await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
                     guard !Task.isCancelled else { return }
@@ -4571,9 +4581,6 @@ public final class CompanionController {
             guard !Task.isCancelled else { return }
             pushOpenUUAdaptState(for: isDesktop ? nil : session)
             await openuuCaptureManager?.addSharedApp(bundleID: targetBundleID, requestedWindowID: spec.windowID ?? 0)
-            if !isDesktop {
-                appState?.acknowledgeUnreadAlerts(forBundleID: spec.bundleID, pinID: session.id)
-            }
 
         default:
             break

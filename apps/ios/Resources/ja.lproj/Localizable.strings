@@ -721,6 +721,13 @@
 "settings.group_remote" = "リモート体験";
 "settings.group_general" = "一般";
 "settings.group_about" = "このアプリについて";
+"settings.layout" = "ウインドウ配置";
+"settings.dedicated" = "専用ディスプレイ";
+"settings.fit" = "元の画面に合わせる";
+"settings.original" = "元の配置を維持";
+"settings.fallback" = "専用画面を作成できないため、元の配置を維持します。";
+"settings.synced" = "最終同期";
+"settings.offline" = "オフライン・再接続時に通知を更新";
 "settings.vd_title" = "仮想ディスプレイ分離";
 "settings.vd_sub" = "PC主画面を乱さず、終了時にウィンドウサイズを自動復元します。";
 "settings.restore_windows_title" = "PCウィンドウサイズを復元";

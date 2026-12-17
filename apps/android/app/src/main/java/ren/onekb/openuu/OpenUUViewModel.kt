@@ -252,6 +252,7 @@ data class FollowStatus(
 
 @Serializable
 data class DingPinWatchSnapshotPayload(
+    val supportsVirtualDisplay: Boolean? = null,
     val allowControl: Boolean = true,
     val pins: List<CompanionPinSummary> = emptyList(),
     val watchRules: Map<String, DingPinWatchRuleState> = emptyMap(),
@@ -729,6 +730,34 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     private val _privacyStatusMessage = MutableStateFlow("")
     val privacyStatusMessage: StateFlow<String> = _privacyStatusMessage.asStateFlow()
 
+    private val _supportsVirtualDisplay = MutableStateFlow(true)
+    val supportsVirtualDisplay = _supportsVirtualDisplay.asStateFlow()
+    private val _lastWatchSync = MutableStateFlow(0L)
+    val lastWatchSync = _lastWatchSync.asStateFlow()
+    private val notifiedEvents = linkedSetOf<String>()
+    private val awaitingAlerts = mutableListOf<RemoteWatchAlertPush>()
+
+    private fun stillUnread(alert: RemoteWatchAlertPush): Boolean {
+        if (_watchedPins.value.none { it.id == alert.pinId }) return false
+        val rule = _watchRules.value[alert.pinId] ?: return false
+        val keys = setOf(alert.alertId, "wa-${alert.alertId}", "wr-${alert.alertId}")
+        return rule.timelineItems.orEmpty().any { it.id in keys && it.unread == true } ||
+            rule.live?.bot?.pending.orEmpty().any { it.id in keys }
+    }
+
+    private fun reconcileAlerts() {
+        _inAppWatchAlert.value = _inAppWatchAlert.value?.takeIf(::stillUnread)
+        awaitingAlerts.filter(::stillUnread).forEach { alert ->
+            _inAppWatchAlert.value = alert
+            WatchAlertNotifier.notify(appContext, alert, currentHostId)
+        }
+        awaitingAlerts.clear()
+    }
+
+    private fun hostKey(key: String) = if (currentHostId.isBlank()) key else "$key.$currentHostId"
+    private fun hostPreference(key: String) = prefs.getBoolean(hostKey(key), prefs.getBoolean(key, true))
+    private val wantsDedicatedDisplay get() = _allowControl.value && _supportsVirtualDisplay.value &&
+        _virtualDisplayEnabled.value && _snugSpec.value.enabled
     private val _virtualDisplayEnabled = MutableStateFlow(
         prefs.getBoolean(KEY_USE_VIRTUAL_DISPLAY, true)
     )
@@ -916,10 +945,11 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             }
             val visit = pendingVisit ?: return@launch
             pendingVisit = null
-            val bot = _watchRules.value[visit.pin]?.live?.bot
-            if (_allowControl.value && id == visit.window && _activeAdaptState.value.pinId == visit.pin &&
-                bot?.id == visit.bot && bot.pending.any { it.id == visit.event }) {
-                updateLiveTask(visit.pin, "botHandle", visit.bot, name = visit.event)
+            if (!validVisit(visit, _activeAdaptState.value.pinId, id)) return@launch
+            when {
+                _follows.value != null -> markEntryRead(visit.pin, visit.event)
+                visit.bot != null -> updateLiveTask(visit.pin, "botHandle", visit.bot, name = visit.event)
+                else -> sendDingPinExt("workspace_read_item", JSONObject().put("pinId", visit.pin).put("entryId", visit.event).toString())
             }
         }
     }
@@ -1596,6 +1626,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         _hostName.value = ""
         _linkQuality.value = ControlEvent.LinkQuality("p2p", 0, "")
         _allowControl.value = true
+        _lastWatchSync.value = 0L
+        awaitingAlerts.clear()
+        _inAppWatchAlert.value = null
         _remoteApps.value = emptyList()
         _selectedPinId.value = null
         _watchedPins.value = emptyList()
@@ -1662,7 +1695,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         _activeAdaptState.value = DingPinAdaptState(
             pinId = pinId,
             bundleId = target.bundleId,
-            useVirtualDisplay = target.windowId != OpenUUConstants.FULL_DESKTOP_WINDOW_ID && _virtualDisplayEnabled.value
+            useVirtualDisplay = target.windowId != OpenUUConstants.FULL_DESKTOP_WINDOW_ID && wantsDedicatedDisplay
         )
         _inRemoteWorkspace.value = true
         pendingWindowTimeout = viewModelScope.launch {
@@ -1857,8 +1890,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     fun markVisibleRead(pinId: String, botId: String?, entryIds: List<String>) {
         if (!_allowControl.value || entryIds.isEmpty() || _follows.value == null) return
-        val payload = JSONObject().put("pinId", pinId).put("botId", botId).put("entryIds", JSONArray(entryIds))
-        sendDingPinExt("workspace_read_items", payload.toString())
+        WorkspaceRead.batches(entryIds).forEach { batch ->
+            val payload = JSONObject().put("pinId", pinId).put("botId", botId).put("entryIds", JSONArray(batch))
+            sendDingPinExt("workspace_read_items", payload.toString())
+        }
     }
 
     fun markPinAllRead(pinId: String) {
@@ -1866,18 +1901,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         val rule = _watchRules.value[pinId]
         val ids = (rule?.live?.bot?.pending.orEmpty().map { it.id } +
             rule?.timelineItems.orEmpty().filter { it.unread == true }.map { it.id }).distinct()
-        if (ids.isNotEmpty()) {
-            markVisibleRead(pinId, rule?.live?.bot?.id, ids)
-        } else {
-            sendDingPinExt("workspace_read", JSONObject().put("pinId", pinId).toString())
-        }
-    }
-
-    private fun hasUnreadAlerts(pin: CompanionPinSummary): Boolean {
-        if (pin.unreadAlertCount > 0) return true
-        val rule = _watchRules.value[pin.id]
-        if (rule?.live?.bot?.pending?.isNotEmpty() == true) return true
-        return rule?.timelineItems?.any { it.unread == true } == true
+        markVisibleRead(pinId, rule?.live?.bot?.id, ids)
     }
 
     fun markEntryRead(pinId: String, entryId: String) {
@@ -2220,17 +2244,21 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         prefs.edit().putBoolean(KEY_AUTO_IME_ON_TAP, enabled).apply()
     }
 
-    fun toggleVirtualDisplayAdapt(enabled: Boolean = !_virtualDisplayEnabled.value) {
-        _virtualDisplayEnabled.value = enabled
-        prefs.edit().putBoolean(KEY_USE_VIRTUAL_DISPLAY, enabled).apply()
-        _activeAdaptState.value = _activeAdaptState.value.copy(useVirtualDisplay = enabled)
-        if (runtimeHandle != 0L) {
-            val payload = JSONObject().apply { put("useVirtualDisplay", enabled) }.toString()
-            sendDingPinExt("adapt_config", payload)
-            viewModelScope.launch {
-                delay(320L)
-                syncSnugViewport()
-            }
+    fun toggleVirtualDisplayAdapt() {
+        if (_supportsVirtualDisplay.value) setDisplayMode(if (wantsDedicatedDisplay) "fit" else "dedicated")
+    }
+
+    fun setDisplayMode(mode: String) {
+        if (!_allowControl.value || !_connectionPhase.value.isConnected) return
+        val dedicated = mode == "dedicated" && _supportsVirtualDisplay.value
+        val fit = mode != "original"
+        _virtualDisplayEnabled.value = dedicated
+        _snugSpec.value = _snugSpec.value.copy(enabled = fit)
+        prefs.edit().putBoolean(hostKey(KEY_USE_VIRTUAL_DISPLAY), dedicated)
+            .putBoolean(hostKey(KEY_SNUG_ENABLED), fit).apply()
+        if (_inRemoteWorkspace.value) {
+            sendDingPinExt("adapt_config", JSONObject().put("useVirtualDisplay", dedicated).toString())
+            syncSnugViewport(forceRestoreAll = !fit)
         }
     }
 
@@ -2252,8 +2280,17 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         sendDingPinExt("exit_fullscreen_for_snug", payload)
     }
 
-    private data class PendingVisit(val pin: String, val window: Int, val bot: String, val event: String)
-    private var pendingVisit: PendingVisit? = null
+    private var pendingVisit: WorkspaceRead? = null
+    private val currentHostId get() = prefs.getString(KEY_LAST_DEVICE, "").orEmpty()
+
+    private fun validVisit(visit: WorkspaceRead, pin: String?, window: Int): Boolean {
+        if (_watchedPins.value.none { it.id == visit.pin && it.windowId?.toInt() == window }) return false
+        val rule = _watchRules.value[visit.pin] ?: return false
+        val bot = rule.live?.bot?.takeIf { it.pending.any { item -> item.id == visit.event } }
+        val unread = bot != null || rule.timelineItems.orEmpty().any { it.id == visit.event && it.unread == true }
+        return visit.matches(currentHostId, pin, window,
+            _connectionPhase.value.isConnected && _allowControl.value && !_hostScreenLocked.value, unread, bot?.id)
+    }
 
     fun openWatchedPinRemote(pin: CompanionPinSummary, entryId: String? = null) {
         openWatchedPinRemoteById(pin.id, pin, entryId)
@@ -2268,17 +2305,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         val title = pin?.let { if (it.title.isNotBlank()) "${it.appName} - ${it.title}" else it.appName }
         awaitRemoteWindow(target, title, pinId)
         val bot = _watchRules.value[pinId]?.live?.bot
-        if (entryId != null && target.windowId != 0 && _allowControl.value && bot != null && bot.id.isNotBlank() && bot.pending.any { it.id == entryId }) {
-            pendingVisit = PendingVisit(pinId, target.windowId, bot.id, entryId)
+        if (entryId != null) {
+            val botId = bot?.takeIf { it.pending.any { item -> item.id == entryId } }?.id
+            pendingVisit = WorkspaceRead(currentHostId, pinId, target.windowId, botId, entryId)
+                .takeIf { validVisit(it, pinId, target.windowId) }
         }
-        val hasUnread = pin?.let { hasUnreadAlerts(it) } == true ||
-            (bot?.pending?.isNotEmpty() == true) ||
-            (_watchRules.value[pinId]?.timelineItems?.any { it.unread == true } == true)
-        if (_allowControl.value && hasUnread) {
-            markPinAllRead(pinId)
-        }
-        val useVd = _virtualDisplayEnabled.value
-        _touchMode.value = TouchMode.DIRECT_TOUCH
+        val useVd = wantsDedicatedDisplay
 
         val payload = JSONObject().apply {
             put("pinId", pinId)
@@ -2303,7 +2335,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             RemoteWindowTarget(OpenUUConstants.FULL_DESKTOP_BUNDLE_ID, OpenUUConstants.FULL_DESKTOP_WINDOW_ID),
             L10n.t("ws.full_desktop_title")
         )
-        _touchMode.value = TouchMode.TRACKPAD
         val rc = OpenUUNativeBridge.nativeStartRemoteSession(
             runtimeHandle,
             OpenUUConstants.FULL_DESKTOP_BUNDLE_ID,
@@ -2325,7 +2356,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             _videoStage.value = stage
             _videoTelemetry.value = VideoTelemetry()
         }
-        if (windowId == 0 || stage == "ws.video_failed") return
+        if (windowId == 0 || stage == "ws.video_failed") {
+            pendingVisit = null
+            return
+        }
         startupRetry = viewModelScope.launch {
             // Only probe early if the selected stream is completely silent. Keep the
             // existing 2s/5s recovery deadlines for packets already in the decoder.
@@ -2645,13 +2679,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (!_allowControl.value && (app.isInstalledOnly || windowId == 0)) return
         _selectedPinId.value = null
-        if (_allowControl.value) {
-            _watchedPins.value.filter { it.bundleID.equals(app.bundleId, ignoreCase = true) && hasUnreadAlerts(it) }
-                .forEach { markPinAllRead(it.id) }
-        }
         awaitRemoteWindow(RemoteWindowTarget(app.bundleId, windowId), app.name)
         if (app.isInstalledOnly || windowId == 0) {
             performAppAction(action = 0, bundleId = app.bundleId, pid = app.pid.toInt(), windowId = windowId)
+        }
+        if (_allowControl.value && _supportsVirtualDisplay.value) {
+            sendDingPinExt("adapt_config", JSONObject().put("useVirtualDisplay", wantsDedicatedDisplay).toString())
         }
         if (OpenUUNativeBridge.nativeStartRemoteSession(runtimeHandle, app.bundleId, windowId) != 0) {
             showRemoteWindowUnavailable()
@@ -2992,7 +3025,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleSnugEnabled() {
         val next = !_snugSpec.value.enabled
         _snugSpec.value = _snugSpec.value.copy(enabled = next)
-        prefs.edit().putBoolean(KEY_SNUG_ENABLED, next).apply()
+        prefs.edit().putBoolean(hostKey(KEY_SNUG_ENABLED), next).apply()
         syncSnugViewport(forceRestoreAll = !next)
     }
 
@@ -3084,7 +3117,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     fun restoreSnugWindowsNow() {
         _snugSpec.value = _snugSpec.value.copy(enabled = false)
-        prefs.edit().putBoolean(KEY_SNUG_ENABLED, false).apply()
+        prefs.edit().putBoolean(hostKey(KEY_SNUG_ENABLED), false).apply()
         syncSnugViewport(forceRestoreAll = true)
     }
 
@@ -3347,6 +3380,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 _connectionPhase.value = ConnectionPhase.Connected(host)
                 finishNearbyDiscovery()
                 storeSuccessfulConnection(host)
+                _supportsVirtualDisplay.value = true
+                _virtualDisplayEnabled.value = hostPreference(KEY_USE_VIRTUAL_DISPLAY)
+                _snugSpec.value = _snugSpec.value.copy(enabled = hostPreference(KEY_SNUG_ENABLED))
                 refreshIdentityAndBook()
                 hevcFailedThisSession = false
                 // Remote playback is disabled on Android. Local transcription is independent.
@@ -3587,6 +3623,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 val appOnlyPins = filterAppWindowPins(snap.pins)
                 if (!snap.allowControl) releaseRemoteDrag()
                 if (!snap.allowControl || snap.hostScreenLocked) updateStudio(null)
+                _supportsVirtualDisplay.value = snap.supportsVirtualDisplay ?: true
+                _lastWatchSync.value = System.currentTimeMillis()
                 _allowControl.value = snap.allowControl
                 _follows.value = snap.follows
                 _watchedPins.value = appOnlyPins
@@ -3594,10 +3632,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 _pinThumbnails.value = _pinThumbnails.value.filterKeys { it in visible }
                 if (_inAppWatchAlert.value?.pinId !in visible) _inAppWatchAlert.value = null
                 _watchRules.value = snap.watchRules
+                reconcileAlerts()
                 otherUnread.remove(prefs.getString(KEY_LAST_DEVICE, "").orEmpty())
                 workspaceDrafts.keys.retainAll(snap.watchRules.keys)
                 workspaceSkills.keys.retainAll(snap.watchRules.keys)
                 _hostScreenLocked.value = snap.hostScreenLocked
+                pendingVisit = pendingVisit?.takeIf { validVisit(it, it.pin, it.window) }
                 offerStudioEnrollment()
                 _keepAwakeActive.value = snap.keepAwakeActive
                 val curSel = _selectedPinId.value
@@ -3662,8 +3702,11 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 val alert = runCatching {
                     extJson.decodeFromString(RemoteWatchAlertPush.serializer(), payloadJson)
                 }.getOrNull() ?: return
-                _inAppWatchAlert.value = alert
-                WatchAlertNotifier.notify(appContext, alert, prefs.getString(KEY_LAST_DEVICE, "").orEmpty())
+                val key = "$currentHostId:${alert.pinId}:${alert.alertId}"
+                if (alert.alertId.isBlank() || !notifiedEvents.add(key)) return
+                if (notifiedEvents.size > 512) notifiedEvents.remove(notifiedEvents.first())
+                if (awaitingAlerts.size == 120) awaitingAlerts.removeAt(0)
+                awaitingAlerts.add(alert)
                 requestDingPinSnapshot()
             }
             "listen_state" -> {
@@ -3705,11 +3748,11 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 val selectedBundle = pendingWindowTarget?.bundleId
                     ?: _windowTopology.value.firstOrNull { it.windowId == activeWindowIdAtomic }?.bundleId
                 if (!selectedBundle.isNullOrEmpty() && !selectedBundle.equals(adapt.bundleId, ignoreCase = true)) return
-                _activeAdaptState.value = adapt
-                if (adapt.bundleId != OpenUUConstants.FULL_DESKTOP_BUNDLE_ID && !adapt.pinId.isNullOrBlank()) {
-                    _virtualDisplayEnabled.value = adapt.useVirtualDisplay
-                    prefs.edit().putBoolean(KEY_USE_VIRTUAL_DISPLAY, adapt.useVirtualDisplay).apply()
+                if (wantsDedicatedDisplay && _activeAdaptState.value.useVirtualDisplay && !adapt.useVirtualDisplay &&
+                    adapt.bundleId != OpenUUConstants.FULL_DESKTOP_BUNDLE_ID && _inRemoteWorkspace.value) {
+                    showToast(L10n.t("settings.fallback"))
                 }
+                _activeAdaptState.value = adapt
             }
             "touch_native_feedback" -> {
                 val feedback = runCatching {

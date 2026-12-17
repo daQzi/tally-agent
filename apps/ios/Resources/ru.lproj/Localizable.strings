@@ -721,6 +721,13 @@
 "settings.group_remote" = "Удалённое управление";
 "settings.group_general" = "Основные";
 "settings.group_about" = "О приложении";
+"settings.layout" = "Размещение окон";
+"settings.dedicated" = "Отдельный экран";
+"settings.fit" = "Подогнать на исходном экране";
+"settings.original" = "Сохранить расположение";
+"settings.fallback" = "Отдельный экран недоступен. Расположение сохранено.";
+"settings.synced" = "Последняя синхронизация";
+"settings.offline" = "Нет связи · Обновление при подключении";
 "settings.vd_title" = "Изоляция виртуального экрана";
 "settings.vd_sub" = "Не затрагивает основной рабочий стол и восстанавливает окна при выходе.";
 "settings.restore_windows_title" = "Восстановить размеры окон ПК";

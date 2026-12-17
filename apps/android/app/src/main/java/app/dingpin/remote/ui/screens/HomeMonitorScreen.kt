@@ -114,6 +114,7 @@ private enum class WorkbenchBottomTab {
 fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
     val colors = LocalDingPinColors.current
     val hostName by viewModel.hostName.collectAsState()
+    val lastSync by viewModel.lastWatchSync.collectAsState()
     val linkQuality by viewModel.linkQuality.collectAsState()
     val allowControl by viewModel.allowControl.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
@@ -232,6 +233,10 @@ fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
                             onBack = { showDisconnectConfirm = true },
                             onAddWindow = {}
                         )
+                        if (lastSync > 0) {
+                            val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(lastSync))
+                            Text("${tr("settings.synced")} $time", modifier = Modifier.padding(horizontal = 16.dp), color = colors.muted, fontSize = 12.sp)
+                        }
                         if (hostScreenLocked) {
                             HostLockedBanner(colors = colors, onWake = { viewModel.wakeHostDisplay() })
                         }
@@ -297,16 +302,6 @@ fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
                                         colors = colors,
                                         onDetail = { viewModel.openPinDetail(group.primaryPin.id, entryId = group.latestEntry?.id) },
                                         onRemote = {
-                                            if (allowControl && followStatuses != null) {
-                                                group.rows.groupBy { it.first.id }.forEach { (pinId, rows) ->
-                                                    val entryIds = rows.mapNotNull { it.second?.id }
-                                                    if (entryIds.isNotEmpty()) {
-                                                        viewModel.markVisibleRead(pinId, rules[pinId]?.live?.bot?.id, entryIds)
-                                                    } else {
-                                                        viewModel.markPinAllRead(pinId)
-                                                    }
-                                                }
-                                            }
                                             viewModel.openWatchedPinRemote(group.primaryPin, group.latestEntry?.id)
                                         },
                                         onMarkRead = {

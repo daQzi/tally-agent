@@ -721,6 +721,13 @@
 "settings.group_remote" = "Remote Control";
 "settings.group_general" = "General";
 "settings.group_about" = "About";
+"settings.layout" = "Window layout";
+"settings.dedicated" = "Dedicated display";
+"settings.fit" = "Fit on original display";
+"settings.original" = "Keep original layout";
+"settings.fallback" = "Dedicated display unavailable. Original layout kept.";
+"settings.synced" = "Last sync";
+"settings.offline" = "Offline · Refreshes on reconnect";
 "settings.vd_title" = "Virtual Display Isolation";
 "settings.vd_sub" = "Keep host desktop undisturbed; auto-restore window bounds on exit.";
 "settings.restore_windows_title" = "Restore Host Window Sizes";

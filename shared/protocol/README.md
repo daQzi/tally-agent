@@ -49,7 +49,7 @@ Mobile clients (iOS and Android) register `tally://` URI schemes and accept `tal
 | `watch_ai_analyze_once` / `watch_agent_ask` | Mobile → Host | Runs on-demand AI vision diagnosis or sets persistent watch goal |
 | `workspace_follow` | Mobile → Host | With control: `actionKind=start` on an eligible visible `pinId`, optional `keyword`; `request` by `botId` for desktop approval; `unshare` with both IDs for an active shared task. |
 | `workspace_follow_result` | Host → Mobile | `status`: `started`, `requested`, `shared`, `declined`, `unshared`, or `unavailable`. Render task state from the refreshed snapshot. |
-| `workspace_read_items` | Mobile → Host | Mark visible `entryIds` read on one `pinId`. Requires control; Bot events must match the currently shared `botId` and pin. |
+| `workspace_read_items` | Mobile → Host | Mark at most 120 distinct visible `entryIds` read on one `pinId` per batch. Freeze IDs at click time. Remote navigation alone never acknowledges a window: only after its first visible frame, send the one selected event if still shared, unread and on the same connection (see `workspace-read.json`). Requires control; Bot events must match the currently shared `botId` and pin. |
 | `workspace_task` | Mobile → Host | Updates the live task for `pinId`; requires `allowControl` and `watchRules[pinId].live` |
 | `watch_skill_select` | Mobile → Host | Switches per-pin Watch Scene Skill preset |
 | `watch_alert_push` | Host → Mobile | Pushes watch rule / AI anomaly notifications |

@@ -721,6 +721,13 @@
 "settings.group_remote" = "Contrôle à distance";
 "settings.group_general" = "Général";
 "settings.group_about" = "À propos";
+"settings.layout" = "Disposition des fenêtres";
+"settings.dedicated" = "Écran dédié";
+"settings.fit" = "Ajuster sur l’écran d’origine";
+"settings.original" = "Garder la disposition";
+"settings.fallback" = "Écran dédié indisponible. Disposition conservée.";
+"settings.synced" = "Dernière synchronisation";
+"settings.offline" = "Hors ligne · Mise à jour à la reconnexion";
 "settings.vd_title" = "Isolation sur écran virtuel";
 "settings.vd_sub" = "Préserve le bureau principal et restaure les fenêtres à la fermeture.";
 "settings.restore_windows_title" = "Restaurer la taille des fenêtres";

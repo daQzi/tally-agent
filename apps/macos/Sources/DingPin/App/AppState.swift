@@ -304,10 +304,12 @@ public final class AppState {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.frontmostReadTask?.cancel()
+                    guard self.companionController?.isRemoteFocus(bundleID) != true else { return }
                     self.frontmostReadTask = Task { @MainActor [weak self] in
                         do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
                         guard let self, !Task.isCancelled, !self.isHostScreenLocked else { return }
-                        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID else { return }
+                        guard self.companionController?.isRemoteFocus(bundleID) != true,
+                              NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID else { return }
                         let normalized = bundleID.lowercased()
                         let matchingSessions = self.sessions.filter { $0.record.source.bundleID.lowercased() == normalized }
                         var focusedPinID: UUID?
@@ -315,6 +317,7 @@ public final class AppState {
                            let focusedWindowID = AXWindowLookup.focusedWindowID(pid: pid) {
                             focusedPinID = matchingSessions.first { $0.record.source.windowID == focusedWindowID }?.id
                         }
+                        guard matchingSessions.count <= 1 || focusedPinID != nil else { return }
                         self.acknowledgeUnreadAlerts(forBundleID: bundleID, pinID: focusedPinID)
                     }
                 }

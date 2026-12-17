@@ -891,6 +891,25 @@ public enum MarkdownPlainText {
     }
 }
 
+struct WorkspaceRead: Equatable {
+    let host: String
+    let pin: String
+    let window: UInt32
+    let bot: String?
+    let event: String
+
+    func matches(host: String, pin: String?, window: UInt32, control: Bool, unread: Bool, bot: String?) -> Bool {
+        control && unread && !host.isEmpty && self.host == host && self.pin == pin && self.window == window
+            && window != 0 && !event.isEmpty && self.bot == bot
+    }
+
+    static func batches(_ ids: [String]) -> [[String]] {
+        var seen = Set<String>()
+        let unique = ids.filter { !$0.isEmpty && seen.insert($0).inserted }
+        return stride(from: 0, to: unique.count, by: 120).map { Array(unique[$0..<min($0 + 120, unique.count)]) }
+    }
+}
+
 struct InboxRow: Identifiable {
     let pin: CompanionPinSummary
     let entry: DingPinWatchTimelineItem?
@@ -1601,6 +1620,7 @@ struct FollowStatus: Codable, Sendable, Identifiable {
 }
 
 public struct DingPinPinsSnapshotExt: Codable, Sendable {
+    public let supportsVirtualDisplay: Bool?
     let follows: [FollowStatus]?
     public let allowControl: Bool
     public let pins: [CompanionPinSummary]

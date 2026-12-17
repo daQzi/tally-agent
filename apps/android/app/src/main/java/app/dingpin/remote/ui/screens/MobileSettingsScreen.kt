@@ -198,6 +198,29 @@ fun MobileSettingsScreen(
     val touchMode by viewModel.touchMode.collectAsState()
     val tailscaleReady by viewModel.tailscaleReady.collectAsState()
     val virtualDisplayEnabled by viewModel.virtualDisplayEnabled.collectAsState()
+    val dedicatedAvailable by viewModel.supportsVirtualDisplay.collectAsState()
+    val layoutSpec by viewModel.snugSpec.collectAsState()
+    val layoutControl by viewModel.allowControl.collectAsState()
+    var showLayouts by remember { mutableStateOf(false) }
+    val layout = if (!layoutSpec.enabled) "original" else if (dedicatedAvailable && virtualDisplayEnabled) "dedicated" else "fit"
+    if (showLayouts && isConnected && layoutControl) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showLayouts = false },
+            title = { Text(tr("settings.layout")) },
+            text = {
+                Column {
+                    val options = if (dedicatedAvailable) listOf("dedicated", "fit", "original") else listOf("fit", "original")
+                    options.forEach { mode ->
+                        androidx.compose.material3.TextButton(onClick = {
+                            viewModel.setDisplayMode(mode)
+                            showLayouts = false
+                        }) { Text(tr("settings.$mode")) }
+                    }
+                }
+            },
+            confirmButton = {}
+        )
+    }
     val remoteBezelMode by viewModel.remoteBezelMode.collectAsState()
     val autoReconnect by viewModel.autoReconnectLastMac.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
@@ -295,17 +318,20 @@ fun MobileSettingsScreen(
                         onClick = { route = SettingsRoute.CONTROLS }
                     )
                     SettingsRowDivider(colors)
-                    SettingsToggleRow(
-                        icon = Icons.Rounded.DesktopMac,
-                        iconTint = colors.indigo,
-                        iconBg = colors.indigoSoft,
-                        title = tr("settings.vd_title"),
-                        subtitle = tr("settings.vd_sub"),
-                        checked = virtualDisplayEnabled,
-                        colors = colors,
-                        onCheckedChange = { viewModel.toggleVirtualDisplayAdapt(it) }
-                    )
-                    SettingsRowDivider(colors)
+                    if (isConnected && layoutControl) {
+                        SettingsNavigationRow(
+                            icon = Icons.Rounded.DesktopMac,
+                            iconTint = colors.indigo,
+                            iconBg = colors.indigoSoft,
+                            title = tr("settings.layout"),
+                            value = tr("settings.$layout"),
+                            colors = colors,
+                            onClick = { showLayouts = true }
+                        )
+                        SettingsRowDivider(colors)
+                    } else if (!isConnected) {
+                        Text(tr("settings.offline"), modifier = Modifier.padding(12.dp), color = colors.muted)
+                    }
                     SettingsNavigationRow(
                         icon = Icons.Rounded.Smartphone,
                         iconTint = colors.azure,

@@ -4,6 +4,23 @@ import Foundation
 enum LiveWorkspaceReplay {
     static func main() throws {
         let studioURL = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("phone-studio.json")
+        struct Frame: Decodable {
+            let host, pin, bot: String
+            let window: UInt32
+            let control, unread: Bool
+            let remaining: [String]
+        }
+        let path = studioURL.deletingLastPathComponent().appendingPathComponent("workspace-read.json")
+        let visit = WorkspaceRead(host: "mac", pin: "A", window: 11, bot: nil, event: "A2")
+        for frame in try JSONDecoder().decode([Frame].self, from: Data(contentsOf: path)) {
+            let read = visit.matches(host: frame.host, pin: frame.pin, window: frame.window, control: frame.control,
+                                     unread: frame.unread, bot: frame.bot.isEmpty ? nil : frame.bot)
+            let events = ["A1", "A2", "B1", "A3"]
+            precondition(events.filter { !read || $0 != visit.event } == frame.remaining)
+        }
+        let frozen = (1...121).map(String.init)
+        let batches = WorkspaceRead.batches(frozen + ["", "1"])
+        precondition(batches.map(\.count) == [120, 1] && batches.flatMap { $0 } == frozen)
         let studio = try JSONDecoder().decode(StudioState.self, from: Data(contentsOf: studioURL))
         let suite = "Tally.Replay." + UUID().uuidString
         let preferences = UserDefaults(suiteName: suite)!

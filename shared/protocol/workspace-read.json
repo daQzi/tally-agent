@@ -1,0 +1,9 @@
+[
+  {"host": "mac", "pin": "A", "window": 11, "control": true, "unread": true, "bot": "", "remaining": ["A1", "B1", "A3"]},
+  {"host": "pc", "pin": "A", "window": 11, "control": true, "unread": true, "bot": "", "remaining": ["A1", "A2", "B1", "A3"]},
+  {"host": "mac", "pin": "B", "window": 11, "control": true, "unread": true, "bot": "", "remaining": ["A1", "A2", "B1", "A3"]},
+  {"host": "mac", "pin": "A", "window": 12, "control": true, "unread": true, "bot": "", "remaining": ["A1", "A2", "B1", "A3"]},
+  {"host": "mac", "pin": "A", "window": 11, "control": false, "unread": true, "bot": "", "remaining": ["A1", "A2", "B1", "A3"]},
+  {"host": "mac", "pin": "A", "window": 11, "control": true, "unread": false, "bot": "", "remaining": ["A1", "A2", "B1", "A3"]},
+  {"host": "mac", "pin": "A", "window": 11, "control": true, "unread": true, "bot": "other", "remaining": ["A1", "A2", "B1", "A3"]}
+]

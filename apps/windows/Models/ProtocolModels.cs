@@ -198,6 +198,7 @@ public sealed record FollowStatusDto(
 
 public sealed class WatchPinsSnapshotExt
 {
+    [JsonPropertyName("supportsVirtualDisplay")] public bool SupportsVirtualDisplay => false;
     [JsonPropertyName("allowControl")] public bool AllowControl { get; set; }
     [JsonPropertyName("pins")] public List<CompanionPinSummaryDto> Pins { get; set; } = new();
     [JsonPropertyName("follows")] public FollowStatusDto[] Follows { get; set; } = [];

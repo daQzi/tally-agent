@@ -90,6 +90,13 @@ public struct HomeMonitorView: View {
                 hostLockedBanner(palette: palette)
             }
 
+            if let sync = viewModel.lastWatchSync {
+                HStack(spacing: 4) {
+                    Text(l10n.t("settings.synced"))
+                    Text(sync, style: .time)
+                }.font(.caption).foregroundStyle(palette.muted)
+            }
+
             // Search and refresh
             HStack(spacing: 8) {
                 HStack(spacing: 8) {
@@ -345,9 +352,6 @@ public struct HomeMonitorView: View {
                 Spacer(minLength: 4)
 
                 Button {
-                    if viewModel.allowControl, viewModel.follows != nil {
-                        viewModel.markVisibleRead(group.rows)
-                    }
                     viewModel.openWatchedPinRemote(pin, entryID: group.latestEntry?.id)
                 } label: {
                     HStack(spacing: 4) {

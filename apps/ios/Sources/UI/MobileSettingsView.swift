@@ -81,25 +81,18 @@ public struct MobileSettingsView: View {
                                 .foregroundStyle(palette.muted)
                         }
                     }
-                    Toggle(
-                        isOn: Binding(
-                            get: { viewModel.virtualDisplayEnabled },
-                            set: { viewModel.toggleVirtualDisplayAdapt($0) }
-                        )
-                    ) {
-                        HStack(spacing: 12) {
-                            SettingsBadgeIcon(systemName: "display.2", color: palette.azure)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(l10n.t("settings.vd_title", default: "虚拟屏无感隔离"))
-                                    .font(.body)
-                                    .foregroundStyle(palette.ink)
-                                Text(l10n.t("settings.vd_sub", default: "电脑主屏不乱跳，退出自动还原尺寸"))
-                                    .font(.caption)
-                                    .foregroundStyle(palette.muted)
-                            }
+                    if isConnected {
+                        Picker(l10n.t("settings.layout"), selection: Binding(
+                            get: { viewModel.displayMode }, set: { viewModel.setDisplayMode($0) }
+                        )) {
+                            if viewModel.supportsVirtualDisplay { Text(l10n.t("settings.dedicated")).tag("dedicated") }
+                            Text(l10n.t("settings.fit")).tag("fit")
+                            Text(l10n.t("settings.original")).tag("original")
                         }
+                        .disabled(!viewModel.allowControl)
+                    } else {
+                        Text(l10n.t("settings.offline")).font(.caption).foregroundStyle(palette.muted)
                     }
-                    .tint(palette.emerald)
 
                     NavigationLink {
                         BezelModePickerSubView(viewModel: viewModel, palette: palette)

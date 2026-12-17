@@ -8,6 +8,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DingPinV5ProtocolTest {
+    @kotlinx.serialization.Serializable
+    private data class Frame(val host: String, val pin: String, val window: Int, val control: Boolean,
+                             val unread: Boolean, val bot: String, val remaining: List<String>)
+
+    @Test
+    fun onlySelectedVisibleEventIsRead() {
+        val data = java.io.File("../../../shared/protocol/workspace-read.json").readText()
+        val visit = WorkspaceRead("mac", "A", 11, null, "A2")
+        val frames = RemoteControlFrameCodec.json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(Frame.serializer()), data)
+        frames.forEach { frame ->
+            val read = visit.matches(frame.host, frame.pin, frame.window, frame.control, frame.unread, frame.bot.ifEmpty { null })
+            assertEquals(frame.remaining, listOf("A1", "A2", "B1", "A3").filterNot { read && it == visit.event })
+        }
+        val frozen = (1..121).map { it.toString() }
+        val batches = WorkspaceRead.batches(frozen + listOf("", "1"))
+        assertEquals(listOf(120, 1), batches.map { it.size })
+        assertEquals(frozen, batches.flatten())
+    }
+
     @Test
     fun studioJoinsApprovalToTwoWindowsAndBindsModelToRecipe() {
         val json = java.io.File("../../../shared/protocol/phone-studio.json").readText()
