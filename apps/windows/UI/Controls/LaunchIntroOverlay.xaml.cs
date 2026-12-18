@@ -33,10 +33,11 @@ public partial class LaunchIntroOverlay : System.Windows.Controls.UserControl
             return;
         }
 
-        Camera.BeginAnimation(LaunchCamera.ProgressProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(1050)));
-        var fadeOut = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(250))
+        var motion = TimeSpan.FromMilliseconds(BrushedReelTokens.LaunchMs - BrushedReelTokens.LaunchFadeMs);
+        Camera.BeginAnimation(LaunchCamera.ProgressProperty, new DoubleAnimation(0, 1, motion));
+        var fadeOut = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(BrushedReelTokens.LaunchFadeMs))
         {
-            BeginTime = TimeSpan.FromMilliseconds(BrushedReelTokens.LaunchMs - 250)
+            BeginTime = motion
         };
         fadeOut.Completed += (_, _) =>
         {

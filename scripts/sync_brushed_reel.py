@@ -54,7 +54,7 @@ def generate(spec: dict, language: str) -> str:
         "snapDistance": spec["floating"]["snapDistance"],
         "screenMs": spec["motion"]["screenMs"],
         "rackCollapseDelayMs": spec["floating"]["rackCollapseDelayMs"],
-        "launchMs": spec["motion"]["launchMs"],
+        **{name: value for name, value in spec["motion"].items() if name.startswith("launch")},
     }
     for name, value in spec["motion"]["island"].items():
         key = f"island{title_case(name)}"

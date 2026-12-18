@@ -111,7 +111,11 @@ internal static class BrushedReelTokens
     internal const int SnapDistance = 48;
     internal const int ScreenMs = 140;
     internal const int RackCollapseDelayMs = 600;
-    internal const int LaunchMs = 1800;
+    internal const int LaunchMs = 2200;
+    internal const int LaunchFadeMs = 250;
+    internal const int LaunchTraceMs = 1150;
+    internal const int LaunchIgniteMs = 1360;
+    internal const int LaunchLitMs = 1470;
     internal const int IslandSpacing = 52;
     internal const int IslandDepth = 66;
     internal const int IslandIdleSeconds = 4;

@@ -296,8 +296,8 @@ public enum LaunchIntroStyle: String, Codable, Sendable, CaseIterable, Identifia
 
     public var displayName: String {
         switch self {
-        case .optical: return "相机快门"
-        case .matrix: return "相机快门 · 点阵背景"
+        case .optical: return "点亮 Tally"
+        case .matrix: return "点亮 Tally · 点阵背景"
         }
     }
 }

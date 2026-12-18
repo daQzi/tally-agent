@@ -41,7 +41,6 @@ import app.dingpin.remote.ui.theme.BrushedReelBackdrop
 import app.dingpin.remote.ui.theme.BrushedReelTokens
 import app.dingpin.remote.ui.theme.LocalDingPinColors
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import ren.onekb.openuu.tr
 
 @Composable
@@ -71,14 +70,12 @@ fun LaunchIntroOverlay(onFinished: () -> Unit) {
             if (didComplete) return@repeatOnLifecycle
             overlayAlpha.snapTo(1f)
             withFrameNanos { }
-            if (!reduceMotion) {
-                launch { entrance.animateTo(1f, tween(durationMillis = 1050, easing = LinearEasing)) }
-            }
-            delay(if (reduceMotion) 450L else (BrushedReelTokens.launchMs - 250).toLong())
             if (reduceMotion) {
-                delay(250L)
+                delay(700L)
             } else {
-                overlayAlpha.animateTo(0f, tween(durationMillis = 250))
+                val motionMs = BrushedReelTokens.launchMs - BrushedReelTokens.launchFadeMs
+                entrance.animateTo(1f, tween(durationMillis = motionMs, easing = LinearEasing))
+                overlayAlpha.animateTo(0f, tween(durationMillis = BrushedReelTokens.launchFadeMs))
             }
             completeOnce()
         }

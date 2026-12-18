@@ -73,15 +73,15 @@ public struct LaunchIntroOverlayView: View {
 
     private func runIntroSequence() async {
         if !staticScene {
-            withAnimation(.linear(duration: 1.05)) { cameraProgress = 1 }
+            withAnimation(.linear(duration: LaunchCamera.duration)) { cameraProgress = 1 }
         }
         do {
-            try await Task.sleep(for: .milliseconds(staticScene ? 450 : BrushedReelTokens.launchMs - 250))
+            try await Task.sleep(for: .milliseconds(staticScene ? 450 : BrushedReelTokens.launchMs - BrushedReelTokens.launchFadeMs))
             guard !didFinish else { return }
             if !staticScene {
-                withAnimation(.easeOut(duration: 0.25)) { overlayOpacity = 0 }
+                withAnimation(.easeOut(duration: Double(BrushedReelTokens.launchFadeMs) / 1000)) { overlayOpacity = 0 }
             }
-            try await Task.sleep(for: .milliseconds(250))
+            try await Task.sleep(for: .milliseconds(BrushedReelTokens.launchFadeMs))
             completeImmediately()
         } catch { }
     }

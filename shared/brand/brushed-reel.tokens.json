@@ -160,7 +160,11 @@
   },
   "motion": {
     "screenMs": 140,
-    "launchMs": 1800,
+    "launchMs": 2200,
+    "launchFadeMs": 250,
+    "launchTraceMs": 1150,
+    "launchIgniteMs": 1360,
+    "launchLitMs": 1470,
     "respectReducedMotion": true,
     "island": {
       "spacing": 52,

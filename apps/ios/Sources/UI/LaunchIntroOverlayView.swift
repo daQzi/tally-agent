@@ -53,15 +53,15 @@ public struct LaunchIntroOverlayView: View {
             guard scenePhase == .active, !didComplete else { return }
             overlayOpacity = 1
             if !reduceMotion {
-                withAnimation(.linear(duration: 1.05)) { cameraProgress = 1 }
+                withAnimation(.linear(duration: LaunchCamera.duration)) { cameraProgress = 1 }
             }
             do {
-                try await Task.sleep(for: .milliseconds(reduceMotion ? 450 : BrushedReelTokens.launchMs - 250))
+                try await Task.sleep(for: .milliseconds(reduceMotion ? 450 : BrushedReelTokens.launchMs - BrushedReelTokens.launchFadeMs))
                 guard !didComplete else { return }
                 if !reduceMotion {
-                    withAnimation(.easeOut(duration: 0.25)) { overlayOpacity = 0 }
+                    withAnimation(.easeOut(duration: Double(BrushedReelTokens.launchFadeMs) / 1000)) { overlayOpacity = 0 }
                 }
-                try await Task.sleep(for: .milliseconds(250))
+                try await Task.sleep(for: .milliseconds(BrushedReelTokens.launchFadeMs))
                 completeOnce()
             } catch { }
         }

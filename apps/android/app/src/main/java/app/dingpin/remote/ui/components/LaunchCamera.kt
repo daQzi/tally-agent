@@ -2,6 +2,7 @@ package app.dingpin.remote.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -11,29 +12,63 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import app.dingpin.remote.ui.theme.BrushedReelTokens
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** Animated "Tally Window" (哨灯视窗) brand mark matching Apple & Windows launch overlays. */
 @Composable
 internal fun LaunchCamera(modifier: Modifier, progress: () -> Float) {
+    // Centre of the 23-unit metal bezel, starting directly above the LED.
+    val track = remember {
+        val path = Path().apply {
+            moveTo(377f, 65.5f)
+            lineTo(124f, 65.5f)
+            cubicTo(91.7f, 65.5f, 65.5f, 91.7f, 65.5f, 124f)
+            lineTo(65.5f, 388f)
+            cubicTo(65.5f, 420.3f, 91.7f, 446.5f, 124f, 446.5f)
+            lineTo(388f, 446.5f)
+            cubicTo(420.3f, 446.5f, 446.5f, 420.3f, 446.5f, 388f)
+            lineTo(446.5f, 124f)
+            cubicTo(446.5f, 91.7f, 420.3f, 65.5f, 388f, 65.5f)
+            lineTo(377f, 65.5f)
+        }
+        PathMeasure().apply { setPath(path, false) }
+    }
+    val segment = remember { Path() }
     Canvas(modifier) {
-        val time = progress()
+        val motionMs = (BrushedReelTokens.launchMs - BrushedReelTokens.launchFadeMs).toFloat()
+        val time = progress() * motionMs
         fun phase(start: Float, end: Float): Float {
             val t = ((time - start) / (end - start)).coerceIn(0f, 1f)
             return t * t * (3f - 2f * t)
         }
 
-        val bodyReveal = phase(0f, 0.36f)
-        val grooveSweep = phase(0.22f, 0.62f)
-        val lamp = phase(0.55f, 1f)
-        val alpha = 0.15f + 0.85f * bodyReveal
+        val traceEnd = BrushedReelTokens.launchTraceMs.toFloat()
+        val ignition = BrushedReelTokens.launchIgniteMs.toFloat()
+        val bodyReveal = phase(0f, traceEnd * 0.55f)
+        val grooveSweep = phase(traceEnd * 0.42f, traceEnd)
+        val trace = 0.32f * (time / traceEnd).coerceIn(0f, 1f) + 0.68f * phase(0f, traceEnd)
+        val drop = phase(traceEnd, ignition)
+        val lamp = phase(ignition, BrushedReelTokens.launchLitMs.toFloat())
+        val ring = phase(ignition, motionMs)
+        val alpha = 0.58f + 0.42f * bodyReveal
+
+        fun section(from: Float, to: Float): Path {
+            segment.reset()
+            track.getSegment(from.coerceAtLeast(0f) * track.length, to * track.length, segment)
+            return segment
+        }
 
         val side = minOf(size.width, size.height)
-        val scaleFactor = (side / 512f) * (0.93f + 0.07f * bodyReveal)
+        val scaleFactor = (side / 512f) * (0.966f + 0.034f * bodyReveal)
         val offsetX = (size.width - 512f * scaleFactor) / 2f
         val offsetY = (size.height - 512f * scaleFactor) / 2f
 
@@ -73,15 +108,9 @@ internal fun LaunchCamera(modifier: Modifier, progress: () -> Float) {
                 )
 
                 // 2. Machined brushed-silver inner bezel
-                drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.68f),
-                    topLeft = Offset(52f, 52f),
-                    size = Size(408f, 408f),
-                    cornerRadius = CornerRadius(72f, 72f),
-                    style = Stroke(4f),
-                    alpha = alpha,
-                )
-                drawRoundRect(
+                drawPath(section(0f, 1f), Color.Black.copy(alpha = 0.62f), alpha, style = Stroke(28f))
+                drawPath(
+                    path = section(0f, trace),
                     brush = Brush.linearGradient(
                         colorStops = arrayOf(
                             0.00f to Color(0xFFF5F7FC),
@@ -93,9 +122,7 @@ internal fun LaunchCamera(modifier: Modifier, progress: () -> Float) {
                         start = Offset(54f, 54f),
                         end = Offset(458f, 458f),
                     ),
-                    topLeft = Offset(54f, 54f),
-                    size = Size(404f, 404f),
-                    cornerRadius = CornerRadius(70f, 70f),
+                    style = Stroke(23f, cap = StrokeCap.Round),
                     alpha = alpha,
                 )
 
@@ -189,7 +216,7 @@ internal fun LaunchCamera(modifier: Modifier, progress: () -> Float) {
                 )
 
                 // Unlit LED base + lit crimson dome
-                drawCircle(Color(0xFF3D1214), 20.5f, lampCenter, alpha = alpha)
+                drawCircle(BrushedReelTokens.dark.ledOff, 20.5f, lampCenter, alpha = alpha)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colorStops = arrayOf(
@@ -203,7 +230,7 @@ internal fun LaunchCamera(modifier: Modifier, progress: () -> Float) {
                     ),
                     radius = 20.5f,
                     center = lampCenter,
-                    alpha = alpha * (0.18f + 0.82f * lamp),
+                    alpha = alpha * lamp,
                 )
 
                 // Specular catchlight
@@ -213,6 +240,36 @@ internal fun LaunchCamera(modifier: Modifier, progress: () -> Float) {
                     size = Size(11.4f, 7.8f),
                     alpha = alpha,
                 )
+
+                fun glow(center: Offset, radius: Float, tint: Color) {
+                    val brush = Brush.radialGradient(listOf(tint, tint.copy(alpha = 0f)), center, radius)
+                    drawCircle(brush, radius, center)
+                }
+                if (lamp < 1f) {
+                    val ice = Color(0xFF6BC4FF)
+                    fun tail(fraction: Float, width: Float, tint: Color) {
+                        drawPath(section(trace - fraction, trace), tint, alpha * (1f - drop),
+                            style = Stroke(width, cap = StrokeCap.Round))
+                    }
+                    tail(0.19f, 26f, ice.copy(alpha = 0.64f))
+                    tail(0.10f, 11f, Color.White.copy(alpha = 0.72f))
+                    tail(0.04f, 4f, Color.White)
+                    val tip = track.getPosition(trace * track.length)
+                    val point = Offset(tip.x + 6f * sin(PI.toFloat() * drop), tip.y + (lampCenter.y - tip.y) * drop)
+                    val light = if (drop > 0.55f) Color(0xFFFF8A47) else ice
+                    val strength = alpha * (1f - lamp)
+                    glow(point, 82f, light.copy(alpha = 0.66f * strength))
+                    glow(point, 36f, light.copy(alpha = strength))
+                    drawCircle(Color.White, 15f - 5f * drop, point, strength, style = Stroke(2.5f))
+                    drawCircle(Color.White, 5f, point, strength)
+                }
+                if (lamp > 0f && ring < 1f) {
+                    val strength = lamp * (1f - ring)
+                    glow(lampCenter, 134f, red.copy(alpha = 0.44f * strength))
+                    glow(lampCenter, 35f, Color(0xFFFF9500).copy(alpha = 0.62f * strength))
+                    drawCircle(red, 23f + 105f * sqrt(ring), lampCenter, 0.8f * strength, style = Stroke(2.8f))
+                    drawCircle(Color.White, 7f, lampCenter, 0.78f * strength)
+                }
             }
         }
     }

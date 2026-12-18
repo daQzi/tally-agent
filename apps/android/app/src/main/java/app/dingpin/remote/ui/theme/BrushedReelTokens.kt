@@ -113,7 +113,11 @@ internal object BrushedReelTokens {
     const val snapDistance = 48
     const val screenMs = 140
     const val rackCollapseDelayMs = 600
-    const val launchMs = 1800
+    const val launchMs = 2200
+    const val launchFadeMs = 250
+    const val launchTraceMs = 1150
+    const val launchIgniteMs = 1360
+    const val launchLitMs = 1470
     const val islandSpacing = 52
     const val islandDepth = 66
     const val islandIdleSeconds = 4

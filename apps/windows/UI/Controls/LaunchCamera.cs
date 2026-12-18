@@ -1,12 +1,27 @@
 using System;
 using System.Windows;
 using System.Windows.Media;
+using DingPin.Windows.Services;
 
 namespace DingPin.Windows.UI.Controls;
 
 /// Animated "Tally Window" (哨灯视窗) brand mark used by the Windows launch overlay.
 public sealed class LaunchCamera : FrameworkElement
 {
+    // Centre of the 23-unit bezel. Start and finish directly above the LED.
+    private static readonly PathGeometry Track = MakeTrack();
+    private const double Perimeter = 4 * 264 + 2 * Math.PI * 58.5;
+
+    private static PathGeometry MakeTrack()
+    {
+        var path = PathGeometry.CreateFromGeometry(Geometry.Parse(
+            "M377 65.5 H124 C91.7 65.5 65.5 91.7 65.5 124 V388 " +
+            "C65.5 420.3 91.7 446.5 124 446.5 H388 C420.3 446.5 446.5 420.3 446.5 388 " +
+            "V124 C446.5 91.7 420.3 65.5 388 65.5 H377"));
+        path.Freeze();
+        return path;
+    }
+
     public static readonly DependencyProperty ProgressProperty = DependencyProperty.Register(
         nameof(Progress), typeof(double), typeof(LaunchCamera), new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender));
 
@@ -18,24 +33,43 @@ public sealed class LaunchCamera : FrameworkElement
 
     protected override void OnRender(DrawingContext dc)
     {
+        const double motionMs = BrushedReelTokens.LaunchMs - BrushedReelTokens.LaunchFadeMs;
+        const double traceEnd = BrushedReelTokens.LaunchTraceMs;
+        const double ignition = BrushedReelTokens.LaunchIgniteMs;
+        var time = Progress * motionMs;
         double Phase(double start, double end)
         {
-            var t = Math.Clamp((Progress - start) / (end - start), 0, 1);
+            var t = Math.Clamp((time - start) / (end - start), 0, 1);
             return t * t * (3 - 2 * t);
         }
 
-        var bodyReveal = Phase(0.0, 0.36);
-        var grooveSweep = Phase(0.22, 0.62);
-        var lamp = Phase(0.55, 1.0);
+        var bodyReveal = Phase(0, traceEnd * 0.55);
+        var grooveSweep = Phase(traceEnd * 0.42, traceEnd);
+        var trace = 0.32 * Math.Clamp(time / traceEnd, 0, 1) + 0.68 * Phase(0, traceEnd);
+        var drop = Phase(traceEnd, ignition);
+        var lamp = Phase(ignition, BrushedReelTokens.LaunchLitMs);
+        var ring = Phase(ignition, motionMs);
+
+        void StrokeTrack(Brush brush, double thickness, double from = 0)
+        {
+            if (trace <= from) return;
+            var pen = new Pen(brush, thickness) { DashCap = PenLineCap.Round, StartLineCap = PenLineCap.Round };
+            if (trace < 1 || from > 0)
+            {
+                var units = Perimeter / thickness;
+                pen.DashStyle = new DashStyle(new[] { units * (trace - from), units + 1 }, -from * units);
+            }
+            dc.DrawGeometry(null, pen, Track);
+        }
 
         var width = ActualWidth > 0 ? ActualWidth : 320;
         var height = ActualHeight > 0 ? ActualHeight : 205;
         var side = Math.Min(width, height);
-        var scale = (side / 512.0) * (0.93 + 0.07 * bodyReveal);
+        var scale = (side / 512.0) * (0.966 + 0.034 * bodyReveal);
         var offsetX = (width - 512.0 * scale) / 2.0;
         var offsetY = (height - 512.0 * scale) / 2.0;
 
-        dc.PushOpacity(0.15 + 0.85 * bodyReveal);
+        dc.PushOpacity(0.58 + 0.42 * bodyReveal);
         dc.PushTransform(new TranslateTransform(offsetX, offsetY));
         dc.PushTransform(new ScaleTransform(scale, scale));
 
@@ -65,9 +99,7 @@ public sealed class LaunchCamera : FrameworkElement
         dc.DrawRoundedRectangle(chassisBrush, rimPen, new Rect(2, 2, 508, 508), 112, 112);
 
         // 2. Machined brushed-silver inner bezel
-        var bezelRect = new Rect(54, 54, 404, 404);
-        dc.DrawRoundedRectangle(null, new Pen(new SolidColorBrush(Color.FromArgb(174, 0, 0, 0)), 4),
-            new Rect(52, 52, 408, 408), 72, 72);
+        dc.DrawGeometry(null, new Pen(new SolidColorBrush(Color.FromArgb(158, 0, 0, 0)), 28), Track);
         var silverBrush = new LinearGradientBrush
         {
             StartPoint = new Point(0, 0),
@@ -81,7 +113,7 @@ public sealed class LaunchCamera : FrameworkElement
                 new(Color.FromRgb(176, 186, 201), 1.00)
             }
         };
-        dc.DrawRoundedRectangle(silverBrush, null, bezelRect, 70, 70);
+        StrokeTrack(silverBrush, 23);
 
         // 3. Recessed workbench window interior
         var innerRect = new Rect(77, 77, 358, 358);
@@ -155,8 +187,8 @@ public sealed class LaunchCamera : FrameworkElement
         dc.DrawEllipse(ringBrush, null, lampCenter, 26, 26);
 
         // Unlit LED base + lit crimson dome
-        dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(61, 18, 20)), null, lampCenter, 20.5, 20.5);
-        dc.PushOpacity(0.18 + 0.82 * lamp);
+        dc.DrawEllipse(new SolidColorBrush(BrushedReelTokens.Dark.LedOff), null, lampCenter, 20.5, 20.5);
+        dc.PushOpacity(lamp);
         var ledBrush = new RadialGradientBrush
         {
             GradientOrigin = new Point(0.38, 0.38),
@@ -180,6 +212,45 @@ public sealed class LaunchCamera : FrameworkElement
             5.7,
             3.9
         );
+
+        void Glow(Point point, double radius, Color color, double strength)
+        {
+            color.A = (byte)(255 * strength);
+            var edge = Color.FromArgb(0, color.R, color.G, color.B);
+            dc.DrawEllipse(new RadialGradientBrush(color, edge), null, point, radius, radius);
+        }
+
+        if (lamp < 1)
+        {
+            var ice = Color.FromRgb(107, 196, 255);
+            dc.PushOpacity(1 - drop);
+            StrokeTrack(new SolidColorBrush(Color.FromArgb(163, ice.R, ice.G, ice.B)), 26, Math.Max(0, trace - 0.19));
+            StrokeTrack(new SolidColorBrush(Color.FromArgb(184, 255, 255, 255)), 11, Math.Max(0, trace - 0.10));
+            StrokeTrack(Brushes.White, 4, Math.Max(0, trace - 0.04));
+            dc.Pop();
+
+            Track.GetPointAtFractionLength(trace, out var tip, out _);
+            var point = new Point(tip.X + 6 * Math.Sin(Math.PI * drop), tip.Y + (lampCenter.Y - tip.Y) * drop);
+            var light = drop > 0.55 ? Color.FromRgb(255, 138, 71) : ice;
+            dc.PushOpacity(1 - lamp);
+            Glow(point, 82, light, 0.66);
+            Glow(point, 36, light, 1);
+            dc.DrawEllipse(null, new Pen(Brushes.White, 2.5), point, 15 - 5 * drop, 15 - 5 * drop);
+            dc.DrawEllipse(Brushes.White, null, point, 5, 5);
+            dc.Pop();
+        }
+        if (lamp > 0 && ring < 1)
+        {
+            var strength = lamp * (1 - ring);
+            var red = BrushedReelTokens.Light.Signal;
+            Glow(lampCenter, 134, red, 0.44 * strength);
+            Glow(lampCenter, 35, Color.FromRgb(255, 149, 0), 0.62 * strength);
+            var radius = 23 + 105 * Math.Sqrt(ring);
+            dc.PushOpacity(0.8 * strength);
+            dc.DrawEllipse(null, new Pen(new SolidColorBrush(red), 2.8), lampCenter, radius, radius);
+            dc.DrawEllipse(Brushes.White, null, lampCenter, 7, 7);
+            dc.Pop();
+        }
 
         dc.Pop();
         dc.Pop();

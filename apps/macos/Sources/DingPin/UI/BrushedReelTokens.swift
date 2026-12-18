@@ -111,7 +111,11 @@ enum BrushedReelTokens {
     static let snapDistance: CGFloat = 48
     static let screenMs: Int = 140
     static let rackCollapseDelayMs: Int = 600
-    static let launchMs: Int = 1800
+    static let launchMs: Int = 2200
+    static let launchFadeMs: Int = 250
+    static let launchTraceMs: Int = 1150
+    static let launchIgniteMs: Int = 1360
+    static let launchLitMs: Int = 1470
     static let islandSpacing: CGFloat = 52
     static let islandDepth: CGFloat = 66
     static let islandIdleSeconds: CGFloat = 4
