@@ -1,9 +1,34 @@
+import Darwin
 import DingPinCore
 import Foundation
 import Testing
 
 @Suite("Agent Native Hooks, Installer, Presence Router & Webhook Privacy")
 struct AgentHookTests {
+    @Test("Read a complete Codex event even if the helper exits first or writes in chunks")
+    func hookSocketDelivery() throws {
+        for delayed in [false, true] {
+            var pair = [Int32](repeating: -1, count: 2)
+            try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+            let reader = pair[0], writer = pair[1]
+            defer { Darwin.close(reader) }
+            let message = AgentHookRawPayload(agent: "codex", event: "Stop", rawJSON: delayed ? String(repeating: "\"", count: 40_000) : "{}")
+            let line = try JSONEncoder().encode(message) + Data([0x0a])
+            let send: @Sendable () -> Void = {
+                let file = FileHandle(fileDescriptor: writer, closeOnDealloc: true)
+                try? file.write(contentsOf: line)
+                try? file.close()
+            }
+            if delayed {
+                DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(10), execute: send)
+            } else {
+                send()
+            }
+            let received = AgentHookSocketReader.readLine(from: reader)
+            #expect(try JSONDecoder().decode(AgentHookRawPayload.self, from: received) == message)
+        }
+    }
+
     @Test("AgentKind maps all 19 mainstream identifiers including DeepSeek Harness, Cline, Qwen, iFlow, Augment plus custom and tier flags")
     func agentKindMappingAndTiers() {
         #expect(AgentKind.installableCases.count == 19)
