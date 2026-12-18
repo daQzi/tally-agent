@@ -33,6 +33,10 @@
 
 原生接入 **Claude Code、Codex、Cursor、Antigravity、Gemini CLI、Cline、OpenCode、GitHub Copilot CLI、Kimi Code、Qwen Code** 等 19+ 编程工具及自定义 CLI。仅有退出信号时不误报成功，自动保留报错片段与上下文依据；**「停这条就停这条」**——关闭关注绝不会终止你正在运行的终端或 IDE。
 
+Mac 和 Windows 首次启动 Tally 时会自动检测本机工具、合并事件配置。以后安装了新工具，重启 Tally 即可补齐；手动卸载的集成会跳过。首次接入 Codex 时，若弹出授权提示，确认一次即可接入 Tally 的 6 类事件。已信任的配置无需重复确认。若当前 Codex 版本不支持在 Tally 内确认，请在 Codex 的 Hook 设置中检查后新开会话。
+
+在「设置 → Agent 原生集成」可检查授权和最近收到事件的时间。默认只提醒正在关注的窗口，需要接收其他会话的提醒时，打开「未手动关注时也自动提醒」。
+
 ![Tally 编程助手联动与测试核验](assets/showcase/zh/03-coding-hooks.png)
 
 ---

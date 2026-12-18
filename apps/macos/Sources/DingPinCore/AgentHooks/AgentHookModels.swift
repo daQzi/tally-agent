@@ -100,7 +100,7 @@ public enum AgentKind: String, Codable, Sendable, CaseIterable, Identifiable {
     public var trustNote: String? {
         switch self {
         case .codex:
-            return "Codex 首次加载新 Hook 时会提示信任确认，在终端确认一次即可生效。"
+            return "已配置 Codex。若仍未收到事件，请在 Codex 的 Hook 设置中确认 Tally 并新开会话。"
         default:
             return nil
         }

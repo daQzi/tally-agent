@@ -1,4 +1,6 @@
 using System;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -26,6 +28,78 @@ public partial class App : System.Windows.Application
 
     internal string SyncedHookBinaryPath => _hookPipeServer?.SyncedBinaryPath ?? AgentHookInstaller.DefaultHookBinaryPath();
 
+    internal string CodexStatus { get; private set; } = "";
+    private bool _checkingCodex;
+
+    internal async Task ConfigureDetectedAgentsAsync()
+    {
+        if (_settings == null || !File.Exists(SyncedHookBinaryPath)) return;
+        var installer = new AgentHookInstaller(hookBinaryPath: SyncedHookBinaryPath);
+        var disabled = _settings.Current.AgentHooks.DisabledAgents.ToArray();
+        await Task.Run(() => installer.AutoInstallDetected(disabled));
+        _mainWindow?.RefreshAgentHookRows();
+        if (_settings.Current.AgentHooks.AutoInstallDetectedAgents) await ReviewCodexAsync(automatic: true);
+    }
+
+    internal async Task ReviewCodexAsync(bool automatic = false)
+    {
+        if (_settings == null || _checkingCodex) return;
+        var hooks = _settings.Current.AgentHooks;
+        var installer = new AgentHookInstaller(hookBinaryPath: SyncedHookBinaryPath);
+        bool Configured() => hooks.Enabled && !hooks.DisabledAgents.Contains("codex", StringComparer.OrdinalIgnoreCase) &&
+            installer.DetectStatus(AgentKind.Codex) == AgentInstallStatus.Installed;
+        if (!Configured()) return;
+        _checkingCodex = true;
+        try
+        {
+            CodexStatus = "正在检查授权";
+            _mainWindow?.RefreshAgentHookRows();
+            var result = await CodexInventoryAsync();
+            if (!Configured() || Dispatcher.HasShutdownStarted) return;
+            if (result.StartsWith("review:", StringComparison.Ordinal) && (!automatic || hooks.LastCodexReview != result))
+            {
+                hooks.LastCodexReview = result;
+                _settings.Save();
+                var choice = MessageBox.Show(
+                    $"Codex 将运行以下本机助手，向 Tally 发送会话开始、提交提示、工具调用、权限请求、完成和中断事件。事件可能包含项目路径和任务内容。只授权这 6 类 Tally Hook，不批准任何工具操作。\n\n{SyncedHookBinaryPath}",
+                    "允许 Tally 接收 Codex 事件？", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+                if (choice == MessageBoxResult.Yes) result = await CodexInventoryAsync(result);
+            }
+            CodexStatus = result switch
+            {
+                "trusted" => "已授权",
+                "disabled" => "Codex 中已停用",
+                _ when result.StartsWith("review:", StringComparison.Ordinal) => "待授权",
+                _ => "请在 Codex 中检查信任"
+            };
+        }
+        finally
+        {
+            _checkingCodex = false;
+            _mainWindow?.RefreshAgentHookRows();
+        }
+    }
+
+    private static async Task<string> CodexInventoryAsync(string? confirmed = null)
+    {
+        var dir = Path.Combine(AppContext.BaseDirectory, "Pi");
+        var start = new ProcessStartInfo(Path.Combine(dir, "node.exe"))
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true
+        };
+        start.ArgumentList.Add(Path.Combine(dir, "codex-hooks.mjs"));
+        if (confirmed != null) start.ArgumentList.Add(confirmed);
+        try
+        {
+            using var process = Process.Start(start);
+            if (process == null) return "manual";
+            var output = await process.StandardOutput.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            return process.ExitCode == 0 ? output.Trim() : "manual";
+        }
+        catch (Exception) { return "manual"; }
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -45,18 +119,7 @@ public partial class App : System.Windows.Application
         _watchEngine.RemotePresenceProvider = () => (_remoteHost?.IsClientConnected == true, _remoteHost?.DeviceCode ?? "");
         _hookPipeServer = new AgentHookPipeServer(raw => _watchEngine?.ReceiveAgentHookEvent(raw));
         if (_settings.Current.AgentHooks.Enabled && _settings.Current.AgentHooks.AutoInstallDetectedAgents)
-        {
-            var hookBin = SyncedHookBinaryPath;
-            var disabled = _settings.Current.AgentHooks.DisabledAgents.ToArray();
-            _ = Task.Run(() =>
-            {
-                var installedNow = new AgentHookInstaller(hookBinaryPath: hookBin).AutoInstallDetected(disabled);
-                if (installedNow.Contains(AgentKind.Codex))
-                {
-                    Dispatcher.BeginInvoke(() => _trayIcon?.BotNotice("已自动接入 Codex Hook，首次使用请在终端确认一次信任。"));
-                }
-            });
-        }
+            _ = ConfigureDetectedAgentsAsync();
         _pinManager = new PinWindowManager(_settings, _watchEngine, Dispatcher);
         _remoteHost.PrivacyCurtainChanged += active => Dispatcher.BeginInvoke(() => UpdatePrivacyCurtain(active));
         _trayIcon = new TrayIconService();

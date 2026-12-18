@@ -143,12 +143,16 @@ final class AgentHookServer: @unchecked Sendable {
 
     private func readAndDispatch(clientFD: Int32) {
         defer { Darwin.close(clientFD) }
+        // Accepted sockets on Darwin inherit O_NONBLOCK. Allow the helper time to send its first bytes.
+        let flags = fcntl(clientFD, F_GETFL, 0)
+        guard flags >= 0, fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK) == 0 else { return }
         var noSigPipe: Int32 = 1
         _ = setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         var tv = timeval(tv_sec: 0, tv_usec: 150_000)
-        _ = setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        guard setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size)) == 0 else { return }
 
-        let maxBytes = 65_536
+        // A 64 KiB stdin payload is escaped again in the NDJSON envelope.
+        let maxBytes = 6 * 65_536 + 4096
         var data = Data()
         var buf = [UInt8](repeating: 0, count: 4096)
         while data.count < maxBytes {

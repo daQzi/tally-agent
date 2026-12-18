@@ -308,7 +308,7 @@
 "quality.locked" = "Locked Original";
 "quality.locked.detail" = "Keep original resolution on slow links (reduces frame rate instead)";
 "quality.stable" = "Stable FPS";
-"quality.stable.detail" = "Lock resolution & frame rate; adapt bitrate only on slow links";
+"quality.stable.detail" = "Fixed resolution. Up to 60 fps on low-latency LANs, 30 fps otherwise.";
 "quality.balanced" = "Balanced";
 "quality.balanced.detail" = "Clarity & responsiveness (1080P · 45fps)";
 "quality.smooth" = "Smooth";
@@ -547,7 +547,7 @@
 "ws.split_short" = "Split";
 "ws.adapt_clamped" = "Min-width clamped";
 "ws.adapt_fullscreen" = "Fullscreen locked";
-"ws.adapt_perm" = "AX permission needed";
+"ws.adapt_perm" = "Allow Tally in Accessibility settings on your Mac to control it.";
 "ws.adapt_readonly" = "Read-only mode";
 "ws.exit_fullscreen_fit" = "Exit Fullscreen Fit";
 "ws.exiting_fullscreen" = "Exiting host fullscreen...";

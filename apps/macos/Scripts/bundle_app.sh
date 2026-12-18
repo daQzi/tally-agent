@@ -97,7 +97,7 @@ if [[ ! -x "$PI_DIR/node_modules/.bin/esbuild" || "$PI_DIR/package-lock.json" -n
 fi
 node "$PI_DIR/build.mjs" "$PI_TARGET"
 mkdir -p "$RESOURCES_DIR/Pi"
-cp "$PI_OUT/agent.mjs" "$PI_OUT/NOTICE.txt" "$PI_OUT/NODE-LICENSE.txt" "$RESOURCES_DIR/Pi/"
+cp "$PI_OUT/agent.mjs" "$PI_OUT/codex-hooks.mjs" "$PI_OUT/NOTICE.txt" "$PI_OUT/NODE-LICENSE.txt" "$RESOURCES_DIR/Pi/"
 cp "$PI_OUT/node" "$MACOS_DIR/TallyPi"
 chmod +x "$MACOS_DIR/TallyPi"
 

@@ -3,6 +3,39 @@ import Testing
 
 @Suite("Remote Stream Policy & Hysteresis")
 struct RemoteStreamPolicyTests {
+    @Test("Explicit 60 fps requests respect the preset cap and preserve automatic defaults")
+    func mobileCaptureTargets() {
+        #expect(StreamQualityMode.high.targetFPS(requestedFPS: 60) == 60)
+        #expect(StreamQualityMode.locked.targetFPS(requestedFPS: 60) == 60)
+        #expect(StreamQualityMode.high.targetFPS(requestedFPS: 30) == 30)
+        #expect(StreamQualityMode.locked.targetFPS(requestedFPS: 120) == 60)
+        #expect(StreamQualityMode.auto.targetFPS(requestedFPS: 0) == 45)
+        #expect(StreamQualityMode.auto.targetFPS(requestedFPS: 60) == 60)
+        #expect(StreamQualityMode.stable.targetFPS(requestedFPS: 60) == 60)
+        #expect(StreamQualityMode.stable.targetFPS(requestedFPS: 30) == 30)
+        #expect(StreamQualityMode.balanced.targetFPS(requestedFPS: 60) == 45)
+        #expect(StreamQualityMode.smooth.targetFPS(requestedFPS: 60) == 30)
+        #expect(StreamQualityMode.low.targetFPS(requestedFPS: 60) == 24)
+    }
+
+    @Test("A stalled encoder catches up in one callback, keeping the last change before idle")
+    func scrollBurst() {
+        let inbox = RemoteCaptureInbox<Int>()
+        var callbacks = 0
+        for frame in 1...60 {
+            if inbox.offer(frame, isIdle: frame > 57) { callbacks += 1 }
+        }
+        #expect(callbacks == 1)
+        #expect(inbox.take() == 57)
+        #expect(inbox.offer(61, isIdle: true))
+        #expect(!inbox.offer(62, isIdle: false))
+        #expect(inbox.take() == 62)
+        #expect(inbox.offer(63, isIdle: false))
+        inbox.close()
+        #expect(!inbox.offer(64, isIdle: false))
+        #expect(inbox.take() == nil)
+    }
+
     @Test("Relay RTT profile keeps 12ms hysteresis around step boundaries")
     func relayHysteresis() {
         let initial = RelayRTTProfile.resolve(155)

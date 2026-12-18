@@ -91,6 +91,27 @@ enum LiveWorkspaceReplay {
         precondition(StreamQualityPreset.stable.maxFPS == 30)
         precondition(StreamQualityPreset.stable.maxLongEdge == 1920)
         precondition(StreamQualityPreset.stable.preferHEVC)
+        let stable = StreamQualityPreset.stable
+        var link = LinkQualityState()
+        let baseline = ResolvedStreamQuality(maxFPS: 30, maxBitrateKbps: 4500)
+        let boosted = ResolvedStreamQuality(maxFPS: 60, maxBitrateKbps: 7500)
+        precondition(stable.resolve(for: link) == baseline)
+        for (rtt, expected) in [(8, boosted), (58, boosted), (65, baseline), (58, baseline)] {
+            link = LinkQualityState(linkMode: "lan", rttMs: UInt32(rtt), previous: link)
+            precondition(stable.resolve(for: link) == expected)
+        }
+        for mode in ["wan_relay", "wan_direct", "tailscale", ""] {
+            link = LinkQualityState(linkMode: "lan", rttMs: 0, previous: link)
+            precondition(stable.resolve(for: link) == boosted)
+            precondition(StreamQualityPreset.auto.resolve(for: link) == ResolvedStreamQuality(maxFPS: 60, maxBitrateKbps: 0))
+            link = LinkQualityState(linkMode: mode, rttMs: 8, previous: link)
+            precondition(stable.resolve(for: link) == baseline)
+            precondition(StreamQualityPreset.auto.resolve(for: link).maxFPS == 0)
+        }
+        let fast = LinkQualityState(linkMode: "lan", rttMs: 8)
+        for preset in StreamQualityPreset.allCases where preset != .auto && preset != .stable {
+            precondition(preset.resolve(for: link) == preset.resolve(for: fast))
+        }
         precondition(FullDesktopViewMode(rawValue: "auto_landscape") == .autoLandscape)
         precondition(FullDesktopViewMode(rawValue: "portrait_focus") == .portraitFocus)
 

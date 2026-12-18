@@ -19,45 +19,94 @@ import Foundation
     @ObservationIgnored private var lastHookActivityByAgent: [AgentKind: Date] = [:]
     @ObservationIgnored private var lastUnpinnedCooldown: [String: Date] = [:]
 
+    var codexStatus = ""
+    private var checkingCodex = false
+
     func start() {
-        syncHookBinary()
-        if host?.persisted.agentHookConfig.enabled == true,
-           host?.persisted.agentHookConfig.autoInstallDetectedAgents == true {
-            autoInstallDetectedAgents(announceCodexTrust: true)
-        } else {
-            refreshStatuses()
-        }
         server.start { [weak self] payload in
             Task { @MainActor [weak self] in
                 self?.handleRawPayload(payload)
             }
         }
+        if host?.persisted.agentHookConfig.enabled == true,
+           host?.persisted.agentHookConfig.autoInstallDetectedAgents == true {
+            autoInstallDetectedAgents()
+        } else {
+            syncHookBinary()
+            refreshStatuses()
+        }
     }
 
-    func autoInstallDetectedAgents(announceCodexTrust: Bool = false) {
+    private func prepareHelper() -> Bool {
         syncHookBinary()
+        guard FileManager.default.isExecutableFile(atPath: syncedBinaryPath) else {
+            refreshStatuses()
+            statusMessage = "无法安装 Tally 事件助手，请重新启动 Tally。"
+            return false
+        }
+        return true
+    }
+
+    func autoInstallDetectedAgents() {
+        guard prepareHelper() else { return }
         let disabled = Set(host?.persisted.agentHookConfig.disabledAgents ?? [])
         let installedNow = AgentHookInstaller(hookBinaryPath: syncedBinaryPath)
             .autoInstallDetected(disabledAgents: disabled)
         refreshStatuses()
-        guard !installedNow.isEmpty else { return }
-        let names = installedNow.map(\.displayName).joined(separator: "、")
-        if installedNow.contains(.codex) {
-            statusMessage = "已自动接入 \(names) 原生事件；Codex 首次启用需在终端或 Codex 设置内确认一次信任。"
-            if announceCodexTrust, host?.persisted.watchSystemNotificationEnabled == true {
-                MacSystemNotificationNotifier.shared.postWatchAlert(
-                    pinID: UUID(),
-                    appName: "Tally",
-                    headline: "已自动接入 \(names) Hook",
-                    body: "Codex 首次启用新 Hook 需在 Codex 弹窗或设置里确认一次信任，确认后即永久生效。",
-                    severity: .info,
-                    runID: nil,
-                    eventID: UUID()
-                )
-            }
-        } else {
-            statusMessage = "已自动接入 \(names) 原生事件。"
+        if !installedNow.isEmpty {
+            statusMessage = "已自动配置 \(installedNow.map(\.displayName).joined(separator: "、"))。"
         }
+        if statuses[.codex] == .installed, !disabled.contains(where: { $0.lowercased() == "codex" }) {
+            reviewCodex(automatic: true)
+        }
+    }
+
+    func reviewCodex(automatic: Bool = false) {
+        guard !checkingCodex, statuses[.codex] == .installed else { return }
+        checkingCodex = true
+        codexStatus = "正在检查授权"
+        Task {
+            defer { checkingCodex = false }
+            var result = await Self.codexInventory()
+            guard statuses[.codex] == .installed else { return }
+            let key = "Tally.codex.lastHookReview"
+            if result.hasPrefix("review:"), !automatic || UserDefaults.standard.string(forKey: key) != result {
+                let alert = NSAlert()
+                alert.messageText = "允许 Tally 接收 Codex 事件？"
+                alert.informativeText = "Codex 将运行以下本机助手，向 Tally 发送会话开始、提交提示、工具调用、权限请求、完成和中断事件。事件可能包含项目路径和任务内容。只授权这 6 类 Tally Hook，不批准任何工具操作。\n\n\(syncedBinaryPath)"
+                alert.addButton(withTitle: "允许接入")
+                alert.addButton(withTitle: "稍后")
+                alert.buttons.last?.keyEquivalent = "\u{1b}"
+                UserDefaults.standard.set(result, forKey: key)
+                if alert.runModal() == .alertFirstButtonReturn {
+                    result = await Self.codexInventory(confirmed: result)
+                }
+            }
+            switch result {
+            case "trusted": codexStatus = "已授权"
+            case "disabled": codexStatus = "Codex 中已停用"
+            default: codexStatus = result.hasPrefix("review:") ? "待授权" : "请在 Codex 中检查信任"
+            }
+        }
+    }
+
+    nonisolated private static func codexInventory(confirmed: String? = nil) async -> String {
+        await Task.detached(priority: .utility) {
+            guard let runtime = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("TallyPi"),
+                  let script = Bundle.main.resourceURL?.appendingPathComponent("Pi/codex-hooks.mjs") else { return "manual" }
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = runtime
+            process.arguments = [script.path] + (confirmed.map { [$0] } ?? [])
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            process.standardInput = FileHandle.nullDevice
+            do { try process.run() } catch { return "manual" }
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { return "manual" }
+            return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }.value
     }
 
     func stop() {
@@ -74,7 +123,7 @@ import Foundation
     }
 
     func install(_ kind: AgentKind) {
-        syncHookBinary()
+        guard prepareHelper() else { return }
         if let host {
             var disabled = host.persisted.agentHookConfig.disabledAgents
             let before = disabled.count
@@ -89,6 +138,7 @@ import Foundation
             try installer.install(kind)
             statusMessage = kind.trustNote ?? "已为 \(kind.displayName) 启用原生事件关注。"
             refreshStatuses()
+            if kind == .codex { reviewCodex() }
         } catch {
             statusMessage = "安装 \(kind.displayName) Hook 失败：\(error.localizedDescription)"
         }
@@ -176,6 +226,7 @@ import Foundation
         guard let event = AgentHookNormalizer.normalize(raw) else { return }
 
         let cfg = host.persisted.agentHookConfig
+        guard !cfg.disabledAgents.contains(where: { $0.lowercased() == event.agent.rawValue }) else { return }
         let isMuted = cfg.mutedDirectories.contains { dir in
             let clean = dir.trimmingCharacters(in: .whitespacesAndNewlines)
             return !clean.isEmpty && (event.cwd == clean || event.cwd.hasPrefix(clean + "/"))
@@ -436,7 +487,7 @@ import Foundation
         } catch {
             DiagnosticLogger.app.warning("Failed to sync tally-hook binary: \(error.localizedDescription)")
         }
-        syncedBinaryPath = fm.isExecutableFile(atPath: dstURL.path) ? dstURL.path : srcURL.path
+        syncedBinaryPath = dstURL.path
     }
 
     private func locateDebugSwiftPMBinary() -> URL? {

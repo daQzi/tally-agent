@@ -126,7 +126,7 @@ final class VirtualDisplayManager {
     }
 
     /// Notified (on the main actor) whenever the virtual display is created (id) or destroyed (0).
-    var onDisplayIDChanged: ((CGDirectDisplayID) -> Void)?
+    var onDisplayIDChanged: (@MainActor (CGDirectDisplayID) -> Void)?
 
     /// Top margin reserved for the virtual display's own menu bar ("Displays have separate Spaces" ON).
     static let placementTopMargin: CGFloat = 40
@@ -165,13 +165,15 @@ final class VirtualDisplayManager {
 
     /// Creates the display if needed and waits (WITHOUT blocking the main thread) until it is fully usable.
     func ensureVirtualDisplayReady(preferredLogicalSize: CGSize? = nil, timeout: TimeInterval = 3.0) async -> Bool {
-        guard ensureVirtualDisplay(preferredLogicalSize: preferredLogicalSize) else { return false }
+        guard !Task.isCancelled, ensureVirtualDisplay(preferredLogicalSize: preferredLogicalSize) else { return false }
+        let expectedDisplayID = displayID
         let deadline = Date().addingTimeInterval(timeout)
-        while displayBounds == nil, Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(50))
+        while displayID == expectedDisplayID, displayBounds == nil, Date() < deadline {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
         }
-        if displayBounds != nil { await VirtualDisplayTopology.shared.waitForSettlement() }
-        return displayBounds != nil
+        guard !Task.isCancelled, displayID == expectedDisplayID, displayBounds != nil else { return false }
+        await VirtualDisplayTopology.shared.waitForSettlement()
+        return !Task.isCancelled && displayID == expectedDisplayID && displayBounds != nil
     }
 
     /// Create a persistent virtual display sized for the active mobile viewport (default 1920x1280 2x HiDPI).

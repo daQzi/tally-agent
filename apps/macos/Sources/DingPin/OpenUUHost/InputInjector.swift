@@ -14,6 +14,7 @@ final class InputInjector: @unchecked Sendable {
     private var virtualDisplayID: CGDirectDisplayID = 0
     private var croppedSizes: [CGWindowID: CGSize] = [:]
     private var windowContentInsets: [CGWindowID: CGPoint] = [:]
+    private var backdropWindowIDs: Set<CGWindowID> = []
     private let injectQueue = DispatchQueue(label: "app.tally.remote.input", qos: .userInteractive)
     private let inputLock = NSLock()
     private var inputGeneration: UInt64 = 0
@@ -62,6 +63,10 @@ final class InputInjector: @unchecked Sendable {
         injectQueue.async { [weak self] in
             self?.virtualDisplayID = displayID
         }
+    }
+
+    func setBackdropWindows(_ ids: Set<CGWindowID>) {
+        inputLock.withLock { backdropWindowIDs = ids }
     }
 
     func setContentInset(for windowID: CGWindowID, inset: CGPoint, croppedSize: CGSize?) {
@@ -139,8 +144,10 @@ final class InputInjector: @unchecked Sendable {
               let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return false
         }
+        let backdrops = inputLock.withLock { backdropWindowIDs }
         return list.contains { info in
             guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == targetPID else { return false }
+            if let id = info[kCGWindowNumber as String] as? UInt32, backdrops.contains(id) { return false }
             let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
             guard layer > 0 && layer <= 1000 else { return false }
             if let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, alpha <= 0.01 {
@@ -813,6 +820,7 @@ final class InputInjector: @unchecked Sendable {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
+        let backdrops = inputLock.withLock { backdropWindowIDs }
         for info in list {
             let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
             guard layer >= 0 && layer <= 105 else { continue }
@@ -836,7 +844,7 @@ final class InputInjector: @unchecked Sendable {
             }
             let wid = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
             let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
-            if wid != 0 && pid != 0 {
+            if wid != 0 && pid != 0 && !backdrops.contains(wid) {
                 return (wid, pid_t(pid), layer)
             }
         }

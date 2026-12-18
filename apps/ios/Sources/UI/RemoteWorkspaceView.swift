@@ -27,7 +27,6 @@ public struct RemoteWorkspaceView: View {
     @State private var appliedSmartZoomKey: String? = nil
     @State private var snugSyncGate = MobileViewportSyncGate()
     @State private var snugSyncTask: Task<Void, Never>? = nil
-    @State private var showTouchOptions = false
     @State private var showWindows = false
     @State private var closeTarget: AppWindowBrief?
     @State private var showSessionMenu: Bool = false
@@ -92,19 +91,10 @@ public struct RemoteWorkspaceView: View {
                         )
                         .padding(.top, 10)
                         .padding(.trailing, 10)
-
-                        if showTouchOptions && !showKeyboardDock {
-                            VStack {
-                                Spacer()
-                                remoteTouchPicker()
-                                    .padding(.horizontal, 12)
-                                    .padding(.bottom, 16)
-                            }
-                        }
                     }
                 } else {
                     ZStack {
-                        // Keep viewport size constant when toggling dock / touch options / keyboard strip.
+                        // Keep viewport size constant when toggling dock / keyboard strip.
                         remoteVideoViewport(palette: palette, isTablet: isTablet, isFullDesktop: false)
                             .clipShape(RoundedRectangle(cornerRadius: isHandheldBezel ? 24 : 0, style: .continuous))
                             .overlay {
@@ -136,15 +126,8 @@ public struct RemoteWorkspaceView: View {
                             Spacer()
 
                             if !showKeyboardDock {
-                                VStack(spacing: 0) {
-                                    if showTouchOptions {
-                                        remoteTouchPicker()
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 4)
-                                    }
-                                    remoteFrameDock(isLandscape: isLandscape, isFullDesktop: false)
-                                }
-                                .background(fullBleed ? palette.surface.opacity(0.86) : Color.clear)
+                                remoteFrameDock(isLandscape: isLandscape, isFullDesktop: false)
+                                    .background(fullBleed ? palette.surface : palette.canvas)
                             }
                         }
                     }
@@ -335,7 +318,6 @@ public struct RemoteWorkspaceView: View {
             }
 
             Button {
-                showTouchOptions = false
                 if zoom > 1.03 {
                     zoom = 1.0
                     pan = .zero
@@ -363,7 +345,6 @@ public struct RemoteWorkspaceView: View {
             .buttonStyle(.plain)
 
             Button {
-                showTouchOptions = false
                 rotateSessionOrientation(isLandscape: isLandscape, isFullDesktop: isFullDesktop)
             } label: {
                 Image(systemName: "rotate.right")
@@ -375,7 +356,6 @@ public struct RemoteWorkspaceView: View {
             .accessibilityLabel(l10n.t(isLandscape ? "ws.overlay_rotate_portrait" : "ws.overlay_rotate_landscape"))
 
             Button {
-                showTouchOptions = false
                 autoOpenedKeyboard = true
                 showKeyboardDock = true
             } label: {
@@ -413,7 +393,6 @@ public struct RemoteWorkspaceView: View {
             }
 
             Button {
-                showTouchOptions = false
                 showSessionMenu = true
             } label: {
                 Image(systemName: fullDesktopToolbarExpanded ? "ellipsis" : "slider.horizontal.3")
@@ -547,21 +526,18 @@ public struct RemoteWorkspaceView: View {
         return HStack(spacing: 5) {
             remoteFrameTool(trackpad ? "cursorarrow" : "hand.tap",
                             l10n.t(trackpad ? "remote.pod.touch_trackpad" : "remote.pod.touch_direct"),
-                            selected: showTouchOptions) {
-                showTouchOptions.toggle()
+                            selected: trackpad) {
+                viewModel.toggleTouchMode()
             }
             remoteFrameTool("keyboard", l10n.t("remote.pod.keyboard")) {
-                showTouchOptions = false
                 autoOpenedKeyboard = true
                 showKeyboardDock = true
             }
             remoteFrameTool("rotate.right", l10n.t(isLandscape ? "ws.overlay_rotate_portrait" : "ws.overlay_rotate_landscape")) {
-                showTouchOptions = false
                 rotateSessionOrientation(isLandscape: isLandscape, isFullDesktop: isFullDesktop)
             }
             remoteFrameTool(zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                             l10n.t(zoomed ? "ws.zoom_reset_short" : "workspace.zoom_in"), selected: zoomed) {
-                showTouchOptions = false
                 if zoomed {
                     zoom = 1.0
                     pan = .zero
@@ -573,7 +549,6 @@ public struct RemoteWorkspaceView: View {
                 }
             }
             remoteFrameTool("ellipsis", l10n.t("common.more")) {
-                showTouchOptions = false
                 showSessionMenu = true
             }
         }
@@ -604,12 +579,11 @@ public struct RemoteWorkspaceView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func remoteTouchPicker(closeAfterSelection: Bool = true) -> some View {
+    private func remoteTouchPicker() -> some View {
         Picker(l10n.t("workspace.gestures"), selection: Binding(
             get: { viewModel.touchMode },
             set: { newValue in
                 if newValue != viewModel.touchMode { viewModel.toggleTouchMode() }
-                if closeAfterSelection { showTouchOptions = false }
             }
         )) {
             ForEach(TouchMode.allCases) { Text($0.label).tag($0) }
@@ -633,6 +607,7 @@ public struct RemoteWorkspaceView: View {
                 .offset(x: tf.offset.width, y: tf.offset.height)
 
                 touchSurface(tf, size: size, isFullDesktop: isFullDesktop)
+                    .frame(width: size.width, height: size.height)
 
                 if let rp = rightClickRipplePoint {
                     Circle()
@@ -738,7 +713,7 @@ public struct RemoteWorkspaceView: View {
                         .padding(4)
                         .background(palette.surface.opacity(0.98), in: Capsule())
                         .overlay(Capsule().strokeBorder(palette.borderStrong, lineWidth: 0.75))
-                        .padding(.bottom, (isFullDesktop && showTouchOptions) ? 72 : (isFullDesktop ? 20 : 16))
+                        .padding(.bottom, isFullDesktop ? 20 : 16)
                     }
                 }
 
@@ -922,8 +897,13 @@ public struct RemoteWorkspaceView: View {
                     }
                 }
             }
-            .onChange(of: size) { _, newSize in
+            .onChange(of: size) { oldSize, newSize in
                 canvasSizePt = newSize
+                if !isFullDesktop, !zoomLocked, (oldSize.width > oldSize.height) != (newSize.width > newSize.height) {
+                    zoom = 1
+                    pan = .zero
+                    zoomSingleFingerMode = .scrollPage
+                }
                 pan = clampPan(pan, zoom: zoom, in: newSize, isFullDesktop: isFullDesktop)
                 applyFullDesktopSmartZoomIfNeeded(size: newSize, isFullDesktop: isFullDesktop)
                 if keyboardFrame.isNull {
@@ -1282,7 +1262,7 @@ public struct RemoteWorkspaceView: View {
                 }
 
                 Section {
-                    remoteTouchPicker(closeAfterSelection: false)
+                    remoteTouchPicker()
                 } header: {
                     Text(l10n.t("workspace.gestures"))
                 }
@@ -1561,7 +1541,8 @@ private struct WorkspaceTouchSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ view: TouchView, context: Context) {
-        if let old = view.surface, old.windowID != windowID || old.trackpad != trackpad || old.canControl != canControl {
+        if let old = view.surface, old.windowID != windowID || old.trackpad != trackpad || old.canControl != canControl ||
+            old.projection.center != projection.center {
             view.cancelInteraction()
         }
         view.surface = self
@@ -1647,7 +1628,7 @@ private struct WorkspaceTouchSurface: UIViewRepresentable {
             guard let surface, let first = added.first else { return }
             if touches.isEmpty {
                 surface.model.releasePointer()
-                braked = surface.scroll?.cancelMomentumAndBrake() == true
+                braked = surface.scroll?.cancelMomentumAndBrake() == true && !surface.trackpad
             } else {
                 finish(cancelled: true)
             }
@@ -1729,7 +1710,7 @@ private struct WorkspaceTouchSurface: UIViewRepresentable {
                     }
                 }
             }
-            finish(cancelled: false)
+            finish(cancelled: false, now: first.timestamp)
         }
 
         override func touchesCancelled(_ cancelled: Set<UITouch>, with event: UIEvent?) {
@@ -1742,9 +1723,9 @@ private struct WorkspaceTouchSurface: UIViewRepresentable {
             touches.removeAll()
         }
 
-        private func finish(cancelled: Bool) {
+        private func finish(cancelled: Bool, now: TimeInterval = CACurrentMediaTime()) {
             if intent == .drag { surface?.model.releasePointer() }
-            if intent == .scroll { surface?.scroll?.onScrollEnded() }
+            if intent == .scroll { surface?.scroll?.onScrollEnded(now: now, cancelled: cancelled) }
             if cancelled { surface?.scroll?.cancelMomentumAndBrake() }
             intent = .ignored
         }

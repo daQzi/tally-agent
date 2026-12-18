@@ -308,7 +308,7 @@
 "quality.locked" = "Original gesperrt";
 "quality.locked.detail" = "Originale Auflösung bei langsamer Verbindung beibehalten (Bildrate wird angepasst)";
 "quality.stable" = "Stabile FPS";
-"quality.stable.detail" = "Auflösung und Bildrate sperren; bei schwachem Netz nur Bitrate anpassen";
+"quality.stable.detail" = "Feste Auflösung. Bis zu 60 fps im LAN mit geringer Latenz, sonst bis zu 30 fps.";
 "quality.balanced" = "Standard";
 "quality.balanced.detail" = "Ausgewogene Schärfe (1080P · 45 FPS)";
 "quality.smooth" = "Flüssig";
@@ -547,7 +547,7 @@
 "ws.split_short" = "Split";
 "ws.adapt_clamped" = "Min.-Breite";
 "ws.adapt_fullscreen" = "Vollbild gesperrt";
-"ws.adapt_perm" = "Bedienungshilfe";
+"ws.adapt_perm" = "Erlaube Tally auf dem Mac unter „Bedienungshilfen“ die Fernsteuerung.";
 "ws.adapt_readonly" = "Nur Lesen";
 "ws.exit_fullscreen_fit" = "Vollbild beenden";
 "ws.exiting_fullscreen" = "Vollbild wird beendet…";

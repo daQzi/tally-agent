@@ -506,6 +506,17 @@ public enum SnugViewportGeometry {
 }
 
 public enum RemoteOverlayWindowFilter {
+    /// Codex keeps an empty, display-sized panel named after the app. WindowServer
+    /// reports alpha 1 even when every pixel is transparent. Keep real dialogs.
+    public static func isCodexBackdrop(
+        bundleID: String, title: String?, layer: Int, size: CGSize,
+        isDialog: Bool, hasControls: Bool, isModal: Bool?, isMain: Bool?, isFocused: Bool?
+    ) -> Bool {
+        bundleID == "com.openai.codex" && title == "ChatGPT" && layer == 3 &&
+            size.width >= 520 && size.height >= 480 && isDialog && !hasControls &&
+            isModal == false && isMain == false && isFocused == false
+    }
+
     /// WindowServer retains closed windows and inactive tabs, sometimes even on the current Space.
     /// A minimized or hidden application window needs an exact AX target to restore it.
     public static func isSelectableWindow(

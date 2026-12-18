@@ -9,6 +9,7 @@ import app.dingpin.remote.core.search.PinyinMatcher
 import app.dingpin.remote.core.viewport.SnugDensityPreset
 import app.dingpin.remote.core.viewport.SnugDisconnectGrace
 import app.dingpin.remote.core.viewport.SnugViewportSpec
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,6 +17,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ren.onekb.openuu.AppWindowBrief
 import ren.onekb.openuu.ChatPanes
+import ren.onekb.openuu.ControlEvent
 import ren.onekb.openuu.DingPinAdaptState
 import ren.onekb.openuu.DingPinPairUri
 import ren.onekb.openuu.DingPinSplitFocus
@@ -84,6 +86,27 @@ class RemoteFeaturesUnitTest {
         assertEquals(5, app.preferredWindow(5, listOf(3)))
         assertEquals(3, app.preferredWindow(9, listOf(3)))
         assertEquals(4, app.preferredWindow(7, emptyList()))
+    }
+
+    @Test
+    fun onlyAnUninterruptedFlickNeedsBrakingBeforeTheNextTap() = runTest {
+        val phases = mutableListOf<Pair<Int, Int>>()
+        val engine = InertialScrollEngine(this) { _, _, _, _, phase, momentum -> phases += phase to momentum }
+        fun flick(endMs: Long, cancelled: Boolean = false) {
+            phases.clear()
+            engine.onScrollBegan(0.25f, 0.75f, 0L)
+            engine.onScrollDelta(0.25f, 0.75f, 0f, -16f, 20_000_000L)
+            engine.onScrollEnded(endMs * 1_000_000L, cancelled)
+            assertEquals(listOf(1 to 0, 2 to 0, 4 to 0), phases)
+        }
+        flick(250)
+        assertFalse(engine.cancelMomentumAndBrake())
+        flick(25, cancelled = true)
+        assertFalse(engine.cancelMomentumAndBrake())
+        flick(25)
+        assertTrue(engine.cancelMomentumAndBrake())
+        assertEquals(0 to 3, phases.last())
+        assertFalse(engine.cancelMomentumAndBrake())
     }
 
     @Test
@@ -242,6 +265,15 @@ class RemoteFeaturesUnitTest {
     }
 
     @Test
+    fun defaultPhoneFollowsRotationWithoutAStoredDensityOverride() {
+        val phone = SnugViewportSpec(enabled = true, canvasWidthDp = 394f, canvasHeightDp = 752f)
+        assertEquals(430, phone.preferredBaseWidth)
+        val rotated = phone.copy(canvasWidthDp = 852f, canvasHeightDp = 292f)
+        assertEquals(1194, rotated.preferredBaseWidth)
+        assertEquals(rotated.copy(densityPercent = 100).preferredBaseWidth, rotated.preferredBaseWidth)
+    }
+
+    @Test
     fun snugFineDensityRotationAndBundleExclusionsWork() {
         val compact = SnugViewportSpec(
             enabled = true,
@@ -337,14 +369,43 @@ class RemoteFeaturesUnitTest {
         assertEquals("192.168.110.201", uri?.lan)
         assertEquals("MacBook Air", uri?.name)
 
-        val autoLan = StreamQualityPreset.AUTO.resolveForLink("lan", 5)
+        val autoLan = StreamQualityPreset.AUTO.resolveForLink(ControlEvent.LinkQuality("lan", 5, ""))
+        assertEquals(60, autoLan.maxFps)
         assertEquals(0, autoLan.maxLongEdge)
         assertEquals(0, autoLan.maxBitrateKbps)
         assertTrue(autoLan.preferHevc)
 
-        val autoRelay = StreamQualityPreset.AUTO.resolveForLink("wan_relay", 120)
+        val autoRelay = StreamQualityPreset.AUTO.resolveForLink(ControlEvent.LinkQuality("wan_relay", 120, ""))
+        assertEquals(0, autoRelay.maxFps)
         assertEquals(0, autoRelay.maxLongEdge)
         assertEquals(0, autoRelay.maxBitrateKbps)
+    }
+
+    @Test
+    fun stableStreamFollowsLanChangesWithoutOscillatingOrBoostingOtherLinks() {
+        var link = ControlEvent.LinkQuality("", 0, "")
+        val stable = StreamQualityPreset.STABLE
+        val baseline = stable.resolveForLink(link)
+        assertEquals(30, baseline.maxFps)
+        assertEquals(4500, baseline.maxBitrateKbps)
+        val boosted = baseline.copy(maxFps = 60, maxBitrateKbps = 7500)
+        fun update(mode: String, rtt: Int) {
+            link = ControlEvent.LinkQuality(mode, rtt, "").following(link)
+        }
+        for ((rtt, expected) in listOf(8 to boosted, 58 to boosted, 65 to baseline, 58 to baseline)) {
+            update("lan", rtt)
+            assertEquals(expected, stable.resolveForLink(link))
+        }
+        for (mode in listOf("wan_relay", "wan_direct", "tailscale", "")) {
+            update("lan", 0)
+            assertEquals(boosted, stable.resolveForLink(link))
+            update(mode, 8)
+            assertEquals(baseline, stable.resolveForLink(link))
+        }
+        val fast = ControlEvent.LinkQuality("lan", 8, "")
+        for (preset in StreamQualityPreset.entries - setOf(stable, StreamQualityPreset.AUTO)) {
+            assertEquals(preset.resolveForLink(link), preset.resolveForLink(fast))
+        }
     }
 
     @Test

@@ -198,8 +198,12 @@ public final class MobileSessionViewModel {
     public var activeWindowId: UInt32 = 0 {
         willSet { if newValue != activeWindowId { releasePointer() } }
         didSet {
-            if oldValue != activeWindowId && connectionPhase.isConnected {
+            guard oldValue != activeWindowId else { return }
+            rightClickArmed = false
+            touchMode = Self.savedTouchMode(for: activeWindowId)
+            if connectionPhase.isConnected {
                 sendExt("mobile_focus_window", payload: ["windowId": activeWindowId])
+                syncTouchMode()
             }
         }
     }
@@ -264,7 +268,14 @@ public final class MobileSessionViewModel {
 
     private static let directOnlyPrefKey = "dingpin.wan.direct_only"
     private static let qualityPrefKey = "dingpin.stream.quality"
-    private static let touchModePrefKey = "dingpin.touch.mode"
+    private static func touchModePrefKey(for windowID: UInt32) -> String {
+        windowID == DingPinLinkConstants.fullDesktopWindowID ? "dingpin.touch.mode" : "dingpin.touch.mode.window"
+    }
+
+    private static func savedTouchMode(for windowID: UInt32) -> TouchMode {
+        let saved = UserDefaults.standard.string(forKey: touchModePrefKey(for: windowID))
+        return saved.flatMap(TouchMode.init(rawValue:)) ?? (windowID == DingPinLinkConstants.fullDesktopWindowID ? .trackpad : .directTouch)
+    }
     private static let bezelModePrefKey = "dingpin.remote.bezel_mode"
     private static let fullDesktopViewModePrefKey = "dingpin.remote.full_desktop_view_mode"
     private(set) var supportsVirtualDisplay = true
@@ -337,9 +348,7 @@ public final class MobileSessionViewModel {
         self.streamQualityPreset = StreamQualityPreset(
             rawValue: UserDefaults.standard.string(forKey: Self.qualityPrefKey) ?? ""
         ) ?? .stable
-        self.touchMode = TouchMode(
-            rawValue: UserDefaults.standard.string(forKey: Self.touchModePrefKey) ?? ""
-        ) ?? .directTouch
+        self.touchMode = Self.savedTouchMode(for: 0)
         self.remoteBezelMode = RemoteBezelMode(
             rawValue: UserDefaults.standard.string(forKey: Self.bezelModePrefKey) ?? ""
         ) ?? .handheldBezel
@@ -1005,7 +1014,6 @@ public final class MobileSessionViewModel {
         if (pin.windowId ?? 0) == 0 && !remoteApps.contains(where: { $0.bundle_id == pin.bundleID && !($0.windows ?? []).isEmpty }) {
             bridge?.requestAppList(includeInstalled: false)
         }
-        bridge?.sendStreamQuality(preset: streamQualityPreset, disableHEVC: hevcFailedThisSession)
         bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
     }
 
@@ -1045,7 +1053,6 @@ public final class MobileSessionViewModel {
             bundleID: DingPinLinkConstants.fullDesktopBundleID,
             windowID: DingPinLinkConstants.fullDesktopWindowID
         )
-        bridge?.sendStreamQuality(preset: streamQualityPreset, disableHEVC: hevcFailedThisSession)
         bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
     }
 
@@ -1296,12 +1303,19 @@ public final class MobileSessionViewModel {
         }
     }
 
+    private func syncTouchMode() {
+        guard allowControl, activeWindowId != 0, connectionPhase.isConnected else { return }
+        let snap = activeWindowId != DingPinLinkConstants.fullDesktopWindowID && touchMode == .directTouch
+        sendExt("touch_native_config", payload: ["magneticSnapEnabled": snap])
+    }
+
     public func toggleTouchMode() {
         touchMode = (touchMode == .directTouch) ? .trackpad : .directTouch
         if touchMode == .trackpad {
             rightClickArmed = false
         }
-        UserDefaults.standard.set(touchMode.rawValue, forKey: Self.touchModePrefKey)
+        UserDefaults.standard.set(touchMode.rawValue, forKey: Self.touchModePrefKey(for: activeWindowId))
+        syncTouchMode()
         showToast(L10nStore.shared.f("ws.toast_mode", touchMode.label))
     }
 
@@ -1360,6 +1374,7 @@ public final class MobileSessionViewModel {
     }
 
     private func awaitRemoteWindow(_ target: RemoteWindowTarget, title: String, pinID: String? = nil) {
+        sendCurrentStreamQuality()
         if route != .remote, target.windowID != DingPinLinkConstants.fullDesktopWindowID {
             requestHostAppLibrary(includeInstalled: false)
         }
@@ -1497,7 +1512,6 @@ public final class MobileSessionViewModel {
             sendExt("adapt_config", payload: ["useVirtualDisplay": displayMode == "dedicated"])
         }
         bridge?.startRemoteSession(bundleID: app.bundle_id, windowID: windowID)
-        bridge?.sendStreamQuality(preset: streamQualityPreset, disableHEVC: hevcFailedThisSession)
         bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
     }
 
@@ -1505,10 +1519,14 @@ public final class MobileSessionViewModel {
         videoFitMode = (videoFitMode == .fit) ? .fill : .fit
     }
 
+    private func sendCurrentStreamQuality() {
+        bridge?.sendStreamQuality(preset: streamQualityPreset, link: linkQuality, disableHEVC: hevcFailedThisSession)
+    }
+
     public func selectStreamQuality(_ preset: StreamQualityPreset) {
         streamQualityPreset = preset
         UserDefaults.standard.set(preset.rawValue, forKey: Self.qualityPrefKey)
-        bridge?.sendStreamQuality(preset: preset, disableHEVC: hevcFailedThisSession)
+        sendCurrentStreamQuality()
         showToast(L10nStore.shared.f("ws.toast_quality", preset.shortLabel))
     }
 
@@ -1943,7 +1961,7 @@ public final class MobileSessionViewModel {
                 guard let self, self.connectionPhase.isConnected, self.activeWindowId == wid,
                       !self.hevcFailedThisSession else { return }
                 self.hevcFailedThisSession = true
-                self.bridge?.sendStreamQuality(preset: self.streamQualityPreset, disableHEVC: true)
+                self.sendCurrentStreamQuality()
                 self.bridge?.requestKeyframe(windowID: wid)
             }
         }
@@ -1965,6 +1983,7 @@ public final class MobileSessionViewModel {
             hostName = resolvedAlias
             hevcFailedThisSession = false
             connectionPhase = .connected(resolvedAlias)
+            sendCurrentStreamQuality()
             finishNearbyDiscovery()
             Logger(subsystem: "app.dingpin.remote", category: "video").info("Transport connected")
             if route == .pairing {
@@ -2031,11 +2050,16 @@ public final class MobileSessionViewModel {
         guard connectionPhase.isConnected else { return }
         switch evt.type {
         case "link_quality":
+            let previous = linkQuality
             linkQuality = LinkQualityState(
                 linkMode: evt.link_mode ?? "",
                 rttMs: evt.rtt_ms ?? 0,
-                remoteAddr: evt.remote_addr ?? ""
+                remoteAddr: evt.remote_addr ?? "",
+                previous: previous
             )
+            if streamQualityPreset.resolve(for: previous) != streamQualityPreset.resolve(for: linkQuality) {
+                sendCurrentStreamQuality()
+            }
 
         case "list_apps_resp":
             remoteApps = RemoteAppSummary.grouped(evt.apps ?? [])
@@ -2274,7 +2298,9 @@ public final class MobileSessionViewModel {
                     ?? windowTopology.first(where: { $0.window_id == activeWindowId })?.bundle_id
                 if let selectedBundle, !selectedBundle.isEmpty,
                    selectedBundle.caseInsensitiveCompare(ext.bundleId) != .orderedSame { return }
-                if allowControl, displayMode == "dedicated", activeAdaptState.useVirtualDisplay, !ext.useVirtualDisplay,
+                if route == .remote, allowControl, ext.adaptStatus == "permission_missing" {
+                    if activeAdaptState.adaptStatus != ext.adaptStatus { showToast(L10nStore.shared.t("ws.adapt_perm")) }
+                } else if allowControl, displayMode == "dedicated", activeAdaptState.useVirtualDisplay, !ext.useVirtualDisplay,
                    ext.bundleId != DingPinLinkConstants.fullDesktopBundleID, route == .remote {
                     showToast(L10nStore.shared.t("settings.fallback"))
                 }

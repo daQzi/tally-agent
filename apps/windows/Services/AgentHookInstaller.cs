@@ -11,7 +11,9 @@ internal enum AgentInstallStatus
     NotDetected,
     Available,
     Installed,
-    NeedsUpdate
+    NeedsUpdate,
+    Disabled,
+    Unreadable
 }
 
 internal static class AgentInstallStatusExtensions
@@ -20,8 +22,10 @@ internal static class AgentInstallStatusExtensions
     {
         AgentInstallStatus.NotDetected => "未检测到",
         AgentInstallStatus.Available => "可开启",
-        AgentInstallStatus.Installed => "已启用",
-        AgentInstallStatus.NeedsUpdate => "需更新路径",
+        AgentInstallStatus.Installed => "已配置",
+        AgentInstallStatus.NeedsUpdate => "需更新配置",
+        AgentInstallStatus.Disabled => "Codex 已关闭 Hook",
+        AgentInstallStatus.Unreadable => "无法读取配置",
         _ => "可开启"
     };
 }
@@ -93,10 +97,10 @@ internal sealed class AgentHookInstaller
         foreach (var kind in AgentKindExtensions.InstallableCases)
         {
             if (disabled.Contains(kind.CliIdentifier())) continue;
-            var status = DetectStatus(kind);
-            if (status is not (AgentInstallStatus.Available or AgentInstallStatus.NeedsUpdate)) continue;
             try
             {
+                var status = DetectStatus(kind);
+                if (status is not (AgentInstallStatus.Available or AgentInstallStatus.NeedsUpdate)) continue;
                 Install(kind);
                 if (DetectStatus(kind) == AgentInstallStatus.Installed)
                     installedNow.Add(kind);
@@ -111,7 +115,18 @@ internal sealed class AgentHookInstaller
 
     internal AgentInstallStatus DetectStatus(AgentKind kind)
     {
+        try { return ReadStatus(kind); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        {
+            return AgentInstallStatus.Unreadable;
+        }
+    }
+
+    private AgentInstallStatus ReadStatus(AgentKind kind)
+    {
         if (kind == AgentKind.Custom) return AgentInstallStatus.Available;
+        var codexEnabled = kind == AgentKind.Codex ? CodexFeatures().Enabled : null;
+        if (codexEnabled == false) return AgentInstallStatus.Disabled;
         if (kind == AgentKind.Cline) return DetectClineStatus();
         var primary = PrimaryConfigPath(kind);
         if (File.Exists(primary))
@@ -121,13 +136,13 @@ internal sealed class AgentHookInstaller
             {
                 if (kind == AgentKind.Codex)
                 {
-                    var tomlPath = CodexConfigTomlPath;
-                    var tomlText = File.Exists(tomlPath) ? File.ReadAllText(tomlPath) : "";
-                    if (!tomlText.Contains("hooks = true", StringComparison.Ordinal) &&
-                        !tomlText.Contains("codex_hooks = true", StringComparison.Ordinal))
-                    {
+                    if (codexEnabled != true || ReadJsonObject(primary)["hooks"] is not JsonObject map)
                         return AgentInstallStatus.NeedsUpdate;
-                    }
+                    var complete = ExpectedEventNames(kind).All(ev => map[ev] is JsonArray entries &&
+                        entries.OfType<JsonObject>().Any(entry => entry["hooks"] is JsonArray leaves &&
+                            leaves.OfType<JsonObject>().Any(leaf => leaf["type"]?.ToString() == "command" &&
+                                leaf["command"]?.ToString() == CommandString(kind, ev))));
+                    return complete ? AgentInstallStatus.Installed : AgentInstallStatus.NeedsUpdate;
                 }
                 else if (kind == AgentKind.DeepSeekHarness)
                 {
@@ -199,6 +214,8 @@ internal sealed class AgentHookInstaller
 
     private bool ExtraAgentDetected(AgentKind kind) => kind switch
     {
+        AgentKind.Codex => File.Exists(Path.Combine(_homeDirectory, "AppData", "Local", "Microsoft", "WindowsApps", "codex.exe")) ||
+                           File.Exists(Path.Combine(_homeDirectory, "AppData", "Local", "Programs", "Codex", "Codex.exe")),
         AgentKind.Antigravity => Directory.Exists(Path.Combine(_homeDirectory, ".gemini", "antigravity")),
         AgentKind.Cline => Directory.Exists(Path.Combine(_homeDirectory, "Documents", "Cline")) ||
                            Directory.Exists(Path.Combine(_homeDirectory, ".cline")),
@@ -215,8 +232,9 @@ internal sealed class AgentHookInstaller
                     includeTimeout: false, useNamePrefix: false);
                 break;
             case AgentKind.Codex:
-                InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.Codex), AgentKind.Codex,
-                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", null), ("PermissionRequest", null), ("Stop", null), ("Interrupt", null)],
+                if (CodexFeatures().Enabled == false) throw new InvalidOperationException(AgentInstallStatus.Disabled.Label());
+                InstallMatcherHooksJson(PrimaryConfigPath(kind), kind,
+                    ExpectedEventNames(kind).Select(ev => (ev, (string?)null)).ToArray(),
                     includeTimeout: false, useNamePrefix: false);
                 InstallCodexFeatureFlag(CodexConfigTomlPath);
                 break;
@@ -392,7 +410,11 @@ internal sealed class AgentHookInstaller
         };
         if (_executableLookup != null) return _executableLookup(name);
         var pathVar = Environment.GetEnvironmentVariable("PATH") ?? "";
-        foreach (var dir in pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        var dirs = pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Append(Path.Combine(_homeDirectory, ".local", "bin"))
+            .Append(Path.Combine(_homeDirectory, "AppData", "Roaming", "npm"))
+            .Where(Path.IsPathFullyQualified);
+        foreach (var dir in dirs)
         {
             if (File.Exists(Path.Combine(dir, name + ".exe")) || File.Exists(Path.Combine(dir, name + ".cmd")) || File.Exists(Path.Combine(dir, name)))
                 return true;
@@ -445,14 +467,36 @@ internal sealed class AgentHookInstaller
         };
     }
 
+    private static bool IsTallyCommand(JsonObject leaf)
+    {
+        var command = leaf["command"]?.ToString()?.Replace('\\', '/');
+        return command != null && System.Text.RegularExpressions.Regex.IsMatch(command,
+            """^"[^"\r\n]*/tally-hook\.exe" --agent [a-z0-9-]+ --event [A-Za-z0-9_]+( --json-stdout)?$""");
+    }
+
     private void InstallMatcherHooksJson(string path, AgentKind agent, (string Name, string? Matcher)[] events, bool includeTimeout, bool useNamePrefix)
     {
         var root = ReadJsonObject(path);
-        var hooksMap = root["hooks"] as JsonObject ?? new JsonObject();
+        var hooksMap = (root["hooks"] ??= new JsonObject()).AsObject();
+        var changed = false;
         foreach (var (evName, matcher) in events)
         {
-            var existing = hooksMap[evName] as JsonArray ?? new JsonArray();
-            var filtered = new JsonArray(existing.Where(n => !ContainsMarker(n)).Select(n => n!.DeepClone()).ToArray());
+            var existing = (hooksMap[evName] ??= new JsonArray()).AsArray();
+            // Keep Codex's wrapper and leaf indices stable when adding new events.
+            var found = false;
+            foreach (var entry in existing.OfType<JsonObject>())
+            {
+                if (entry["hooks"] is not JsonArray leaves) continue;
+                foreach (var item in leaves.OfType<JsonObject>().Where(IsTallyCommand))
+                {
+                    found = true;
+                    var command = CommandString(agent, evName);
+                    if (item["command"]?.ToString() == command) continue;
+                    item["command"] = command;
+                    changed = true;
+                }
+            }
+            if (found) continue;
 
             var leaf = new JsonObject
             {
@@ -466,11 +510,10 @@ internal sealed class AgentHookInstaller
             if (matcher != null) wrapper["matcher"] = matcher;
             wrapper["hooks"] = new JsonArray(leaf);
 
-            filtered.Add(wrapper);
-            hooksMap[evName] = filtered;
+            existing.Add(wrapper);
+            changed = true;
         }
-        root["hooks"] = hooksMap;
-        WriteJsonObject(path, root);
+        if (changed) WriteJsonObject(path, root);
     }
 
     private static void RemoveTaggedMatcherEntriesJson(string path)
@@ -481,9 +524,17 @@ internal sealed class AgentHookInstaller
         foreach (var key in hooksMap.Select(kv => kv.Key).ToArray())
         {
             if (hooksMap[key] is not JsonArray arr) continue;
-            var kept = arr.Where(n => !ContainsMarker(n)).Select(n => n!.DeepClone()).ToArray();
-            if (kept.Length == 0) hooksMap.Remove(key);
-            else hooksMap[key] = new JsonArray(kept);
+            foreach (var entry in arr.OfType<JsonObject>().ToArray())
+            {
+                if (entry["hooks"] is JsonArray leaves)
+                {
+                    var count = leaves.Count;
+                    foreach (var leaf in leaves.OfType<JsonObject>().Where(IsTallyCommand).ToArray()) leaves.Remove(leaf);
+                    if (count > 0 && leaves.Count == 0) arr.Remove(entry);
+                }
+                else if (IsTallyCommand(entry)) arr.Remove(entry);
+            }
+            if (arr.Count == 0) hooksMap.Remove(key);
         }
         if (hooksMap.Count == 0) root.Remove("hooks");
         WriteJsonObject(path, root);
@@ -703,38 +754,51 @@ internal sealed class AgentHookInstaller
         File.WriteAllText(path, cleaned);
     }
 
-    private static void InstallCodexFeatureFlag(string path)
+    private (bool? Enabled, int Section, List<string> Lines, string Newline) CodexFeatures()
     {
-        var existing = File.Exists(path) ? File.ReadAllText(path) : "";
-        BackupAndEnsureDir(path);
-        var lines = StripManagedBlock(existing).Split(["\r\n", "\n"], StringSplitOptions.None).ToList();
-        var featuresIdx = lines.FindIndex(l => l.Trim() == "[features]");
-        if (featuresIdx >= 0)
+        var text = File.Exists(CodexConfigTomlPath) ? File.ReadAllText(CodexConfigTomlPath) : "";
+        var newline = text.Contains("\r\n") ? "\r\n" : "\n";
+        var lines = text.Split(newline).ToList();
+        var section = -1;
+        var table = "";
+        bool? enabled = null;
+        for (var i = 0; i < lines.Count; i++)
         {
-            var endIdx = lines.FindIndex(featuresIdx + 1, l =>
+            var token = lines[i].Split('#', 2)[0].Replace(" ", "").Replace("\t", "").Replace("\"", "").Replace("'", "");
+            if (token.StartsWith('['))
             {
-                var t = l.Trim();
-                return t.StartsWith('[') && !t.StartsWith("[[");
-            });
-            if (endIdx < 0) endIdx = lines.Count;
-            var already = lines.GetRange(featuresIdx + 1, endIdx - featuresIdx - 1).Any(l =>
-            {
-                var t = l.Trim();
-                return !t.StartsWith('#') && (t.StartsWith("hooks", StringComparison.Ordinal) || t.StartsWith("codex_hooks", StringComparison.Ordinal)) && t.Contains("true", StringComparison.Ordinal);
-            });
-            if (!already)
-            {
-                lines.InsertRange(featuresIdx + 1, [TomlBegin, "hooks = true", TomlEnd]);
+                table = token;
+                if (table == "[features]") section = i;
+                continue;
             }
-            File.WriteAllText(path, string.Join("\n", lines));
+            var pair = token.Split('=', 2);
+            if (pair.Length != 2) continue;
+            var key = table == "" ? pair[0] : table == "[features]" ? "features." + pair[0] : "";
+            if (key is "features.hooks" or "features.codex_hooks")
+            {
+                if (pair[1] != "true") return (false, section, lines, newline);
+                enabled = true;
+            }
+            else if (key == "features")
+            {
+                if (pair[1].Contains("hooks=false")) return (false, section, lines, newline);
+                enabled = true;
+            }
+            else if (table == "" && key.StartsWith("features.", StringComparison.Ordinal))
+                enabled = true;
         }
-        else
-        {
-            var body = string.Join("\n", lines);
-            if (body.Length > 0 && !body.EndsWith('\n')) body += "\n";
-            body += $"\n{TomlBegin}\n[features]\nhooks = true\n{TomlEnd}\n";
-            File.WriteAllText(path, body);
-        }
+        return (enabled, section, lines, newline);
+    }
+
+    private void InstallCodexFeatureFlag(string path)
+    {
+        var (enabled, section, lines, newline) = CodexFeatures();
+        if (enabled != null) return;
+        if (section < 0) lines.Add("[features]");
+        lines.InsertRange(section < 0 ? lines.Count : section + 1, [TomlBegin, "hooks = true", TomlEnd]);
+        BackupAndEnsureDir(path);
+        File.WriteAllText(path + ".tally.tmp", string.Join(newline, lines));
+        File.Move(path + ".tally.tmp", path, overwrite: true);
     }
 
     private void InstallTomlHooks(string path, AgentKind agent, string[] events)

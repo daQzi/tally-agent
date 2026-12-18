@@ -308,7 +308,7 @@
 "quality.locked" = "鎖定原畫";
 "quality.locked.detail" = "保持原畫解析度不降級（弱網自動降影格率）";
 "quality.stable" = "穩定影格率";
-"quality.stable.detail" = "鎖定解析度與影格率（不重設編解碼器，弱網僅調碼率）";
+"quality.stable.detail" = "固定解析度，低延遲區域網路最高 60 幀，其他網路最高 30 幀";
 "quality.balanced" = "均衡";
 "quality.balanced.detail" = "清晰均衡（1080P · 45幀）";
 "quality.smooth" = "流暢";
@@ -547,7 +547,7 @@
 "ws.split_short" = "分欄";
 "ws.adapt_clamped" = "已限最小寬";
 "ws.adapt_fullscreen" = "全螢幕鎖定";
-"ws.adapt_perm" = "需輔助權限";
+"ws.adapt_perm" = "請在 Mac 上為 Tally 開啟「輔助使用」權限，才能遠端操作。";
 "ws.adapt_readonly" = "唯讀觀察";
 "ws.exit_fullscreen_fit" = "結束全螢幕適配";
 "ws.exiting_fullscreen" = "正在請求主機結束全螢幕…";

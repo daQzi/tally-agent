@@ -351,6 +351,7 @@ import Foundation
         var lastOCRAt = Date.distantPast, pendingSettleSequence: UInt64? = nil, lastChangeAt = Date.distantPast
         var lastVisualSignatureCheckAt = Date.distantPast
         var hasSkippedSinceLastOCR = false
+        var recognitionRetrySeconds = 1
         var consecutiveSameTextCount = 0
         var lastRowSnapshot: [(title: String, unread: Bool)] = []
         let isBrowser = BotTemplate.isBrowser(bundle: bundle, name: artifact.app)
@@ -508,6 +509,7 @@ import Foundation
                             )
                             guard !Task.isCancelled, !paused else { return }
                             guard settings == profile else { sequence = nil; continue }
+                            recognitionRetrySeconds = 1
                             guard !missingPins.contains(pin.id), sameWindowIdentity(pin), pin.captureState.isHealthyStreaming else { lose(pin.id); return }
                             if pin.captureState.awaitingFrame || waiting[pin.id] != nil { continue }
                             if isBrowser {
@@ -651,6 +653,16 @@ import Foundation
                             } else {
                                 hasSkippedSinceLastOCR = !safetyDue
                             }
+                        } catch is BotFrame.RecognitionUnavailable {
+                            guard !Task.isCancelled, !paused else { return }
+                            // A static window may never deliver another sequence. Retry the latest
+                            // snapshot without letting the unchanged-frame gate skip the privacy scan.
+                            sequence = nil; previous = nil; previousGrid = nil; previousDots = nil
+                            lastOCRAt = .distantPast; lastVisualSignatureCheckAt = .distantPast
+                            limit(pin.id, "文字识别暂时不可用 · 正在自动重试")
+                            do { try await Task.sleep(for: .seconds(recognitionRetrySeconds)) } catch { return }
+                            recognitionRetrySeconds = min(15, recognitionRetrySeconds * 2)
+                            continue
                         } catch { if !Task.isCancelled { self.pause("无法读取或保存画面 · " + error.localizedDescription) }; return }
                     }
                 } else if !settings.audio { waitForFrame(pin) }

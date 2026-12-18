@@ -74,6 +74,7 @@ final class MultiWindowCaptureManager {
         let openIDs: Set<UInt32>
         let standardIDs: Set<UInt32>
         let dialogIDs: Set<UInt32>
+        var backdropIDs: Set<UInt32> = []
         let closableIDs: Set<UInt32>?
         let unminimizedAny: Bool
         let signature: [Int]
@@ -83,6 +84,7 @@ final class MultiWindowCaptureManager {
         func allowsNormalWindow(_ win: SCWindow, alreadyShared: Bool) -> Bool {
             guard let closableIDs else { return win.windowLayer == 0 }
             let id = win.windowID
+            guard !backdropIDs.contains(id) else { return false }
             // AX can temporarily omit the window or disable its controls during a modal operation.
             return alreadyShared || closableIDs.contains(id) || dialogIDs.contains(id)
         }
@@ -174,6 +176,7 @@ final class MultiWindowCaptureManager {
     var onTopologyChanged: (([WindowTopologyItem]) -> Void)?
     var onStatus: ((String) -> Void)?
     var onWindowContentInset: ((UInt32, CGPoint, CGSize?) -> Void)?
+    var onBackdropWindowsChanged: ((Set<UInt32>) -> Void)?
     var virtualDisplayManager: VirtualDisplayManager?
     var useVirtualDisplayMode: Bool = false
     var isRelocationPaused: Bool = false
@@ -185,13 +188,7 @@ final class MultiWindowCaptureManager {
             }
         }
     }
-    var targetFPS: Int = 45 {
-        didSet {
-            for engine in engines.values {
-                engine.setTargetFPS(targetFPS)
-            }
-        }
-    }
+    var targetFPS: Int { clientQuality.targetFPS }
     var networkTier: StreamNetworkTier = .lan {
         didSet {
             guard networkTier != oldValue else { return }
@@ -294,7 +291,7 @@ final class MultiWindowCaptureManager {
                     if id == Self.fullDesktopWindowID {
                         guard self.isSharingFullDesktop,
                               let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else { continue }
-                        try await next.startDesktopCapture(display: display, windowID: id, fps: self.targetFPS)
+                        try await next.startDesktopCapture(display: display, windowID: id)
                         guard self.engines[id] === old, !Task.isCancelled else {
                             next.retire()
                             await next.stopCapture()
@@ -304,7 +301,7 @@ final class MultiWindowCaptureManager {
                     } else {
                         guard let originalPID, let win = content.windows.first(where: { $0.windowID == id }),
                               win.owningApplication?.processID == originalPID else { continue }
-                        try await next.startCapture(window: win, fps: self.targetFPS, treatAsFloatingPopover: self.popoverEngines.contains(id))
+                        try await next.startCapture(window: win, treatAsFloatingPopover: self.popoverEngines.contains(id))
                     }
                     guard !Task.isCancelled, !self.displaySleeping, self.engines[id] === old, next.activate() else {
                         next.retire()
@@ -315,6 +312,9 @@ final class MultiWindowCaptureManager {
                     self.windowContentInsets[id] = nil
                     self.windowCroppedSizes[id] = nil
                     self.onWindowContentInset?(id, .zero, nil)
+                    // Changes during recovery were delivered to the retired engine.
+                    next.setNetworkTier(self.networkTier, rttMs: self.linkRTTMs)
+                    next.setClientQuality(self.clientQuality)
                     next.setRemoteEncodingPaused(self.shouldPauseEncoding(id))
                     next.beginStreamBudget()
                     next.requestKeyframe()
@@ -438,7 +438,7 @@ final class MultiWindowCaptureManager {
             engine.activate()
             engine.setRemoteEncodingPaused(shouldPauseEncoding(Self.fullDesktopWindowID))
             publishTopology(from: lastAppWindows, force: true)
-            try await engine.startDesktopCapture(display: display, windowID: Self.fullDesktopWindowID, fps: targetFPS)
+            try await engine.startDesktopCapture(display: display, windowID: Self.fullDesktopWindowID)
             guard !Task.isCancelled, generation == desktopGeneration, engines[Self.fullDesktopWindowID] === engine else {
                 engine.retire()
                 await engine.stopCapture()
@@ -846,6 +846,7 @@ final class MultiWindowCaptureManager {
         knownOpenAXWindowIDs.removeAll()
         knownStandardAXWindowIDs.removeAll()
         knownDialogAXWindowIDs.removeAll()
+        onBackdropWindowsChanged?([])
         knownOffSpaceCGWindowIDs.removeAll()
         isSharingFullDesktop = false
         windowIconStates.removeAll()
@@ -920,7 +921,7 @@ final class MultiWindowCaptureManager {
         engines[id] = engine
         engine.activate()
         do {
-            try await engine.startCapture(window: window, fps: targetFPS, treatAsFloatingPopover: !isNormalWindow)
+            try await engine.startCapture(window: window, treatAsFloatingPopover: !isNormalWindow)
         } catch {
             recover(id, replacing: engine)
             throw error
@@ -1282,6 +1283,7 @@ final class MultiWindowCaptureManager {
         var openIDs: Set<UInt32> = []
         var standardIDs: Set<UInt32> = []
         var dialogIDs: Set<UInt32> = []
+        var backdropIDs: Set<UInt32> = []
         var closableIDs: Set<UInt32> = []
         var seenMinimizedIDs: Set<UInt32> = []
         var unminimizedAny = false
@@ -1376,6 +1378,12 @@ final class MultiWindowCaptureManager {
                     continue
                 }
                 let isDialog = AXWindowLookup.isDialogWindow(axWin)
+                if AXWindowLookup.isCodexBackdrop(axWin, bundleID: bid, windowID: wid, size: frame.size, isDialog: isDialog) {
+                    // Don't move, publish, or auto-follow the transparent panel.
+                    backdropIDs.insert(wid)
+                    sig.append(Int(wid)); sig.append(0)
+                    continue
+                }
                 if isDialog { dialogIDs.insert(wid) }
                 let canClose = AXWindowLookup.enabledCloseButton(of: axWin) != nil
                 if canClose { closableIDs.insert(wid) }
@@ -1402,7 +1410,7 @@ final class MultiWindowCaptureManager {
             }
         }
         minimizedWindows = minimizedWindows.filter { seenMinimizedIDs.contains($0.key) }
-        return OpenAXSnapshot(items: items, openIDs: openIDs, standardIDs: standardIDs, dialogIDs: dialogIDs, closableIDs: closableIDs, unminimizedAny: unminimizedAny, signature: sig)
+        return OpenAXSnapshot(items: items, openIDs: openIDs, standardIDs: standardIDs, dialogIDs: dialogIDs, backdropIDs: backdropIDs, closableIDs: closableIDs, unminimizedAny: unminimizedAny, signature: sig)
     }
 
     nonisolated private static func collectPreSyncProbe(
@@ -1598,7 +1606,7 @@ final class MultiWindowCaptureManager {
         if !activelyIsolatingOnVD && (!axPreSnap.items.isEmpty || !cgsPreSnap.offScreenActiveSpaceCandidates.isEmpty || !cgsPreSnap.offSpaceCandidates.isEmpty) {
             let physicalBounds = VirtualDisplayManager.physicalDisplayBounds(excluding: virtualDisplayManager?.displayID ?? 0)
             let mainBounds = CGDisplayBounds(CGMainDisplayID())
-            let suppressedIDs = Set(suppressedWindows.keys)
+            let suppressedIDs = Set(suppressedWindows.keys).union(axPreSnap.backdropIDs)
             let minimizedIDs = Set(minimizedWindows.keys)
             let knownOpenIDsSnap = knownOpenAXWindowIDs
             let knownOffSpaceIDsSnap = knownOffSpaceCGWindowIDs
@@ -1813,8 +1821,9 @@ final class MultiWindowCaptureManager {
             }
         }
 
+        onBackdropWindowsChanged?(axPostSnap.backdropIDs)
         let appWindows = content.windows.filter { win in
-            guard suppressedWindows[win.windowID] == nil else { return false }
+            guard suppressedWindows[win.windowID] == nil, !axPostSnap.backdropIDs.contains(win.windowID) else { return false }
             let isNormal = isNormalAppWindow(win)
             let isOnCurrentSpace = visibleOnScreenIDs.isEmpty ? win.isOnScreen : visibleOnScreenIDs.contains(win.windowID)
             // AX can still enumerate ordered-out windows. Only a confirmed other Space justifies

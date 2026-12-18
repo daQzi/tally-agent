@@ -223,17 +223,15 @@ enum class StreamQualityPreset(
     val shortLabel: String get() = L10n.t(shortLabelKey)
     val detailLabel: String get() = L10n.t(detailLabelKey)
 
-    fun resolveForLink(linkMode: String, rttMs: Int): ResolvedStreamQuality {
-        if (this != AUTO) {
-            return ResolvedStreamQuality(
-                qualityMode = modeCode,
-                maxLongEdge = maxLongEdge,
-                maxFps = maxFps,
-                maxBitrateKbps = maxBitrateKbps,
-                preferHevc = preferHevc
-            )
-        }
-        return ResolvedStreamQuality(0, 0, 0, 0, true)
+    fun resolveForLink(link: ControlEvent.LinkQuality): ResolvedStreamQuality {
+        val boost = link.fastLan && (this == STABLE || this == AUTO)
+        return ResolvedStreamQuality(
+            qualityMode = modeCode,
+            maxLongEdge = maxLongEdge,
+            maxFps = if (boost) 60 else maxFps,
+            maxBitrateKbps = if (boost && this == STABLE) 7500 else maxBitrateKbps,
+            preferHevc = preferHevc
+        )
     }
 
     companion object {
@@ -873,7 +871,16 @@ sealed class ControlEvent {
     ) : ControlEvent()
     data class TextCommit(val windowId: Int, val text: String) : ControlEvent()
     data class WindowTopology(val windows: List<WindowTopologyItem>) : ControlEvent()
-    data class LinkQuality(val linkMode: String, val rttMs: Int, val remoteAddr: String) : ControlEvent()
+    data class LinkQuality(
+        val linkMode: String,
+        val rttMs: Int,
+        val remoteAddr: String,
+        val fastLan: Boolean = linkMode == "lan" && rttMs in 0..<53
+    ) : ControlEvent() {
+        // Match the host's 65 ms threshold and 12 ms recovery margin. Sub-ms LAN RTT rounds to 0.
+        fun following(previous: LinkQuality): LinkQuality =
+            if (previous.fastLan && linkMode == "lan" && rttMs in 53..<65) copy(fastLan = true) else this
+    }
     data class Cursor(val kind: String, val hotspotX: Float, val hotspotY: Float) : ControlEvent()
     data class ClipboardSync(
         val contentHash: String,
@@ -985,7 +992,7 @@ sealed class ControlEvent {
                         WindowTopology(list)
                     }
                     "link_quality" -> LinkQuality(
-                        linkMode = obj.optString("link_mode", "lan"),
+                        linkMode = obj.optString("link_mode", ""),
                         rttMs = obj.optInt("rtt_ms", 0),
                         remoteAddr = obj.optString("remote_addr", "")
                     )

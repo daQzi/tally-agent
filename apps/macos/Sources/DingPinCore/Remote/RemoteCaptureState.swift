@@ -1,4 +1,39 @@
 import CoreGraphics
+import Foundation
+
+/// Only raw frames are interchangeable. Once encoded, every reference frame must stay in order.
+public final class RemoteCaptureInbox<Frame: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: Frame?
+    private var closed = false
+
+    public init() {}
+
+    /// Returns true only when the caller needs to schedule an encoder callback.
+    public func offer(_ frame: Frame, isIdle: @autoclosure () -> Bool) -> Bool {
+        lock.withLock {
+            guard !closed else { return false }
+            let schedule = pending == nil
+            // The last changed frame may be followed by idle callbacks and then silence.
+            if schedule || !isIdle() { pending = frame }
+            return schedule
+        }
+    }
+
+    public func take() -> Frame? {
+        lock.withLock {
+            defer { pending = nil }
+            return pending
+        }
+    }
+
+    public func close() {
+        lock.withLock {
+            closed = true
+            pending = nil
+        }
+    }
+}
 
 /// One engine serves a single target. A replacement cannot publish until the
 /// manager has checked that the session and target are still current.

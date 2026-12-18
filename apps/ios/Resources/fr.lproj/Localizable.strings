@@ -308,7 +308,7 @@
 "quality.locked" = "Original verrouillé";
 "quality.locked.detail" = "Conserver la résolution d'origine sur réseau lent (réduit les IPS)";
 "quality.stable" = "IPS stables";
-"quality.stable.detail" = "Verrouiller résolution et IPS ; ajuster uniquement le débit sur réseau lent";
+"quality.stable.detail" = "Résolution fixe. Jusqu’à 60 i/s sur un réseau local à faible latence, 30 i/s sinon.";
 "quality.balanced" = "Équilibrée";
 "quality.balanced.detail" = "Netteté équilibrée (1080p · 45 FPS)";
 "quality.smooth" = "Fluide";
@@ -547,7 +547,7 @@
 "ws.split_short" = "Scinder";
 "ws.adapt_clamped" = "Largeur min.";
 "ws.adapt_fullscreen" = "Plein écran";
-"ws.adapt_perm" = "Accès requis";
+"ws.adapt_perm" = "Pour contrôler le Mac, autorisez Tally dans les réglages d’accessibilité.";
 "ws.adapt_readonly" = "Lecture seule";
 "ws.exit_fullscreen_fit" = "Quitter plein écran";
 "ws.exiting_fullscreen" = "Sortie du plein écran…";

@@ -150,6 +150,22 @@ enum AXWindowLookup {
         return false
     }
 
+    static func isCodexBackdrop(_ element: AXUIElement, bundleID: String, windowID: CGWindowID, size: CGSize, isDialog: Bool) -> Bool {
+        guard bundleID == "com.openai.codex", isDialog,
+              let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID) as? [[String: Any]])?.first,
+              let layer = info[kCGWindowLayer as String] as? Int else { return false }
+        func flag(_ name: String) -> Bool? {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+            return value as? Bool
+        }
+        return RemoteOverlayWindowFilter.isCodexBackdrop(
+            bundleID: bundleID, title: title(of: element), layer: layer, size: size,
+            isDialog: true, hasControls: hasWindowControls(element), isModal: flag(kAXModalAttribute),
+            isMain: flag(kAXMainAttribute), isFocused: flag(kAXFocusedAttribute)
+        )
+    }
+
     /// Distinguishes genuine interactive child/preview windows (even when pinned Always-on-Top at `windowLayer == 3`,
     /// such as WeChat 4.0's pinned Image Viewer or Built-in Browser) from borderless transient popovers/menus.
     static func isStandardOrDialogWindow(_ element: AXUIElement, isDialog: Bool? = nil) -> Bool {

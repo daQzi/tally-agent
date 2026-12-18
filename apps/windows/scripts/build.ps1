@@ -55,7 +55,7 @@ foreach ($file in @("DingPin.exe", "DingPin.dll", "DingPin.deps.json", "DingPin.
 dotnet publish (Join-Path $WinDir "DingPin.csproj") -c $Configuration -r $Runtime --self-contained true -o $PublishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
-foreach ($dll in @("dingpin_transport.dll", "dingpin_win_media.dll", "tally-hook.exe", "Pi\agent.mjs", "Pi\node.exe", "Pi\NODE-LICENSE.txt", "Pi\NOTICE.txt")) {
+foreach ($dll in @("dingpin_transport.dll", "dingpin_win_media.dll", "tally-hook.exe", "Pi\agent.mjs", "Pi\codex-hooks.mjs", "Pi\node.exe", "Pi\NODE-LICENSE.txt", "Pi\NOTICE.txt")) {
     $pubDll = Join-Path $PublishDir $dll
     if (-not (Test-Path $pubDll)) {
         throw "Required component missing from publish output: $pubDll"

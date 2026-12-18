@@ -158,6 +158,11 @@ public sealed partial class WatchEngine
         }
     }
 
+    internal AgentSessionSnapshot? LastAgentSession(AgentKind kind)
+    {
+        lock (_lock) return _agentSessions.Values.Where(session => session.Agent == kind).MaxBy(session => session.UpdatedAtUtc);
+    }
+
     internal void ReceiveAgentHookEvent(AgentHookRawPayload raw)
     {
         var ev = AgentHookNormalizer.Normalize(raw);
@@ -167,6 +172,7 @@ public sealed partial class WatchEngine
         {
             if (_disposed || !_settings.Current.AgentHooks.Enabled) return;
             var cfg = _settings.Current.AgentHooks;
+            if (cfg.DisabledAgents.Contains(ev.Agent.CliIdentifier(), StringComparer.OrdinalIgnoreCase)) return;
             var isMuted = cfg.MutedDirectories.Any(dir =>
             {
                 var clean = (dir ?? "").Trim();

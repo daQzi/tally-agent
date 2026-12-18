@@ -317,14 +317,15 @@ public final class DingPinTransportBridge: @unchecked Sendable {
         #endif
     }
 
-    public func sendStreamQuality(preset: StreamQualityPreset, disableHEVC: Bool = false) {
+    public func sendStreamQuality(preset: StreamQualityPreset, link: LinkQualityState, disableHEVC: Bool = false) {
         #if canImport(CDingPinTransport)
+        let resolved = preset.resolve(for: link)
         _ = openuu_send_stream_quality(
             runtime,
             preset.modeCode,
             preset.maxLongEdge,
-            preset.maxFPS,
-            preset.maxBitrateKbps,
+            resolved.maxFPS,
+            resolved.maxBitrateKbps,
             preset.preferHEVC,
             disableHEVC || !VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
         )

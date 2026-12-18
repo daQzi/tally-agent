@@ -308,7 +308,7 @@
 "quality.locked" = "Фикс. оригинал";
 "quality.locked.detail" = "Сохранять исходное разрешение при слабой сети (снижает FPS)";
 "quality.stable" = "Стаб. FPS";
-"quality.stable.detail" = "Фиксировать разрешение и FPS; менять только битрейт при слабой сети";
+"quality.stable.detail" = "Фиксированное разрешение. До 60 кадр/с в локальной сети с низкой задержкой, иначе до 30 кадр/с.";
 "quality.balanced" = "Баланс";
 "quality.balanced.detail" = "Баланс чёткости (1080P · 45 FPS)";
 "quality.smooth" = "Плавно";
@@ -547,7 +547,7 @@
 "ws.split_short" = "Панели";
 "ws.adapt_clamped" = "Мин. ширина";
 "ws.adapt_fullscreen" = "Полный экран";
-"ws.adapt_perm" = "Нужны права AX";
+"ws.adapt_perm" = "Для удалённого управления разрешите Tally доступ в разделе «Универсальный доступ» на Mac.";
 "ws.adapt_readonly" = "Только чтение";
 "ws.exit_fullscreen_fit" = "Выйти и подогнать";
 "ws.exiting_fullscreen" = "Выход из полного экрана…";

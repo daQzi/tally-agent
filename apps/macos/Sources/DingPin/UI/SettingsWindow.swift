@@ -2662,14 +2662,14 @@ private struct AgentIntegrationSettingsCardView: View {
 
     var body: some View {
         SettingsCardGroup(
-            title: "Agent 原生集成（Orca 兼容）",
+            title: "Agent 原生集成",
             subtitle: "默认仅在对应窗口「开启了关注」时触发提醒与推送；暂停或关闭关注立即静默，不打扰 Agent。",
             palette: palette
         ) {
             SettingsIconRow(
                 symbol: "wand.and.stars",
-                title: "启动时自动接入已安装的 Agent（对齐 Orca）",
-                subtitle: "启动 Tally 时自动检测本机 Codex / Claude / Gemini / Cursor 等工具并无感合并 Hook（默认开启）。",
+                title: "启动时自动接入本机 Agent",
+                subtitle: "首次启动自动配置，后续启动补齐新安装的工具。手动卸载的集成会跳过。",
                 palette: palette
             ) {
                 Toggle("", isOn: Binding(
@@ -2783,10 +2783,15 @@ private struct AgentIntegrationSettingsCardView: View {
     @ViewBuilder
     private func agentRow(_ kind: AgentKind) -> some View {
         let status = appState.agentHooks.statuses[kind] ?? .notDetected
+        let last = appState.agentHooks.sessions.values.filter { $0.agent == kind }.max { $0.updatedAt < $1.updatedAt }
+        let codex = kind == .codex && status == .installed
+        let authorization = codex ? appState.agentHooks.codexStatus : ""
+        let ready = status == .installed && (!codex || authorization == "已授权")
+        let tint: Color = ready ? .green : (codex || status == .needsUpdate ? .orange : palette.homeMuted)
         HStack(spacing: 12) {
-            Image(systemName: status == .installed ? "checkmark.seal.fill" : "bolt.horizontal")
+            Image(systemName: ready ? "checkmark.seal.fill" : "bolt.horizontal")
                 .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(status == .installed ? .green : palette.homeMuted)
+                .foregroundStyle(tint)
                 .frame(width: 20, height: 20)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -2794,27 +2799,36 @@ private struct AgentIntegrationSettingsCardView: View {
                     Text(kind.displayName)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(palette.homeInk)
-                    Text(status.label)
+                    Text(authorization.isEmpty ? status.label : authorization)
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(status == .installed ? .green : (status == .needsUpdate ? .orange : palette.homeMuted))
+                        .foregroundStyle(tint)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
                         .background(
-                            (status == .installed ? Color.green : (status == .needsUpdate ? Color.orange : palette.homeMuted)).opacity(0.12),
+                            tint.opacity(0.12),
                             in: Capsule()
                         )
                 }
                 Text(kind.configSummary)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(palette.homeMuted)
+                if status == .installed, let last {
+                    let silent = last.matchedPinID == nil && !appState.persisted.agentHookConfig.autoWatchUnpinnedSessions
+                    Text("最近收到事件：\(last.updatedAt.formatted(date: .omitted, time: .standard))\(silent ? " · 未匹配关注，不提醒" : "")")
+                        .font(.system(size: 11)).foregroundStyle(palette.homeMuted)
+                }
             }
 
             Spacer(minLength: 8)
 
+            if codex {
+                Button(authorization == "待授权" ? "授权" : "检查授权") { appState.agentHooks.reviewCodex() }
+                    .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+            }
             if status == .installed {
                 Button("卸载") { appState.agentHooks.uninstall(kind) }
                     .buttonStyle(DingPinButtonStyle(.subtle, size: .compact, palette: palette))
-            } else {
+            } else if status != .disabled {
                 Button(status == .needsUpdate ? "更新" : "一键启用") { appState.agentHooks.install(kind) }
                     .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
             }

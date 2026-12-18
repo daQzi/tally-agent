@@ -2497,15 +2497,13 @@ public final class CompanionController {
         dedicatedDisplayFailed = false
         capManager.useVirtualDisplayMode = allowControl
         capManager.dynamicResolutionEnabled = true
-        capManager.targetFPS = 45
 
         openuuVirtualDisplay.onDisplayIDChanged = { [weak self] dispID in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.openuuInjector.setVirtualDisplayID(dispID)
-                let fallbackID = dispID != 0 ? dispID : self.stageManager.activeDisplayID
-                self.privacyCurtainManager.updateExcludedVirtualDisplay(fallbackID)
-            }
+            guard let self else { return }
+            // Creation precedes a usable display mode. Only prepareDedicatedDisplay enables input there.
+            self.openuuInjector.setVirtualDisplayID(0)
+            let fallbackID = dispID != 0 ? dispID : self.stageManager.activeDisplayID
+            self.privacyCurtainManager.updateExcludedVirtualDisplay(fallbackID)
         }
 
         capManager.videoEncodeBudget = { [weak bridge] id in
@@ -2547,6 +2545,10 @@ public final class CompanionController {
         }
         capManager.onWindowContentInset = { [weak self] winID, inset, size in
             self?.openuuInjector.setContentInset(for: winID, inset: inset, croppedSize: size)
+        }
+        capManager.onBackdropWindowsChanged = { [weak self, weak capManager] ids in
+            guard let self, self.openuuCaptureManager === capManager else { return }
+            self.openuuInjector.setBackdropWindows(ids)
         }
         capManager.onStatus = { [weak self] msg in
             Task { @MainActor [weak self] in
@@ -2681,7 +2683,9 @@ public final class CompanionController {
                       eventGeneration == bridge.captureGeneration.current,
                       self.openuuClientConnected, !self.accessPaused else { return }
                 switch (evt.type, evt.kind) {
-                case ("start_session", _), ("stop_session", _), ("dingpin_ext", "start_watch_pin_remote"):
+                case ("start_session", _), ("stop_session", _), ("mobile_viewport", _),
+                     ("dingpin_ext", "start_watch_pin_remote"), ("dingpin_ext", "adapt_config"),
+                     ("dingpin_ext", "mobile_focus_window"):
                     self.enqueueOpenUUSessionEvent(evt)
                 case ("app_action", _) where evt.action == 0:
                     self.enqueueOpenUUSessionEvent(evt)
@@ -2758,6 +2762,7 @@ public final class CompanionController {
 
         let cap = openuuCaptureManager
         openuuCaptureManager = nil
+        openuuInjector.setBackdropWindows([])
         if let cap {
             Task { @MainActor in
                 await cap.stopAll()
@@ -2812,8 +2817,8 @@ public final class CompanionController {
         guard !Task.isCancelled else { return }
         dedicatedDisplayFailed = !ready
         openuuCaptureManager?.useVirtualDisplayMode = ready
+        openuuInjector.setVirtualDisplayID(ready ? openuuVirtualDisplay.displayID : 0)
         guard ready else { return }
-        openuuInjector.setVirtualDisplayID(openuuVirtualDisplay.displayID)
         privacyCurtainManager.updateExcludedVirtualDisplay(openuuVirtualDisplay.displayID)
     }
 
@@ -2930,7 +2935,8 @@ public final class CompanionController {
                 recommendedGesturePreset: CompanionGesturePreset.trackpad.rawValue,
                 mobileStageFitActive: false,
                 supportsMobileStageFit: false,
-                adaptStatus: ViewportAdaptStatus.fullDesktop.rawValue,
+                adaptStatus: allowControl && !AXIsProcessTrusted()
+                    ? ViewportAdaptStatus.permissionMissing.rawValue : ViewportAdaptStatus.fullDesktop.rawValue,
                 zoomSupported: false,
                 recommendedSplitFocus: nil,
                 actualWindowWidth: nil,
@@ -2970,7 +2976,7 @@ public final class CompanionController {
     }
 
     private func enqueueOpenUUSessionEvent(_ event: ControlEventMessage) {
-        // Restoring a window can suspend. Keep the next start from racing that restore.
+        // Display setup and restoration suspend. Keep the phone's config → start → focus → fit order.
         openuuSessionEvents.append(event)
         guard openuuSessionTask == nil else { return }
         openuuSessionTask = Task { @MainActor [weak self] in
@@ -3125,6 +3131,7 @@ public final class CompanionController {
             } else {
                 lastMobileVirtualDisplaySize = nil
             }
+            guard !Task.isCancelled else { return }
             if changesWindow && openuuCaptureManager?.acceptsMobileViewport(windowID: targetID) != true { return }
             await mobileViewportCoordinator.applyViewport(
                 enabled: evt.enabled ?? false,
@@ -3660,12 +3667,15 @@ public final class CompanionController {
                 guard !Task.isCancelled else { return }
             } else {
                 await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
+                guard !Task.isCancelled else { return }
                 openuuInjector.setVirtualDisplayID(0)
                 openuuVirtualDisplay.destroyVirtualDisplay()
                 privacyCurtainManager.updateExcludedVirtualDisplay(stageManager.activeDisplayID)
                 await mobileViewportCoordinator.restoreAllNowVerified(reason: "vd_toggle_off", forceRestoreGeometry: true)
             }
+            guard !Task.isCancelled else { return }
             await openuuCaptureManager?.syncNow()
+            guard !Task.isCancelled else { return }
             await openuuCaptureManager?.restartNormalEnginesForDisplayMove()
             if !dedicatedDisplayFailed { await mobileViewportCoordinator.refitActiveWindowForDisplayChange() }
             let activeSession = openuuActiveWatchPinID.flatMap { id in appState?.companionSessions.first(where: { $0.id == id }) }

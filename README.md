@@ -33,6 +33,10 @@ Like a broadcast studio **Tally Light**, Tally watches important windows quietly
 
 Integrates natively with **Claude Code, Codex, Cursor, Antigravity, Gemini CLI, Cline, OpenCode, GitHub Copilot CLI, Kimi Code, Qwen Code**, and 19+ total coding tools or custom CLIs. Exit hooks never assume passing tests without verification, preserving full source context while ensuring **stopping a watcher never kills your running terminal or IDE**.
 
+On first launch, Tally for Mac and Windows detects installed agents and merges its hooks. Restart Tally to pick up new tools. Integrations you removed stay off. If prompted, review the six Tally hooks for Codex together. Existing approvals are preserved. If your Codex version does not support this dialog, review the hooks in Codex and start a new session.
+
+Check authorization and the last event time in the agent integration settings. Alerts are limited to watched windows by default. Enable alerts for unwatched sessions to include other tasks.
+
 ![Tally Coding Assistants and Test Verification](assets/showcase/en/03-coding-hooks.png)
 
 ---

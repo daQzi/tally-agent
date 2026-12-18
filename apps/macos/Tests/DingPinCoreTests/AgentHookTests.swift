@@ -608,6 +608,40 @@ struct AgentHookTests {
         #expect(updatedHooks.components(separatedBy: "--event Stop\"").count == 2)
     }
 
+    @Test("First launch detects Codex Desktop and repairs only Tally commands in place")
+    func codexFirstLaunchAndTrustPositions() throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: home) }
+        let installer = AgentHookInstaller(homeDirectory: home, hookBinaryPath: "/new/tally-hook", executableExists: { _ in false })
+        try fm.createDirectory(at: home.appendingPathComponent("Applications/Codex.app"), withIntermediateDirectories: true)
+        #expect(installer.detectStatus(for: .codex) == .available)
+        let dir = installer.configDirectoryURL(for: .codex)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let toml = dir.appendingPathComponent("config.toml")
+        let hooks = installer.primaryConfigURL(for: .codex)
+        let disabled = "# hooks = true\n[features] # global\nhooks=false\n"
+        try disabled.write(to: toml, atomically: true, encoding: .utf8)
+        #expect(installer.autoInstallDetected().isEmpty)
+        #expect(!fm.fileExists(atPath: hooks.path))
+        #expect(try String(contentsOf: toml, encoding: .utf8) == disabled)
+        let trusted = "[features] # global\nhooks=true\n[hooks.state.other]\nenabled=false\n"
+        try trusted.write(to: toml, atomically: true, encoding: .utf8)
+        try #"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"orca"},{"type":"command","command":"\"/old/tally-hook\" --agent codex --event Stop"}]},{"hooks":[{"type":"command","command":"echo tally-hook"}]}]}}"#.write(to: hooks, atomically: true, encoding: .utf8)
+        #expect(installer.autoInstallDetected() == [.codex])
+        #expect(installer.autoInstallDetected().isEmpty)
+        #expect(try String(contentsOf: toml, encoding: .utf8) == trusted)
+        func commands() throws -> [[String]] {
+            let object = try JSONSerialization.jsonObject(with: Data(contentsOf: hooks)) as? [String: Any]
+            let events = object?["hooks"] as? [String: Any]
+            let stop = try #require(events?["Stop"] as? [[String: Any]])
+            return stop.map { ($0["hooks"] as? [[String: String]])?.compactMap { $0["command"] } ?? [] }
+        }
+        #expect(try commands() == [["orca", "\"/new/tally-hook\" --agent codex --event Stop"], ["echo tally-hook"]])
+        try installer.uninstall(.codex)
+        #expect(try commands() == [["orca"], ["echo tally-hook"]])
+    }
+
     @Test("AlertPresenceRouter alerts even inside focused agent windows and escalates when away")
     func presenceRouterMatrix() {
         // 1. Paused overrides everything

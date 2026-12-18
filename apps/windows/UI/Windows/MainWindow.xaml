@@ -566,12 +566,12 @@
                                 <!-- Agent Native Hooks (Orca-compatible) -->
                                 <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,14">
                                     <StackPanel>
-                                        <TextBlock Text="Agent 原生集成（Orca 兼容）" FontWeight="SemiBold" Foreground="{DynamicResource DpInkBrush}" />
+                                        <TextBlock Text="Agent 原生集成" FontWeight="SemiBold" Foreground="{DynamicResource DpInkBrush}" />
                                         <TextBlock Text="默认仅在对应窗口打开了关注时才触发提醒与推送；暂停或结束关注立即静默。"
                                                    FontSize="12" Foreground="{DynamicResource DpMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,10" />
                                         <CheckBox x:Name="AgentAutoInstallCheck"
                                                   Style="{StaticResource FluidToggleSwitchStyle}"
-                                                  Content="启动时自动接入已安装的 Agent（对齐 Orca）"
+                                                  Content="启动时自动接入本机 Agent（跳过手动卸载的集成）"
                                                   Margin="0,0,0,8"
                                                   Checked="OnAgentHookSettingChanged" Unchecked="OnAgentHookSettingChanged" />
                                         <CheckBox x:Name="NotifyOnCompletionCheck"

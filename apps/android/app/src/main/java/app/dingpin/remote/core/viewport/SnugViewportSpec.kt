@@ -62,13 +62,11 @@ data class SnugViewportSpec(
                 val scaled = if (pct != null) (base * 100f / pct).roundToInt() else base.roundToInt()
                 return scaled.coerceIn(520, 1440)
             }
-            if (pct == null) {
-                return densityPreset.preferredBaseWidth
-            }
             val isLandscape = canvasWidthDp > canvasHeightDp && canvasHeightDp > 0f
+            if (pct == null && !isLandscape) return densityPreset.preferredBaseWidth
             val ratio = if (isLandscape) (canvasHeightDp / canvasWidthDp.coerceAtLeast(1f)).coerceAtLeast(0.36f) else 1f
             val base = if (isLandscape) maxOf(760f, 430f / ratio) else 430f
-            return (base * 100f / pct).roundToInt().coerceIn(300, 1440)
+            return (base * 100f / effectiveDensityPercent).roundToInt().coerceIn(300, 1440)
         }
 
     val fontZoomPercent: Int
@@ -92,7 +90,7 @@ class MobileViewportSyncGate(private val minDimensionDeltaDp: Float = 24f) {
         isZoomed: Boolean,
         specSignature: String
     ): Boolean {
-        if (windowId <= 0 || widthDp < 180f || heightDp < 180f) return false
+        if (windowId == 0 || widthDp < 180f || heightDp < 180f) return false
         if (isFullDesktop || isKeyboardVisible || isZoomed) return false
         val isLandscape = widthDp > heightDp
         val windowChanged = lastWindowId != windowId

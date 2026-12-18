@@ -43,6 +43,8 @@ enum RemoteViewportReplay {
             .decide(fingers: fingers, travel: 20, spanChange: span, held: held, trackpad: trackpad,
                     panSingle: false, zoomed: true, canControl: control, validStart: valid, doubleTap: false)
         }
+        assert(decide(1, trackpad: false) == .scroll)
+        assert(decide(1, trackpad: true) == .pointer)
         assert(decide(2, span: 4) == .scroll)
         assert(decide(2, span: 40) == .pinch)
         assert(decide(2, span: 40, valid: false) == .pinch)

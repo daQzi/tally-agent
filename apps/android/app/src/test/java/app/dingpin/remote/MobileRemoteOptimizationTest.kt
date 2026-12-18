@@ -72,6 +72,9 @@ class MobileRemoteOptimizationTest {
     @Test
     fun viewportSyncGateBlocksKeyboardZoomFullDesktopAndJitter() {
         val gate = MobileViewportSyncGate(minDimensionDeltaDp = 24f)
+        // A Windows UInt32 window ID can have its sign bit set in the Kotlin Int.
+        assertTrue(gate.shouldSync(0x80000001u.toInt(), 700f, 390f, false, false, false, "s1"))
+        assertFalse(gate.shouldSync(0, 700f, 390f, false, false, false, "s1"))
         assertFalse(gate.shouldSync(10, 390f, 700f, isFullDesktop = true, isKeyboardVisible = false, isZoomed = false, specSignature = "s1"))
         assertFalse(gate.shouldSync(10, 390f, 700f, isFullDesktop = false, isKeyboardVisible = true, isZoomed = false, specSignature = "s1"))
         assertFalse(gate.shouldSync(10, 390f, 700f, isFullDesktop = false, isKeyboardVisible = false, isZoomed = true, specSignature = "s1"))

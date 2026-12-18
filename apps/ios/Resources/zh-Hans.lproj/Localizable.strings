@@ -308,7 +308,7 @@
 "quality.locked" = "锁定原画";
 "quality.locked.detail" = "保持原画分辨率不降级（弱网自动降帧率）";
 "quality.stable" = "稳定帧率";
-"quality.stable.detail" = "锁定分辨率与帧率（不重配编解码器，弱网仅调码率）";
+"quality.stable.detail" = "固定分辨率，低延迟局域网最高 60 帧，其他网络最高 30 帧";
 "quality.balanced" = "均衡";
 "quality.balanced.detail" = "清晰均衡（1080P · 45帧）";
 "quality.smooth" = "流畅";
@@ -547,7 +547,7 @@
 "ws.split_short" = "分栏";
 "ws.adapt_clamped" = "已限最小宽";
 "ws.adapt_fullscreen" = "全屏锁定";
-"ws.adapt_perm" = "需辅助权限";
+"ws.adapt_perm" = "请在 Mac 上为 Tally 开启「辅助功能」权限，才能远程操作。";
 "ws.adapt_readonly" = "只读观察";
 "ws.exit_fullscreen_fit" = "退出全屏适配";
 "ws.exiting_fullscreen" = "正在请求宿主退出全屏…";

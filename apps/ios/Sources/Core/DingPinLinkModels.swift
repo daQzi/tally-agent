@@ -206,6 +206,11 @@ public enum SplitFocusMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+struct ResolvedStreamQuality: Equatable, Sendable {
+    let maxFPS: UInt32
+    let maxBitrateKbps: UInt32
+}
+
 public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Sendable {
     case auto = "auto"
     case stable = "stable"
@@ -262,6 +267,14 @@ public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Se
 
     public var preferHEVC: Bool {
         self != .high
+    }
+
+    func resolve(for link: LinkQualityState) -> ResolvedStreamQuality {
+        let boost = link.fastLAN && (self == .stable || self == .auto)
+        return ResolvedStreamQuality(
+            maxFPS: boost ? 60 : maxFPS,
+            maxBitrateKbps: boost && self == .stable ? 7500 : maxBitrateKbps
+        )
     }
 
     @MainActor
@@ -1786,9 +1799,18 @@ public struct VideoTelemetry: Equatable, Sendable {
 }
 
 public struct LinkQualityState: Equatable, Sendable {
-    public var linkMode: String = ""
-    public var rttMs: UInt32 = 0
-    public var remoteAddr: String = ""
+    public let linkMode: String
+    public let rttMs: UInt32
+    public let remoteAddr: String
+    let fastLAN: Bool
+
+    init(linkMode: String = "", rttMs: UInt32 = 0, remoteAddr: String = "", previous: LinkQualityState? = nil) {
+        self.linkMode = linkMode
+        self.rttMs = rttMs
+        self.remoteAddr = remoteAddr
+        // Require a 12 ms recovery margin before returning to 60 fps. Sub-ms LAN RTT rounds to 0.
+        fastLAN = linkMode == "lan" && rttMs < (previous?.fastLAN == true ? 65 : 53)
+    }
 }
 
 public enum SnugDensityPreset: String, CaseIterable, Identifiable, Sendable {

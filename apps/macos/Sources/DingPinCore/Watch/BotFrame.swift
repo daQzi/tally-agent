@@ -22,6 +22,21 @@ public struct BotFrame: Sendable {
 
     public enum Exposure { case normal, signalsOnly, hidden }
 
+    public struct RecognitionUnavailable: Error {}
+
+    // Vision's reader can reject an otherwise valid capture during a resize.
+    // Never treat a failed privacy scan as a successful, empty transcript.
+    static func recognize<T>(_ attempt: (_ compatibility: Bool) throws -> T) throws -> T {
+        do { return try attempt(false) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            try Task.checkCancellation()
+            do { return try attempt(true) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw RecognitionUnavailable() }
+        }
+    }
+
     /// Classify OCR separately from the application and window-title gate. A coding
     /// discussion can mention login or git checkout without being a login form.
     public static func exposure(text: String, profile: BotProfile) -> Exposure {
@@ -83,32 +98,32 @@ public struct BotFrame: Sendable {
 
         return try autoreleasepool {
             let rect = probe.rect
-            let request = VNRecognizeTextRequest()
-            request.recognitionLanguages = ["zh-Hans", "en-US"]
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-
             let maxOCRDim: CGFloat = profile.supports("sessionRows") ? 1600.0 : 1280.0
             let isFullFrame = rect.minX <= 0.5 && rect.minY <= 0.5
                 && abs(rect.width - probe.size.width) <= 1.0
                 && abs(rect.height - probe.size.height) <= 1.0
 
-            let cropped: CIImage?
-            if isFullFrame && max(probe.size.width, probe.size.height) <= maxOCRDim + 1.0 {
-                cropped = nil
-                try VNImageRequestHandler(cvPixelBuffer: pixel, orientation: .up, options: [:]).perform([request])
-            } else {
-                let bounds = CGRect(x: rect.minX, y: probe.size.height - rect.maxY, width: rect.width, height: rect.height)
-                let baseCropped = CIImage(cvPixelBuffer: pixel).cropped(to: bounds)
-                cropped = baseCropped
-                let ocrScale = min(1.0, maxOCRDim / max(1.0, max(bounds.width, bounds.height)))
-                let ocrSource = ocrScale < 0.99
-                    ? baseCropped.transformed(by: CGAffineTransform(scaleX: ocrScale, y: ocrScale))
-                    : baseCropped
-                guard let image = SharedCIContext.shared.createCGImage(ocrSource, from: ocrSource.extent) else {
-                    throw CocoaError(.fileReadCorruptFile)
+            let bounds = CGRect(x: rect.minX, y: probe.size.height - rect.maxY, width: rect.width, height: rect.height)
+            lazy var cropped = CIImage(cvPixelBuffer: pixel).cropped(to: bounds)
+                .transformed(by: .init(translationX: -bounds.minX, y: -bounds.minY))
+            let observations = try recognize { compatibility in
+                let request = VNRecognizeTextRequest()
+                request.recognitionLanguages = ["zh-Hans", "en-US"]
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = !compatibility
+                let longest = max(bounds.width, bounds.height)
+                if !compatibility && isFullFrame && longest <= maxOCRDim {
+                    try VNImageRequestHandler(cvPixelBuffer: pixel, orientation: .up, options: [:]).perform([request])
+                } else {
+                    let scale = min(1, (compatibility ? 1024 : maxOCRDim) / longest)
+                    let source = cropped.transformed(by: .init(scaleX: scale, y: scale))
+                    let image = compatibility
+                        ? SharedCIContext.shared.createCGImage(source, from: source.extent, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+                        : SharedCIContext.shared.createCGImage(source, from: source.extent)
+                    guard let image else { throw CocoaError(.fileReadCorruptFile) }
+                    try VNImageRequestHandler(cgImage: image).perform([request])
                 }
-                try VNImageRequestHandler(cgImage: image).perform([request])
+                return request.results ?? []
             }
 
             var rows: [BotSignals.Row] = []
@@ -116,7 +131,7 @@ public struct BotFrame: Sendable {
             let custom = profile.area.width < 0.95
             let edge = custom ? rect.maxX : min(1024, probe.size.width * 0.58)
             let clampedSkip = min(max(skipTopChromeFraction, 0), 0.3)
-            let items = (request.results ?? []).sorted { $0.boundingBox.midY > $1.boundingBox.midY }
+            let items = observations.sorted { $0.boundingBox.midY > $1.boundingBox.midY }
             let lineItems: [VNRecognizedTextObservation]
             if clampedSkip > 0 {
                 let filtered = items.filter { $0.boundingBox.midY <= (1.0 - clampedSkip) }
@@ -144,11 +159,9 @@ public struct BotFrame: Sendable {
             if !manual && profile.local && !profile.pictures {
                 return BotFrame(text: lines.joined(separator: "\n"), rows: rows, jpeg: nil, grid: probe.grid, signature: probe.signature, dots: probe.dots)
             }
-            let bounds = CGRect(x: rect.minX, y: probe.size.height - rect.maxY, width: rect.width, height: rect.height)
-            let jpegSource = cropped ?? CIImage(cvPixelBuffer: pixel).cropped(to: bounds)
             let scale = min(1, 1440 / rect.width)
             let jpeg = SharedCIContext.shared.jpegRepresentation(
-                of: jpegSource.transformed(by: .init(scaleX: scale, y: scale)),
+                of: cropped.transformed(by: .init(scaleX: scale, y: scale)),
                 colorSpace: CGColorSpaceCreateDeviceRGB(),
                 options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.75]
             )

@@ -602,7 +602,7 @@ public partial class MainWindow : Window
         PinsPanel.Visibility = section == "pins" ? Visibility.Visible : Visibility.Collapsed;
         RemotePanel.Visibility = section == "remote" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPanel.Visibility = section == "settings" ? Visibility.Visible : Visibility.Collapsed;
-        if (section == "settings") RefreshListenView();
+        if (section == "settings") { RefreshListenView(); RefreshAgentHookRows(); }
         if (section == "pins")
         {
             _ = RefreshCandidateWindowsAsync();
@@ -1083,7 +1083,7 @@ public partial class MainWindow : Window
 
     private string SyncedHookBinaryPath => (Application.Current as App)?.SyncedHookBinaryPath ?? AgentHookInstaller.DefaultHookBinaryPath();
 
-    private void RefreshAgentHookRows()
+    internal void RefreshAgentHookRows()
     {
         if (AgentHookRowsPanel == null) return;
         AgentHookRowsPanel.Children.Clear();
@@ -1092,6 +1092,27 @@ public partial class MainWindow : Window
         {
             var status = installer.DetectStatus(kind);
             var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
+            var label = status.Label();
+            var app = Application.Current as App;
+            if (status == AgentInstallStatus.Installed && kind == AgentKind.Codex && app != null)
+            {
+                if (app.CodexStatus.Length > 0) label = app.CodexStatus;
+                var review = new Button
+                {
+                    Content = label == "待授权" ? "授权" : "检查授权",
+                    Style = (Style)FindResource("FluidGhostButtonStyle"),
+                    Padding = new Thickness(10, 3, 10, 3)
+                };
+                review.Click += async (_, _) => await app.ReviewCodexAsync();
+                DockPanel.SetDock(review, Dock.Right);
+                row.Children.Add(review);
+            }
+            if (status == AgentInstallStatus.Installed && _watchEngine.LastAgentSession(kind) is { } last)
+            {
+                label += $" · 最近收到事件：{last.UpdatedAtUtc.ToLocalTime():HH:mm:ss}";
+                if (last.MatchedPinId == null && !_settings.Current.AgentHooks.AutoWatchUnpinnedSessions)
+                    label += " · 未匹配关注，不提醒";
+            }
             var btn = new Button
             {
                 Content = status == AgentInstallStatus.Installed ? "卸载" : (status == AgentInstallStatus.NeedsUpdate ? "更新" : "一键启用"),
@@ -1119,9 +1140,8 @@ public partial class MainWindow : Window
                         _settings.Current.AgentHooks.DisabledAgents.RemoveAll(x => string.Equals(x, kind.CliIdentifier(), StringComparison.OrdinalIgnoreCase));
                         _settings.Save();
                         installer.Install(kind);
-                        AgentHookStatusLabel.Text = kind == AgentKind.Codex
-                            ? "已启用 Codex Hook（首次运行请按终端提示确认信任一次）。"
-                            : $"已为 {kind.DisplayName()} 启用原生事件。";
+                        AgentHookStatusLabel.Text = $"已配置 {kind.DisplayName()}，请新开会话。";
+                        if (kind == AgentKind.Codex && app != null) _ = app.ReviewCodexAsync();
                     }
                 }
                 catch (Exception ex)
@@ -1130,10 +1150,10 @@ public partial class MainWindow : Window
                 }
                 RefreshAgentHookRows();
             };
-            row.Children.Add(btn);
+            if (status is not (AgentInstallStatus.Disabled or AgentInstallStatus.Unreadable)) row.Children.Add(btn);
             row.Children.Add(new TextBlock
             {
-                Text = $"{kind.DisplayName()}  [{status.Label()}]  ·  {kind.ConfigSummary()}",
+                Text = $"{kind.DisplayName()}  [{label}]  ·  {kind.ConfigSummary()}",
                 FontSize = 12,
                 Foreground = (System.Windows.Media.Brush)FindResource("DpInkBrush"),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -1182,8 +1202,7 @@ public partial class MainWindow : Window
         _settings.Save();
         if (!prevAutoInstall && hooks.AutoInstallDetectedAgents)
         {
-            new AgentHookInstaller(hookBinaryPath: SyncedHookBinaryPath).AutoInstallDetected(hooks.DisabledAgents);
-            RefreshAgentHookRows();
+            if (Application.Current is App app) _ = app.ConfigureDetectedAgentsAsync();
         }
     }
 

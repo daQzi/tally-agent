@@ -185,6 +185,29 @@ try
     var autoConfigured = installer.AutoInstallDetected(["claude"]);
     if (!autoConfigured.Contains(AgentKind.Codex) || autoConfigured.Contains(AgentKind.ClaudeCode))
         throw new InvalidOperationException("AutoInstallDetected failed opt-out or auto upgrade");
+
+    var toml = Path.Combine(installer.ConfigDirectoryPath(AgentKind.Codex), "config.toml");
+    var hooksPath = installer.PrimaryConfigPath(AgentKind.Codex);
+    const string disabled = "# hooks = true\r\n[features] # global\r\nhooks=false\r\n";
+    File.WriteAllText(toml, disabled);
+    File.WriteAllText(hooksPath, """
+        {"hooks":{"Stop":[{"hooks":[{"type":"command","command":"orca"},{"type":"command","command":"\"C:\\old\\tally-hook.exe\" --agent codex --event Stop"}]},{"hooks":[{"type":"command","command":"echo tally-hook"}]}]}}
+        """);
+    if (installer.AutoInstallDetected().Contains(AgentKind.Codex) || File.ReadAllText(toml) != disabled)
+        throw new InvalidOperationException("Explicit Codex opt-out ignored");
+    const string trusted = "[features] # global\r\nhooks=true\r\n[hooks.state.other]\r\nenabled=false\r\n";
+    File.WriteAllText(toml, trusted);
+    File.WriteAllText(installer.PrimaryConfigPath(AgentKind.ClaudeCode), "{invalid");
+    if (!installer.AutoInstallDetected().Contains(AgentKind.Codex) || installer.AutoInstallDetected().Contains(AgentKind.Codex) || File.ReadAllText(toml) != trusted)
+        throw new InvalidOperationException("Codex upgrade must preserve prior configuration and tolerate broken sibling configs");
+    var stop = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(hooksPath))!["hooks"]!["Stop"]!;
+    if (stop[0]!["hooks"]![0]!["command"]!.ToString() != "orca" ||
+        stop[0]!["hooks"]![1]!["command"]!.ToString() != "\"C:\\Tally\\tally-hook.exe\" --agent codex --event Stop" ||
+        stop[1]!["hooks"]![0]!["command"]!.ToString() != "echo tally-hook")
+        throw new InvalidOperationException("Codex hook positions changed during upgrade");
+    installer.Uninstall(AgentKind.Codex);
+    if (!File.ReadAllText(hooksPath).Contains("orca") || !File.ReadAllText(hooksPath).Contains("echo tally-hook"))
+        throw new InvalidOperationException("Uninstall removed sibling commands");
 }
 finally
 {

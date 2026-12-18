@@ -308,7 +308,7 @@
 "quality.locked" = "Original fixo";
 "quality.locked.detail" = "Manter resolução original em rede lenta (reduz a taxa de quadros)";
 "quality.stable" = "FPS estável";
-"quality.stable.detail" = "Fixar resolução e FPS; ajustar apenas a taxa de bits em rede lenta";
+"quality.stable.detail" = "Resolução fixa. Até 60 fps em redes locais de baixa latência e 30 fps nas demais.";
 "quality.balanced" = "Equilibrada";
 "quality.balanced.detail" = "Nitidez equilibrada (1080P · 45 FPS)";
 "quality.smooth" = "Fluida";
@@ -547,7 +547,7 @@
 "ws.split_short" = "Dividir";
 "ws.adapt_clamped" = "Largura mín.";
 "ws.adapt_fullscreen" = "Tela cheia";
-"ws.adapt_perm" = "Permissão AX";
+"ws.adapt_perm" = "Para controlar o Mac, permita o acesso do Tally em Acessibilidade.";
 "ws.adapt_readonly" = "Somente leitura";
 "ws.exit_fullscreen_fit" = "Sair da tela cheia";
 "ws.exiting_fullscreen" = "Saindo da tela cheia…";

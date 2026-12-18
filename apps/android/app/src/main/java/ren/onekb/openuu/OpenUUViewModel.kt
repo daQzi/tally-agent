@@ -544,9 +544,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     private val _cursorKind = MutableStateFlow("arrow")
     val cursorKind: StateFlow<String> = _cursorKind.asStateFlow()
 
-    private val _touchMode = MutableStateFlow(
-        if (prefs.getString(KEY_TOUCH_MODE, "direct") == "trackpad") TouchMode.TRACKPAD else TouchMode.DIRECT_TOUCH
-    )
+    private val _touchMode = MutableStateFlow(savedTouchMode(0))
     val touchMode: StateFlow<TouchMode> = _touchMode.asStateFlow()
 
     private val _rightClickArmed = MutableStateFlow(false)
@@ -1686,6 +1684,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun awaitRemoteWindow(target: RemoteWindowTarget, title: String?, pinId: String? = null) {
+        sendCurrentStreamQuality()
         clearPendingWindowSelection()
         resetRemoteWindowState()
         pendingWindowTarget = target
@@ -2257,7 +2256,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         prefs.edit().putBoolean(hostKey(KEY_USE_VIRTUAL_DISPLAY), dedicated)
             .putBoolean(hostKey(KEY_SNUG_ENABLED), fit).apply()
         if (_inRemoteWorkspace.value) {
-            sendDingPinExt("adapt_config", JSONObject().put("useVirtualDisplay", dedicated).toString())
+            sendDisplayConfig(dedicated)
             syncSnugViewport(forceRestoreAll = !fit)
         }
     }
@@ -2324,7 +2323,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         if (target.windowId == 0 && _remoteApps.value.none { it.bundleId.equals(target.bundleId, ignoreCase = true) && it.windows.isNotEmpty() }) {
             OpenUUNativeBridge.nativeRequestAppListEx(runtimeHandle, false)
         }
-        syncMagneticSnapMode(true)
     }
 
     fun openFullDesktopFallback() {
@@ -2344,7 +2342,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             showRemoteWindowUnavailable()
             return
         }
-        syncMagneticSnapMode(false)
     }
 
     private fun beginVideoStartup(windowId: Int, stage: String = "ws.video_waiting") {
@@ -2389,6 +2386,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         releaseRemoteDrag()
         _touchFeedback.value = null
         _stickyModifiers.value = 0
+        _rightClickArmed.value = false
+        _touchMode.value = savedTouchMode(windowId)
         beginVideoStartup(windowId)
         _activeWindowId.value = windowId
         if (_connectionPhase.value.isConnected && runtimeHandle != 0L) {
@@ -2396,7 +2395,16 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 runtimeHandle, "mobile_focus_window",
                 JSONObject().put("windowId", windowId.toUInt().toLong()).toString()
             )
+            if (windowId != 0) syncMagneticSnapMode(_touchMode.value == TouchMode.DIRECT_TOUCH)
         }
+    }
+
+    // Enqueue on the same thread as start_session / mobile_viewport so they cannot overtake it.
+    private fun sendDisplayConfig(dedicated: Boolean) {
+        if (runtimeHandle == 0L) return
+        OpenUUNativeBridge.nativeSendDingPinExt(
+            runtimeHandle, "adapt_config", JSONObject().put("useVirtualDisplay", dedicated).toString()
+        )
     }
 
     private fun sendDingPinExt(kind: String, payloadJson: String) {
@@ -2581,10 +2589,18 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         showToast(if (enabled) "已开启 430px 手机画布贴合" else "已还原 Mac 窗口原始尺寸")
     }
 
+    private fun touchModeKey(windowId: Int) =
+        if (windowId == OpenUUConstants.FULL_DESKTOP_WINDOW_ID) KEY_DESKTOP_TOUCH_MODE else KEY_WINDOW_TOUCH_MODE
+
+    private fun savedTouchMode(windowId: Int): TouchMode {
+        val fallback = if (windowId == OpenUUConstants.FULL_DESKTOP_WINDOW_ID) "trackpad" else "direct"
+        return if (prefs.getString(touchModeKey(windowId), fallback) == "trackpad") TouchMode.TRACKPAD else TouchMode.DIRECT_TOUCH
+    }
+
     fun setTouchMode(mode: TouchMode) {
         _touchMode.value = mode
         if (mode == TouchMode.TRACKPAD) _rightClickArmed.value = false
-        prefs.edit().putString(KEY_TOUCH_MODE, if (mode == TouchMode.TRACKPAD) "trackpad" else "direct").apply()
+        prefs.edit().putString(touchModeKey(_activeWindowId.value), if (mode == TouchMode.TRACKPAD) "trackpad" else "direct").apply()
         syncMagneticSnapMode(mode == TouchMode.DIRECT_TOUCH)
     }
 
@@ -2607,8 +2623,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dispatchRightClickNormalized(nx: Float, ny: Float) {
         _rightClickArmed.value = false
-        sendMouseNormalized(nx, ny, eventType = 0, button = 1, clickCount = 0)
-        sendMouseNormalized(nx, ny, eventType = 1, button = 1, clickCount = 1)
+        sendMouseNormalized(nx, ny, eventType = 0, button = 1, clickCount = 0, hitTestPopover = true)
+        sendMouseNormalized(nx, ny, eventType = 1, button = 1, clickCount = 1, hitTestPopover = true)
         sendMouseNormalized(nx, ny, eventType = 2, button = 1, clickCount = 1)
     }
 
@@ -2684,13 +2700,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             performAppAction(action = 0, bundleId = app.bundleId, pid = app.pid.toInt(), windowId = windowId)
         }
         if (_allowControl.value && _supportsVirtualDisplay.value) {
-            sendDingPinExt("adapt_config", JSONObject().put("useVirtualDisplay", wantsDedicatedDisplay).toString())
+            sendDisplayConfig(wantsDedicatedDisplay)
         }
         if (OpenUUNativeBridge.nativeStartRemoteSession(runtimeHandle, app.bundleId, windowId) != 0) {
             showRemoteWindowUnavailable()
             return
         }
-        sendCurrentStreamQuality()
     }
 
     fun toggleVideoFitMode() {
@@ -2707,8 +2722,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun sendCurrentStreamQuality() {
         if (runtimeHandle == 0L) return
-        val link = _linkQuality.value
-        val resolved = _streamQualityPreset.value.resolveForLink(link.linkMode, link.rttMs)
+        val resolved = _streamQualityPreset.value.resolveForLink(_linkQuality.value)
+        mainVideoDecoder.setTargetFrameRate(resolved.maxFps)
         OpenUUNativeBridge.nativeSendStreamQuality(
             runtimeHandle,
             resolved.qualityMode,
@@ -2729,7 +2744,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         ny: Float,
         eventType: Int,
         button: Int,
-        clickCount: Int
+        clickCount: Int,
+        hitTestPopover: Boolean = false
     ) {
         val winId = activeWindowIdAtomic
         if (!_allowControl.value || runtimeHandle == 0L || winId == 0) return
@@ -2767,8 +2783,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val hitPopover = _windowTopology.value.asReversed().firstOrNull { pop ->
-            pop.kind == 2 &&
+        // The canvas has already hit-tested the actual, clamped popover bounds.
+        // Only a standalone right click needs a fallback without a canvas hit test.
+        val hitPopover = if (!hitTestPopover) null else _windowTopology.value.asReversed().firstOrNull { pop ->
+            pop.kind == 2 && pop.windowId in _popoverReadyIds.value &&
                 pop.parentWindowId == winId &&
                 pop.width > 1f &&
                 pop.height > 1f &&
@@ -2871,35 +2889,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         val winId = activeWindowIdAtomic
         if (!_allowControl.value || runtimeHandle == 0L || winId == 0) return
         val (parentW, parentH) = currentLogicalSize()
-        val rawPx = nx * parentW
-        val rawPy = ny * parentH
         val px = nx.coerceIn(0f, 1f) * parentW
         val py = ny.coerceIn(0f, 1f) * parentH
         val mods = _stickyModifiers.value
-
-        val hitPopover = _windowTopology.value.asReversed().firstOrNull { pop ->
-            pop.kind == 2 &&
-                pop.parentWindowId == winId &&
-                pop.width > 1f &&
-                pop.height > 1f &&
-                rawPx >= pop.relX &&
-                rawPx <= pop.relX + pop.width &&
-                rawPy >= pop.relY &&
-                rawPy <= pop.relY + pop.height
-        }
-        if (hitPopover != null) {
-            OpenUUNativeBridge.nativeSendScrollEvent(
-                runtimeHandle,
-                hitPopover.windowId,
-                rawPx - hitPopover.relX,
-                rawPy - hitPopover.relY,
-                dx,
-                dy,
-                isContinuous,
-                mods
-            )
-            return
-        }
 
         OpenUUNativeBridge.nativeSendScrollEvent(
             runtimeHandle,
@@ -2963,37 +2955,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         val winId = activeWindowIdAtomic
         if (!_allowControl.value || runtimeHandle == 0L || winId == 0) return
         val (parentW, parentH) = currentLogicalSize()
-        val rawPx = nx * parentW
-        val rawPy = ny * parentH
         val px = nx.coerceIn(0f, 1f) * parentW
         val py = ny.coerceIn(0f, 1f) * parentH
         val mods = _stickyModifiers.value
-
-        val hitPopover = _windowTopology.value.asReversed().firstOrNull { pop ->
-            pop.kind == 2 &&
-                pop.parentWindowId == winId &&
-                pop.width > 1f &&
-                pop.height > 1f &&
-                rawPx >= pop.relX &&
-                rawPx <= pop.relX + pop.width &&
-                rawPy >= pop.relY &&
-                rawPy <= pop.relY + pop.height
-        }
-        if (hitPopover != null) {
-            OpenUUNativeBridge.nativeSendScrollEventPhased(
-                runtimeHandle,
-                hitPopover.windowId,
-                rawPx - hitPopover.relX,
-                rawPy - hitPopover.relY,
-                dx,
-                dy,
-                isContinuous,
-                mods,
-                scrollPhase,
-                momentumPhase
-            )
-            return
-        }
 
         OpenUUNativeBridge.nativeSendScrollEventPhased(
             runtimeHandle,
@@ -3555,8 +3519,11 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             is ControlEvent.LinkQuality -> {
-                _linkQuality.value = event
-                if (_streamQualityPreset.value == StreamQualityPreset.AUTO) {
+                val previous = _linkQuality.value
+                val next = event.following(previous)
+                _linkQuality.value = next
+                val preset = _streamQualityPreset.value
+                if (preset.resolveForLink(previous) != preset.resolveForLink(next)) {
                     sendCurrentStreamQuality()
                 }
             }
@@ -3748,7 +3715,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 val selectedBundle = pendingWindowTarget?.bundleId
                     ?: _windowTopology.value.firstOrNull { it.windowId == activeWindowIdAtomic }?.bundleId
                 if (!selectedBundle.isNullOrEmpty() && !selectedBundle.equals(adapt.bundleId, ignoreCase = true)) return
-                if (wantsDedicatedDisplay && _activeAdaptState.value.useVirtualDisplay && !adapt.useVirtualDisplay &&
+                if (_inRemoteWorkspace.value && _allowControl.value && adapt.adaptStatus == "permission_missing") {
+                    if (_activeAdaptState.value.adaptStatus != adapt.adaptStatus) showToast(L10n.t("ws.adapt_perm"))
+                } else if (wantsDedicatedDisplay && _activeAdaptState.value.useVirtualDisplay && !adapt.useVirtualDisplay &&
                     adapt.bundleId != OpenUUConstants.FULL_DESKTOP_BUNDLE_ID && _inRemoteWorkspace.value) {
                     showToast(L10n.t("settings.fallback"))
                 }
@@ -3911,7 +3880,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         private const val KEY_LAST_TARGET = "last_target"
         private const val KEY_LAST_PIN = "last_pin"
         private const val KEY_WAN_DIRECT_ONLY = "wan_direct_only"
-        private const val KEY_TOUCH_MODE = "touch_mode"
+        // Keep the old shared choice for desktop only; windows start with direct touch as in 1.5.
+        private const val KEY_DESKTOP_TOUCH_MODE = "touch_mode"
+        private const val KEY_WINDOW_TOUCH_MODE = "touch_mode.window"
         private const val KEY_VIDEO_FIT = "video_fit"
         private const val KEY_QUALITY_PRESET = "quality_preset"
         private const val KEY_USE_VIRTUAL_DISPLAY = "use_virtual_display_smart_v2"

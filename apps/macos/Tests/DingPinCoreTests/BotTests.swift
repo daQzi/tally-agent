@@ -8,6 +8,23 @@ import ImageIO
 
 @Suite("Assistant contracts")
 struct BotTests {
+    @Test func visionReaderFailureRetriesWithoutExposingAnUncheckedFrame() throws {
+        let failure = NSError(domain: "TextRecognition.CRImageReaderError", code: 1)
+        var attempts: [Bool] = []
+        let text = try BotFrame.recognize { compatibility in
+            attempts.append(compatibility)
+            guard compatibility else { throw failure }
+            return "Tests passed"
+        }
+        #expect(text == "Tests passed" && attempts == [false, true])
+        #expect(throws: BotFrame.RecognitionUnavailable.self) {
+            try BotFrame.recognize { _ in throw failure }
+        }
+        #expect(throws: CancellationError.self) {
+            try BotFrame.recognize { _ in throw CancellationError() }
+        }
+    }
+
     @Test func mobilePresetsAreWindowScopedAndLocal() throws {
         let fallback = try #require(BotProfile.phoneQuickStart(bundle: "app.flclash", name: "FlClash"))
         #expect(fallback.ready && fallback.local && fallback.share && fallback.apps == ["app.flclash"])

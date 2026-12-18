@@ -449,6 +449,25 @@ struct RemoteFeaturesTests {
         #expect(!selectable(408, 423, layer: 3, onScreen: true, close: nil))
     }
 
+    @Test("A transparent Codex panel is neither a second remote window nor a menu")
+    func codexBackdrop() {
+        func hidden(bundle: String = "com.openai.codex", title: String = "ChatGPT", layer: Int = 3,
+                    dialog: Bool = true, controls: Bool = false, modal: Bool? = false, focused: Bool = false) -> Bool {
+            RemoteOverlayWindowFilter.isCodexBackdrop(
+                bundleID: bundle, title: title, layer: layer, size: CGSize(width: 1132, height: 1815),
+                isDialog: dialog, hasControls: controls, isModal: modal, isMain: false, isFocused: focused
+            )
+        }
+        #expect(hidden())
+        #expect(!hidden(layer: 0, dialog: false, controls: true))
+        #expect(!hidden(bundle: "com.tencent.xinWeChat"))
+        #expect(!hidden(title: "Settings"))
+        #expect(!hidden(controls: true))
+        #expect(!hidden(modal: true))
+        #expect(!hidden(modal: nil))
+        #expect(!hidden(focused: true))
+    }
+
     @Test("RemoteOverlayWindowFilter rejects compact WeChat sticker popovers and normalizes client overlays")
     func remoteOverlayWindowFilterBehavior() {
         // WeChat 4.0 Qt 352x136 borderless sticker strip without native window buttons

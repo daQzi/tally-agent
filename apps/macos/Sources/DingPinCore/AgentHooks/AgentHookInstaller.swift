@@ -5,13 +5,15 @@ public enum AgentInstallStatus: String, Sendable, Equatable {
     case available
     case installed
     case needsUpdate
+    case disabled
 
     public var label: String {
         switch self {
         case .notDetected: return "未检测到"
         case .available: return "可开启"
-        case .installed: return "已启用"
-        case .needsUpdate: return "需更新路径"
+        case .installed: return "已配置"
+        case .needsUpdate: return "需更新配置"
+        case .disabled: return "Codex 已关闭 Hook"
         }
     }
 }
@@ -119,15 +121,25 @@ public struct AgentHookInstaller: Sendable {
             return detectClineStatus(fileManager: fm)
         }
         let primary = primaryConfigURL(for: kind)
+        let codexEnabled = kind == .codex ? try? codexFeatures().enabled : nil
+        if codexEnabled == false { return .disabled }
 
         if let text = try? String(contentsOf: primary, encoding: .utf8),
            text.contains(Self.marker) {
             if kind == .codex {
-                let tomlText = (try? String(contentsOf: codexConfigTomlURL, encoding: .utf8)) ?? ""
-                let hasFeatures = tomlText.contains("hooks = true") || tomlText.contains("codex_hooks = true")
-                if !hasFeatures {
-                    return .needsUpdate
+                guard codexEnabled == true,
+                      let root = try? readJSONObject(at: primary),
+                      let hooks = root["hooks"] as? [String: Any] else { return .needsUpdate }
+                let complete = Self.expectedEventNames(for: kind).allSatisfy { event in
+                    let entries = hooks[event] as? [[String: Any]] ?? []
+                    return entries.contains { entry in
+                        let leaves = entry["hooks"] as? [[String: Any]] ?? []
+                        return leaves.contains { leaf in
+                            leaf["type"] as? String == "command" && leaf["command"] as? String == commandString(agent: kind, event: event)
+                        }
+                    }
                 }
+                return complete ? .installed : .needsUpdate
             } else if kind == .deepSeekHarness {
                 let patchText = (try? String(contentsOf: dshCordisPatchURL, encoding: .utf8)) ?? ""
                 if !patchText.contains("tally-agent-hooks") || !patchText.contains(primary.path) {
@@ -183,6 +195,13 @@ public struct AgentHookInstaller: Sendable {
 
     private func extraAgentDetected(for kind: AgentKind, fileManager fm: FileManager) -> Bool {
         switch kind {
+        case .codex:
+            var roots = [homeDirectory.appendingPathComponent("Applications")]
+            if fileExistsOverride == nil { roots.append(URL(fileURLWithPath: "/Applications")) }
+            return roots.contains { root in
+                fm.fileExists(atPath: root.appendingPathComponent("Codex.app").path) ||
+                fm.isExecutableFile(atPath: root.appendingPathComponent("ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex").path)
+            }
         case .antigravity:
             if fm.fileExists(atPath: homeDirectory.appendingPathComponent(".gemini/antigravity", isDirectory: true).path) {
                 return true
@@ -223,21 +242,18 @@ public struct AgentHookInstaller: Sendable {
                 useEventNamePrefix: false
             )
         case .codex:
+            let config = try codexFeatures()
+            guard config.enabled != false else {
+                throw NSError(domain: "app.tally.agenthooks", code: 2, userInfo: [NSLocalizedDescriptionKey: AgentInstallStatus.disabled.label])
+            }
             try installMatcherHooksJSON(
                 at: primaryConfigURL(for: .codex),
                 agent: .codex,
-                events: [
-                    ("SessionStart", nil),
-                    ("UserPromptSubmit", nil),
-                    ("PreToolUse", nil),
-                    ("PermissionRequest", nil),
-                    ("Stop", nil),
-                    ("Interrupt", nil)
-                ],
+                events: Self.expectedEventNames(for: .codex).map { ($0, nil) },
                 includeTimeout: false,
                 useEventNamePrefix: false
             )
-            try installCodexFeatureFlag(at: codexConfigTomlURL)
+            if config.enabled == nil { try installCodexFeatureFlag(at: codexConfigTomlURL) }
         case .workBuddy:
             try installMatcherHooksJSON(
                 at: primaryConfigURL(for: .workBuddy),
@@ -510,7 +526,7 @@ public struct AgentHookInstaller: Sendable {
             "/Applications/Cursor.app/Contents/Resources/app/bin",
             "/Applications/Windsurf.app/Contents/Resources/app/bin",
             "/Applications/Antigravity.app/Contents/Resources/app/bin"
-        ]
+        ] + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").filter { $0.hasPrefix("/") }.map(String.init)
         return searchDirs.contains { fm.isExecutableFile(atPath: "\($0)/\(binaryName)") }
     }
 
@@ -643,11 +659,29 @@ public struct AgentHookInstaller: Sendable {
         useEventNamePrefix: Bool
     ) throws {
         var root = try readJSONObject(at: url)
-        var hooksMap = (root["hooks"] as? [String: Any]) ?? [:]
-
+        guard var hooksMap = (root["hooks"] ?? [:]) as? [String: Any] else { throw CocoaError(.fileReadCorruptFile) }
+        var changed = false
         for (eventName, matcher) in events {
-            var entries = (hooksMap[eventName] as? [[String: Any]]) ?? []
-            entries.removeAll { containsMarker($0) }
+            guard var entries = (hooksMap[eventName] ?? []) as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
+            // Codex identifies a hook by event, wrapper index and leaf index. Keep all three stable.
+            var found = false
+            for i in entries.indices {
+                guard var leaves = entries[i]["hooks"] as? [[String: Any]] else { continue }
+                for j in leaves.indices where isTallyCommand(leaves[j]) {
+                    found = true
+                    let command = commandString(agent: agent, event: eventName)
+                    if leaves[j]["command"] as? String != command {
+                        leaves[j]["command"] = command
+                        entries[i]["hooks"] = leaves
+                        changed = true
+                    }
+                }
+            }
+            if found {
+                hooksMap[eventName] = entries
+                continue
+            }
+            changed = true
 
             var leaf: [String: Any] = [
                 "type": "command",
@@ -668,8 +702,14 @@ public struct AgentHookInstaller: Sendable {
             hooksMap[eventName] = entries
         }
 
+        guard changed else { return }
         root["hooks"] = hooksMap
         try writeJSONObject(root, to: url)
+    }
+
+    private func isTallyCommand(_ leaf: [String: Any]) -> Bool {
+        guard let command = leaf["command"] as? String else { return false }
+        return command.range(of: #"^"/[^"\r\n]*/tally-hook" --agent [a-z0-9-]+ --event [A-Za-z0-9_]+( --json-stdout)?$"#, options: .regularExpression) != nil
     }
 
     private func removeTaggedMatcherEntriesJSON(at url: URL) throws {
@@ -679,7 +719,17 @@ public struct AgentHookInstaller: Sendable {
 
         for key in Array(hooksMap.keys) {
             guard var entries = hooksMap[key] as? [[String: Any]] else { continue }
-            entries.removeAll { containsMarker($0) }
+            for index in entries.indices.reversed() {
+                if var leaves = entries[index]["hooks"] as? [[String: Any]] {
+                    let count = leaves.count
+                    leaves.removeAll(where: isTallyCommand)
+                    guard leaves.count != count else { continue }
+                    if leaves.isEmpty { entries.remove(at: index) }
+                    else { entries[index]["hooks"] = leaves }
+                } else if isTallyCommand(entries[index]) {
+                    entries.remove(at: index)
+                }
+            }
             if entries.isEmpty {
                 hooksMap.removeValue(forKey: key)
             } else {
@@ -869,36 +919,48 @@ public struct AgentHookInstaller: Sendable {
 
     // MARK: - TOML Helpers
 
-    private func installCodexFeatureFlag(at url: URL) throws {
-        let fm = FileManager.default
-        let existing = fm.fileExists(atPath: url.path) ? (try String(contentsOf: url, encoding: .utf8)) : ""
-        try backupIfNeeded(url)
-
-        var cleaned = stripManagedBlock(existing)
-        var lines = cleaned.components(separatedBy: .newlines)
-
-        if let featuresIdx = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "[features]" }) {
-            let sectionEnd = lines[(featuresIdx + 1)...].firstIndex(where: { line in
-                let t = line.trimmingCharacters(in: .whitespaces)
-                return t.hasPrefix("[") && !t.hasPrefix("[[")
-            }) ?? lines.endIndex
-
-            let sectionSlice = lines[(featuresIdx + 1)..<sectionEnd]
-            let alreadyEnabled = sectionSlice.contains { line in
-                let t = line.trimmingCharacters(in: .whitespaces)
-                return !t.hasPrefix("#") && (t.hasPrefix("hooks") || t.hasPrefix("codex_hooks")) && t.contains("true")
+    // Only read the global feature flag, never a comment, profile or hook trust record.
+    private func codexFeatures() throws -> (enabled: Bool?, section: Int?, lines: [String], newline: String) {
+        let url = codexConfigTomlURL
+        let text = FileManager.default.fileExists(atPath: url.path) ? try String(contentsOf: url, encoding: .utf8) : ""
+        let newline = text.contains("\r\n") ? "\r\n" : "\n"
+        let lines = text.components(separatedBy: newline)
+        var section: Int?
+        var table = ""
+        var enabled: Bool?
+        for (index, line) in lines.enumerated() {
+            let token = line.prefix { $0 != "#" }.filter { !$0.isWhitespace && $0 != "\"" && $0 != "'" }
+            if token.hasPrefix("[") {
+                table = String(token)
+                if table == "[features]" { section = index }
+                continue
             }
-            if !alreadyEnabled {
-                let managed = [Self.tomlBeginMarker, "hooks = true", Self.tomlEndMarker]
-                lines.insert(contentsOf: managed, at: featuresIdx + 1)
+            let pair = token.split(separator: "=", maxSplits: 1)
+            guard pair.count == 2 else { continue }
+            let key = table.isEmpty ? String(pair[0]) : (table == "[features]" ? "features.\(pair[0])" : "")
+            if key == "features.hooks" || key == "features.codex_hooks" {
+                if pair[1] != "true" { return (false, section, lines, newline) }
+                enabled = true
+            } else if key == "features" {
+                // An inline table cannot be reopened as [features]. Respect its explicit opt-out.
+                if pair[1].contains("hooks=false") { return (false, section, lines, newline) }
+                enabled = true
+            } else if table.isEmpty && key.hasPrefix("features.") {
+                enabled = true
             }
-            cleaned = lines.joined(separator: "\n")
-        } else {
-            let suffix = (cleaned.isEmpty || cleaned.hasSuffix("\n")) ? "" : "\n"
-            cleaned += "\(suffix)\n\(Self.tomlBeginMarker)\n[features]\nhooks = true\n\(Self.tomlEndMarker)\n"
         }
+        return (enabled, section, lines, newline)
+    }
 
-        try cleaned.write(to: url, atomically: true, encoding: .utf8)
+    private func installCodexFeatureFlag(at url: URL) throws {
+        let config = try codexFeatures()
+        guard config.enabled == nil else { return }
+        var lines = config.lines
+        if config.section == nil { lines.append("[features]") }
+        let index = config.section.map { $0 + 1 } ?? lines.endIndex
+        lines.insert(contentsOf: [Self.tomlBeginMarker, "hooks = true", Self.tomlEndMarker], at: index)
+        try backupIfNeeded(url)
+        try lines.joined(separator: config.newline).write(to: url, atomically: true, encoding: .utf8)
     }
 
     private func installTOMLHooks(at url: URL, agent: AgentKind, events: [String]) throws {

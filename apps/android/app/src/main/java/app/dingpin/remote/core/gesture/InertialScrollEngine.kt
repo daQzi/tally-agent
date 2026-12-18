@@ -83,7 +83,9 @@ class InertialScrollEngine(
         }
         lastAnchorNx = nx.coerceIn(0f, 1f)
         lastAnchorNy = ny.coerceIn(0f, 1f)
-        val dtSec = if (lastSampleNanos > 0L) ((nowNanos - lastSampleNanos).coerceIn(1_000_000L, 100_000_000L) / 1_000_000_000f) else (1f / 60f)
+        val elapsed = nowNanos - lastSampleNanos
+        if (elapsed >= 100_000_000L) { velX = 0f; velY = 0f }
+        val dtSec = if (elapsed > 0L) elapsed.coerceAtLeast(4_000_000L) / 1_000_000_000f else 1f / 60f
         lastSampleNanos = nowNanos
         val instVx = dx / dtSec
         val instVy = dy / dtSec
@@ -92,13 +94,14 @@ class InertialScrollEngine(
         onEmitScroll(lastAnchorNx, lastAnchorNy, dx, dy, ScrollPhase.CHANGED.raw, MomentumPhase.NONE.raw)
     }
 
-    fun onScrollEnded() {
+    fun onScrollEnded(nowNanos: Long = System.nanoTime(), cancelled: Boolean = false) {
         if (!activeGestureStarted) return
         activeGestureStarted = false
         onEmitScroll(lastAnchorNx, lastAnchorNy, 0f, 0f, ScrollPhase.ENDED.raw, MomentumPhase.NONE.raw)
 
         val speed = hypot(velX.toDouble(), velY.toDouble()).toFloat()
-        if (speed < MIN_VELOCITY_PX_PER_SEC) {
+        // Holding still before lifting stops the page. Don't swallow the next tap to brake stale velocity.
+        if (cancelled || nowNanos - lastSampleNanos >= 100_000_000L || speed < MIN_VELOCITY_PX_PER_SEC) {
             velX = 0f
             velY = 0f
             return

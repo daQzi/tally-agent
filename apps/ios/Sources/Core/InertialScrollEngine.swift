@@ -85,7 +85,9 @@ public final class InertialScrollEngine {
             onScrollBegan(nx: nx, ny: ny, now: now)
         }
         lastAnchor = CGPoint(x: max(0, min(1, CGFloat(nx))), y: max(0, min(1, CGFloat(ny))))
-        let dt = lastSampleTime > 0 ? max(0.001, min(0.1, now - lastSampleTime)) : (1.0 / 60.0)
+        let elapsed = now - lastSampleTime
+        if elapsed >= 0.1 { velX = 0; velY = 0 }
+        let dt = elapsed > 0 ? max(0.004, elapsed) : (1.0 / 60.0)
         lastSampleTime = now
         let instVx = Double(dx) / dt
         let instVy = Double(dy) / dt
@@ -94,13 +96,13 @@ public final class InertialScrollEngine {
         onEmit(Float(lastAnchor.x), Float(lastAnchor.y), dx, dy, ScrollPhase.changed.rawValue, MomentumPhase.none.rawValue)
     }
 
-    public func onScrollEnded() {
+    public func onScrollEnded(now: CFTimeInterval = CACurrentMediaTime(), cancelled: Bool = false) {
         guard activeStarted else { return }
         activeStarted = false
         onEmit(Float(lastAnchor.x), Float(lastAnchor.y), 0, 0, ScrollPhase.ended.rawValue, MomentumPhase.none.rawValue)
 
         let speed = hypot(velX, velY)
-        guard speed >= Self.minStartSpeed else {
+        guard !cancelled, now - lastSampleTime < 0.1, speed >= Self.minStartSpeed else {
             velX = 0
             velY = 0
             return

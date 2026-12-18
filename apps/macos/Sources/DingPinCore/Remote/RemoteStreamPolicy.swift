@@ -109,6 +109,30 @@ public struct CaptureRateControl: Sendable {
     }
 }
 
+public enum StreamQualityMode: UInt32, Sendable, Equatable {
+    case auto = 0
+    case high = 1
+    case balanced = 2
+    case smooth = 3
+    case low = 4
+    case locked = 5
+    case stable = 6
+
+    /// The client's target before applying network and congestion limits.
+    public func targetFPS(requestedFPS: Int) -> Int {
+        let cap: Int
+        switch self {
+        case .stable: return RemoteStreamPolicy.stableTargetFPS(requestedFPS: requestedFPS)
+        case .auto, .high, .locked: cap = 60
+        case .balanced: cap = 45
+        case .smooth: cap = 30
+        case .low: cap = 24
+        }
+        guard requestedFPS > 0 else { return min(45, cap) }
+        return min(cap, max(self == .locked ? 1 : 15, requestedFPS))
+    }
+}
+
 public enum RemoteStreamPolicy {
     /// Trade frame rate down to 1 fps before losing spatial detail under Locked Original mode.
     public static func lockedOriginalFPS(baseFPS: Int, bitrateBps: Int, encodedPixels: Int) -> Int {

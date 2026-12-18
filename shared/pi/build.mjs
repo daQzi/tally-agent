@@ -16,6 +16,7 @@ const universal = target === 'darwin-universal';
 const jsOnly = process.argv.includes('--js-only');
 if (!(target in platforms) && !universal && !(jsOnly && target === host)) throw Error(`Unknown target ${target}`);
 mkdirSync(out, { recursive: true });
+copyFileSync('codex-hooks.mjs', `${out}/codex-hooks.mjs`);
 const bundle = await build({
   absWorkingDir: process.cwd(),
   entryPoints: ['agent.mjs'], bundle: true, format: 'esm', platform: 'node', target: 'node24',

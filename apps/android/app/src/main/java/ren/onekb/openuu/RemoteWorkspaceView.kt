@@ -12,6 +12,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Outline
 import android.graphics.SurfaceTexture
 import android.os.Build
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -305,7 +306,6 @@ fun RemoteWorkspaceView(
     val isTabletLayout = cfg.smallestScreenWidthDp >= 600
     val isHandheldBezel = remoteBezelMode == RemoteBezelMode.HANDHELD_BEZEL
 
-    var showTouchOptions by rememberSaveable { mutableStateOf(false) }
     var showControlSheet by rememberSaveable { mutableStateOf(false) }
     var showDiagSheet by rememberSaveable { mutableStateOf(false) }
     var viewportSizeDp by remember { mutableStateOf(0f to 0f) }
@@ -432,6 +432,13 @@ fun RemoteWorkspaceView(
     val hasActiveWindow = activeWindowId != 0
     val isFullDesktop = activeWindowId == OpenUUConstants.FULL_DESKTOP_WINDOW_ID ||
         activeAdaptState.bundleId == OpenUUConstants.FULL_DESKTOP_BUNDLE_ID
+    LaunchedEffect(isLandscape) {
+        if (!isFullDesktop && !zoomLocked) {
+            zoom = 1f
+            pan = Offset.Zero
+            zoomSingleFingerMode = ZoomSingleFingerMode.SCROLL_PAGE
+        }
+    }
     LaunchedEffect(isActive, isFullDesktop) {
         if (isActive && !isFullDesktop) {
             while (true) {
@@ -594,7 +601,6 @@ fun RemoteWorkspaceView(
             showDiagSheet -> showDiagSheet = false
             showControlSheet -> showControlSheet = false
             showGestureGuide -> showGestureGuide = false
-            showTouchOptions -> showTouchOptions = false
             imeRequested -> {
                 sawImeVisibleForRequest = false
                 imeRequested = false
@@ -656,7 +662,7 @@ fun RemoteWorkspaceView(
     fun BezelViewportBox(roundedBezel: Boolean, modifier: Modifier = Modifier) {
         val focus = remember { FocusRequester() }
         val keyboardActive = isActive && viewModel.studioTarget == null && activeWindowId != 0 && !imeRequested && !isKeyboardUiVisible &&
-            !showTouchOptions && !showControlSheet && !showDiagSheet && !showGestureGuide
+            !showControlSheet && !showDiagSheet && !showGestureGuide
         LaunchedEffect(keyboardActive, activeWindowId) {
             if (keyboardActive) focus.requestFocus()
         }
@@ -874,7 +880,6 @@ fun RemoteWorkspaceView(
                     onToggleExpanded = { fullDesktopToolbarExpanded = !fullDesktopToolbarExpanded },
                     onBack = onBackToMonitor,
                     onToggleFocusZoom = {
-                        showTouchOptions = false
                         if (zoom > 1.03f) {
                             zoom = 1f
                             pan = Offset.Zero
@@ -887,23 +892,14 @@ fun RemoteWorkspaceView(
                             pan = Offset.Zero
                         }
                     },
-                    onRotate = {
-                        showTouchOptions = false
-                        toggleSessionOrientation()
-                    },
-                    onToggleKeyboard = {
-                        showTouchOptions = false
-                        toggleKeyboardDockAction()
-                    },
+                    onRotate = toggleSessionOrientation,
+                    onToggleKeyboard = toggleKeyboardDockAction,
                     onToggleZoomLock = {
                         zoomLocked = !zoomLocked
                         transientToast = L10n.t(if (zoomLocked) "ws.zoom_locked" else "ws.zoom_unlocked")
                     },
-                    onToggleTouchMode = {
-                        viewModel.setTouchMode(if (touchMode == TouchMode.DIRECT_TOUCH) TouchMode.TRACKPAD else TouchMode.DIRECT_TOUCH)
-                    },
+                    onToggleTouchMode = viewModel::toggleTouchMode,
                     onOpenSettings = {
-                        showTouchOptions = false
                         showControlSheet = true
                     },
                     modifier = Modifier
@@ -912,19 +908,6 @@ fun RemoteWorkspaceView(
                         .displayCutoutPadding()
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 )
-                if (showTouchOptions && !isKeyboardUiVisible) {
-                    Column(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        RemoteTouchOptions(touchMode) {
-                            viewModel.setTouchMode(it)
-                            showTouchOptions = false
-                        }
-                    }
-                }
             }
         } else {
             val app = apps.firstOrNull { it.bundleId.equals(activeAdaptState.bundleId, true) }
@@ -939,7 +922,7 @@ fun RemoteWorkspaceView(
                 Modifier.fillMaxSize()
                     .then(if (isHandheldBezel || !fullBleedCanvas) Modifier.displayCutoutPadding() else Modifier)
             ) {
-                // Keep canvas dimensions stable across dock / touch-option / IME toggles so host never rebuilds encoder.
+                // Keep canvas dimensions stable across dock / IME toggles so host never rebuilds encoder.
                 BezelViewportBox(
                     roundedBezel = isHandheldBezel,
                     modifier = Modifier
@@ -1015,33 +998,17 @@ fun RemoteWorkspaceView(
                         Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .background(if (fullBleed) colors.surface.copy(alpha = 0.86f) else Color.Transparent)
+                            .background(if (fullBleed) colors.surface else colors.canvas)
                             .navigationBarsPadding()
                     ) {
-                        if (showTouchOptions) {
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                                RemoteTouchOptions(touchMode) {
-                                    viewModel.setTouchMode(it)
-                                    showTouchOptions = false
-                                }
-                            }
-                        }
                         RemoteFrameDock(
                             touchMode = touchMode,
-                            choosingTouchMode = showTouchOptions,
                             isLandscape = isLandscape,
                             zoomed = zoom > 1.03f,
-                            onTouch = { showTouchOptions = !showTouchOptions },
-                            onKeyboard = {
-                                showTouchOptions = false
-                                toggleKeyboardDockAction()
-                            },
-                            onRotate = {
-                                showTouchOptions = false
-                                toggleSessionOrientation()
-                            },
+                            onTouch = viewModel::toggleTouchMode,
+                            onKeyboard = toggleKeyboardDockAction,
+                            onRotate = toggleSessionOrientation,
                             onZoom = {
-                                showTouchOptions = false
                                 if (zoom > 1.03f) {
                                     zoom = 1f
                                     pan = Offset.Zero
@@ -1053,7 +1020,6 @@ fun RemoteWorkspaceView(
                                 }
                             },
                             onSettings = {
-                                showTouchOptions = false
                                 showControlSheet = true
                             }
                         )
@@ -1075,12 +1041,7 @@ fun RemoteWorkspaceView(
                     .padding(
                         start = 12.dp,
                         end = 12.dp,
-                        bottom = when {
-                            isFullDesktop && showTouchOptions -> 72.dp
-                            isFullDesktop -> 16.dp
-                            showTouchOptions -> 120.dp
-                            else -> 62.dp
-                        }
+                        bottom = if (isFullDesktop) 16.dp else 62.dp
                     )
             ) {
                 Row(
@@ -1523,7 +1484,6 @@ private fun FullDesktopFloatingToolbar(
 @Composable
 private fun RemoteFrameDock(
     touchMode: TouchMode,
-    choosingTouchMode: Boolean,
     isLandscape: Boolean,
     zoomed: Boolean,
     onTouch: () -> Unit,
@@ -1539,7 +1499,7 @@ private fun RemoteFrameDock(
         RemoteFrameTool(
             if (touchMode == TouchMode.DIRECT_TOUCH) Icons.Rounded.TouchApp else Icons.Rounded.Mouse,
             tr(if (touchMode == TouchMode.DIRECT_TOUCH) "remote.pod.touch_direct" else "remote.pod.touch_trackpad"),
-            choosingTouchMode, Modifier.weight(1f), onTouch
+            touchMode == TouchMode.TRACKPAD, Modifier.weight(1f), onTouch
         )
         RemoteFrameTool(Icons.Rounded.Keyboard, tr("remote.pod.keyboard"), false, Modifier.weight(1f), onKeyboard)
         RemoteFrameTool(
@@ -2244,7 +2204,11 @@ private fun RemoteVideoCanvas(
         val currentImeOcclusionPx by rememberUpdatedState(safeLiftReserve)
         val currentAnimatedImeLiftY by rememberUpdatedState(animatedImeLiftY)
         val currentContainerSize by rememberUpdatedState(Size(containerW, containerH))
-        val currentPlacedPopovers by rememberUpdatedState(placedPopovers)
+        // Keep the decoder surfaces mounted, but don't intercept touches before the first frame.
+        val visiblePopovers = remember(placedPopovers, popoverReadyIds) {
+            placedPopovers.filter { it.item.windowId in popoverReadyIds }
+        }
+        val currentPlacedPopovers by rememberUpdatedState(visiblePopovers)
         val isRightClickArmed by viewModel.rightClickArmed.collectAsState()
         val currentRightClickArmed by rememberUpdatedState(isRightClickArmed)
         val currentTouchMode by rememberUpdatedState(touchMode)
@@ -2260,10 +2224,10 @@ private fun RemoteVideoCanvas(
                 val hit = currentPlacedPopovers.asReversed().firstOrNull { p ->
                     nx >= p.normLeft && nx <= p.normRight && ny >= p.normTop && ny <= p.normBottom
                 }
-                if (hit != null && momentumPhase == 0) {
+                if (hit != null) {
                     val lx = ((nx - hit.normLeft) / (hit.normRight - hit.normLeft).coerceAtLeast(0.0001f)) * hit.item.width
                     val ly = ((ny - hit.normTop) / (hit.normBottom - hit.normTop).coerceAtLeast(0.0001f)) * hit.item.height
-                    viewModel.sendPopoverScrollDirect(hit.item.windowId, lx, ly, dx, dy)
+                    viewModel.sendPopoverScrollDirect(hit.item.windowId, lx, ly, dx, dy, scrollPhase, momentumPhase)
                 } else {
                     viewModel.sendScrollNormalizedPhased(nx, ny, dx, dy, scrollPhase, momentumPhase)
                 }
@@ -2682,10 +2646,7 @@ private fun RemoteVideoCanvas(
                         },
                         onDragMove = { n -> dispatchMouseEvent(n, MOUSE_DRAG, BUTTON_LEFT, 1) },
                         onDragEnd = { n -> dispatchMouseEvent(n, MOUSE_UP, BUTTON_LEFT, 1) },
-                        onTouchDownBrake = { inertialScroll.cancelMomentumAndBrake() },
-                        onScrollBegan = { n -> inertialScroll.onScrollBegan(n.x, n.y) },
-                        onScrollDelta = { n, dx, dy -> inertialScroll.onScrollDelta(n.x, n.y, dx, dy) },
-                        onScrollEnded = { inertialScroll.onScrollEnded() },
+                        scroll = inertialScroll,
                         onEdgeSplitSwipe = { toContacts -> onEdgeSplitSwipe(toContacts) },
                         onThreeFingerTap = { onThreeFingerTapLatest() },
                         onThreeFingerVerticalSwipe = { onThreeFingerSwipeLatest(it) },
@@ -2861,10 +2822,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
     onDragStart: (Offset) -> Unit,
     onDragMove: (Offset) -> Unit,
     onDragEnd: (Offset) -> Unit,
-    onTouchDownBrake: () -> Boolean,
-    onScrollBegan: (Offset) -> Unit,
-    onScrollDelta: (Offset, Float, Float) -> Unit,
-    onScrollEnded: () -> Unit,
+    scroll: InertialScrollEngine,
     onEdgeSplitSwipe: (Boolean) -> Unit,
     onThreeFingerTap: () -> Unit,
     onThreeFingerVerticalSwipe: (Boolean) -> Unit,
@@ -2897,19 +2855,20 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
     awaitEachGesture {
         val firstDown = awaitFirstDown(requireUnconsumed = false)
         if (firstDown.type == PointerType.Mouse) return@awaitEachGesture
-        val brakedMomentum = onTouchDownBrake()
-        val downTimeMs = System.currentTimeMillis()
+        val brakedMomentum = scroll.cancelMomentumAndBrake() && touchMode == TouchMode.DIRECT_TOUCH
+        val downTimeMs = firstDown.uptimeMillis
         val downPos = firstDown.position
         val validDown = canControl && canStartInput(downPos)
         val firstPointerId: PointerId = firstDown.id
 
-        val isDoubleTapCandidate = if (touchMode == TouchMode.DIRECT_TOUCH) {
+        val isDoubleTapCandidate = lastSingleTapTimeMs != 0L && if (touchMode == TouchMode.DIRECT_TOUCH) {
             (downTimeMs - lastSingleTapTimeMs) <= doubleTapTimeoutMs &&
                 hypot((downPos.x - lastSingleTapPos.x).toDouble(), (downPos.y - lastSingleTapPos.y).toDouble()).toFloat() <= doubleTapSlopPx
         } else {
             (downTimeMs - lastSingleTapTimeMs) <= doubleTapTimeoutMs
         }
 
+        lastSingleTapTimeMs = 0L
         var mode = GestureSubMode.PENDING_SINGLE
         var longPressArmed = false
         var rightClickArmed = false
@@ -2933,12 +2892,18 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
         var threeFingerTotalMove = 0f
         var threeFingerSwipeTriggered = false
 
+        // The single- and two-finger gains are calibrated for raw pointer pixels, as in 1.5.
+        fun sendScroll(delta: Offset, gain: Float, timeMs: Long) {
+            val step = delta * gain
+            scroll.onScrollDelta(scrollAnchorNorm.x, scrollAnchorNorm.y, step.x, step.y, timeMs * 1_000_000L)
+        }
+
         fun clearVisual() = onVisualStateChange(GestureVisualState())
 
         try {
             while (true) {
                 val event = if (validDown && mode == GestureSubMode.PENDING_SINGLE && !rightClickArmed) {
-                    val elapsedMs = System.currentTimeMillis() - downTimeMs
+                    val elapsedMs = SystemClock.uptimeMillis() - downTimeMs
                     val nextStepMs = when {
                         elapsedMs < 160L -> 160L
                         elapsedMs < longPressArmMs -> minOf(longPressArmMs, elapsedMs + 24L)
@@ -2948,7 +2913,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                     val remaining = (nextStepMs - elapsedMs).coerceAtLeast(1L)
                     val awaited = withTimeoutOrNull(remaining) { awaitPointerEvent() }
                     if (awaited == null) {
-                        val curElapsed = System.currentTimeMillis() - downTimeMs
+                        val curElapsed = SystemClock.uptimeMillis() - downTimeMs
                         val progress = ((curElapsed - 160L).toFloat() / (longPressRightClickMs - 160L).toFloat()).coerceIn(0f, 1f)
                         if (curElapsed >= longPressRightClickMs) {
                             longPressArmed = true
@@ -2992,7 +2957,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                     awaitPointerEvent()
                 }
 
-                val now = System.currentTimeMillis()
+                val now = event.changes.first().uptimeMillis
                 val pressed = event.changes.filter { it.pressed }
 
                 if (pressed.isEmpty()) {
@@ -3002,12 +2967,9 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                             onDragEnd(currentDragNorm)
                             lastSingleTapTimeMs = 0L
                         }
-                        GestureSubMode.DIRECT_SCROLL -> {
-                            onScrollEnded()
-                            lastSingleTapTimeMs = 0L
-                        }
-                        GestureSubMode.TWO_FINGER_SCROLL -> {
-                            onScrollEnded()
+                        GestureSubMode.DIRECT_SCROLL, GestureSubMode.TWO_FINGER_SCROLL -> {
+                            scroll.onScrollEnded(now * 1_000_000L)
+                            mode = GestureSubMode.CONSUMED_WAIT_UP
                         }
                         GestureSubMode.PENDING_SINGLE -> {
                             val heldMs = now - downTimeMs
@@ -3049,8 +3011,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                 if (pressed.size >= 3) {
                     if (mode == GestureSubMode.REMOTE_DRAG) onDragEnd(currentDragNorm)
                     if (mode == GestureSubMode.DIRECT_SCROLL || mode == GestureSubMode.TWO_FINGER_SCROLL) {
-                        onTouchDownBrake()
-                        onScrollEnded()
+                        scroll.onScrollEnded(cancelled = true)
                     }
                     if (mode != GestureSubMode.THREE_FINGER) {
                         mode = GestureSubMode.THREE_FINGER
@@ -3084,8 +3045,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                 if (pressed.size == 2) {
                     if (mode == GestureSubMode.REMOTE_DRAG) onDragEnd(currentDragNorm)
                     if (mode == GestureSubMode.DIRECT_SCROLL) {
-                        onTouchDownBrake()
-                        onScrollEnded()
+                        scroll.onScrollEnded(cancelled = true)
                     }
                     val p0 = pressed[0].position
                     val p1 = pressed[1].position
@@ -3116,7 +3076,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                     }
 
                     val zoomChange = event.calculateZoom()
-                    val panChange = event.calculatePan()
+                    var panChange = event.calculatePan()
                     twoFingerTotalCentroidMove += hypot(panChange.x.toDouble(), panChange.y.toDouble()).toFloat()
                     val spanDelta = abs(span - initialSpan)
 
@@ -3137,7 +3097,8 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                             TwoFingerIntent.SCROLL -> {
                                 mode = GestureSubMode.TWO_FINGER_SCROLL
                                 scrollAnchorNorm = if (touchMode == TouchMode.DIRECT_TOUCH) screenToNormalized(twoFingerStartCentroid) else getCursor()
-                                onScrollBegan(scrollAnchorNorm)
+                                panChange = centroid - twoFingerStartCentroid
+                                scroll.onScrollBegan(scrollAnchorNorm.x, scrollAnchorNorm.y, twoFingerStartTimeMs * 1_000_000L)
                             }
                             TwoFingerIntent.PENDING -> Unit
                         }
@@ -3153,7 +3114,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                             onVisualStateChange(GestureVisualState(persistentBadge = L10n.t("ws.badge_zoom", nextZ)))
                         }
                         GestureSubMode.TWO_FINGER_SCROLL -> if (panChange != Offset.Zero) {
-                            onScrollDelta(scrollAnchorNorm, panChange.x * 0.75f, panChange.y * 0.75f)
+                            sendScroll(panChange, 0.75f, now)
                         }
                         else -> Unit
                     }
@@ -3179,7 +3140,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                 }
 
                 if (mode == GestureSubMode.TWO_FINGER_PINCH || mode == GestureSubMode.TWO_FINGER_SCROLL || mode == GestureSubMode.CONSUMED_WAIT_UP) {
-                    if (mode == GestureSubMode.TWO_FINGER_SCROLL) onScrollEnded()
+                    if (mode == GestureSubMode.TWO_FINGER_SCROLL) scroll.onScrollEnded(now * 1_000_000L)
                     mode = GestureSubMode.CONSUMED_WAIT_UP
                     clearVisual()
                     if (change.positionChanged()) change.consume()
@@ -3248,8 +3209,8 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                                         mode = GestureSubMode.DIRECT_SCROLL
                                         scrollAnchorNorm = screenToNormalized(downPos)
                                         clearVisual()
-                                        onScrollBegan(scrollAnchorNorm)
-                                        onScrollDelta(scrollAnchorNorm, dxTotal * 0.85f, dyTotal * 0.85f)
+                                        scroll.onScrollBegan(scrollAnchorNorm.x, scrollAnchorNorm.y, downTimeMs * 1_000_000L)
+                                        sendScroll(curPos - downPos, 0.85f, now)
                                     }
                                 }
                             } else if (startDrag) {
@@ -3294,7 +3255,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                         change.consume()
                     }
                     GestureSubMode.DIRECT_SCROLL -> if (delta != Offset.Zero) {
-                        onScrollDelta(scrollAnchorNorm, delta.x * 0.85f, delta.y * 0.85f)
+                        sendScroll(delta, 0.85f, now)
                         change.consume()
                     }
                     GestureSubMode.VIEWPORT_PAN -> if (delta != Offset.Zero) {
@@ -3312,6 +3273,9 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
             }
         } finally {
             if (mode == GestureSubMode.REMOTE_DRAG) onDragEnd(currentDragNorm)
+            if (mode == GestureSubMode.DIRECT_SCROLL || mode == GestureSubMode.TWO_FINGER_SCROLL) {
+                scroll.onScrollEnded(cancelled = true)
+            }
             clearVisual()
         }
     }

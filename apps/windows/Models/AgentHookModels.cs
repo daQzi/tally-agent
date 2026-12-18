@@ -275,4 +275,5 @@ public sealed class AgentHookConfig
     /// <summary>Default true: automatically configure detected Agent CLIs/IDEs on startup.</summary>
     public bool AutoInstallDetectedAgents { get; set; } = true;
     public List<string> DisabledAgents { get; set; } = [];
+    public string LastCodexReview { get; set; } = "";
 }

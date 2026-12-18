@@ -42,7 +42,8 @@ internal sealed class AgentHookPipeServer : IDisposable
         }
         catch
         {
-            return src;
+            // A temporary install path changes Codex's hook identity. Retry on next start.
+            return dst;
         }
     }
 

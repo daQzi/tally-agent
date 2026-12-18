@@ -58,6 +58,7 @@ class VideoDecoderSurface(
     private var renderedGeneration = 0L
 
     private var surface: Surface? = null
+    private var targetFrameRate = 0f
     private var codec: MediaCodec? = null
     private var configuredCodecType: Int = 0
     private var configuredWidth: Int = 0
@@ -148,6 +149,22 @@ class VideoDecoderSurface(
         }
     }
 
+    fun setTargetFrameRate(fps: Int) {
+        if (released.get() || isPopover || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        // Let Android choose the refresh rate for lower cadence streams.
+        val rate = if (fps >= 60) 60f else 0f
+        handler.post {
+            if (released.get() || targetFrameRate == rate) return@post
+            targetFrameRate = rate
+            surface?.let { applyFrameRateHint(it) }
+        }
+    }
+
+    private fun applyFrameRateHint(target: Surface) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !target.isValid) return
+        runCatching { target.setFrameRate(targetFrameRate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
+    }
+
     fun attachSurface(newSurface: Surface?) {
         if (released.get()) return
         handler.post {
@@ -160,6 +177,7 @@ class VideoDecoderSurface(
                 return@post
             }
             surface = newSurface
+            if (targetFrameRate > 0f) applyFrameRateHint(newSurface)
             firstFrameNotified = false
             totalDecodedFrames = 0L
             stopAndReleaseCodec()

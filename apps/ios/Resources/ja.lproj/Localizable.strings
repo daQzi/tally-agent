@@ -308,7 +308,7 @@
 "quality.locked" = "原画固定";
 "quality.locked.detail" = "低速回線でも解像度を維持（代わりにフレームレートを抑制）";
 "quality.stable" = "安定FPS";
-"quality.stable.detail" = "解像度とFPSを固定し、低速時はビットレートのみ調整";
+"quality.stable.detail" = "解像度は固定。低遅延のLANでは最大60fps、それ以外は最大30fps";
 "quality.balanced" = "バランス";
 "quality.balanced.detail" = "画質と応答のバランス（1080P · 45fps）";
 "quality.smooth" = "スムーズ";
@@ -547,7 +547,7 @@
 "ws.split_short" = "分割";
 "ws.adapt_clamped" = "最小幅制限中";
 "ws.adapt_fullscreen" = "全画面固定";
-"ws.adapt_perm" = "アクセシビリティ権限";
+"ws.adapt_perm" = "遠隔操作するには、Mac の「アクセシビリティ」で Tally を許可してください。";
 "ws.adapt_readonly" = "読み取り専用";
 "ws.exit_fullscreen_fit" = "全画面解除して調整";
 "ws.exiting_fullscreen" = "ホストの全画面を解除中…";

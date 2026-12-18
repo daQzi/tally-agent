@@ -288,16 +288,16 @@
     "ru": "Стаб. FPS"
   },
   "quality.stable.detail": {
-    "en": "Lock resolution & frame rate; adapt bitrate only on slow links",
-    "zh-Hans": "锁定分辨率与帧率（不重配编解码器，弱网仅调码率）",
-    "zh-Hant": "鎖定解析度與影格率（不重設編解碼器，弱網僅調碼率）",
-    "ja": "解像度とFPSを固定し、低速時はビットレートのみ調整",
-    "ko": "해상도와 프레임률을 고정하고 느린 회선에서는 비트레이트만 조절",
-    "de": "Auflösung und Bildrate sperren; bei schwachem Netz nur Bitrate anpassen",
-    "es": "Fijar resolución y FPS; adaptar solo la tasa de bits en redes lentas",
-    "fr": "Verrouiller résolution et IPS ; ajuster uniquement le débit sur réseau lent",
-    "pt-BR": "Fixar resolução e FPS; ajustar apenas a taxa de bits em rede lenta",
-    "ru": "Фиксировать разрешение и FPS; менять только битрейт при слабой сети"
+    "en": "Fixed resolution. Up to 60 fps on low-latency LANs, 30 fps otherwise.",
+    "zh-Hans": "固定分辨率，低延迟局域网最高 60 帧，其他网络最高 30 帧",
+    "zh-Hant": "固定解析度，低延遲區域網路最高 60 幀，其他網路最高 30 幀",
+    "ja": "解像度は固定。低遅延のLANでは最大60fps、それ以外は最大30fps",
+    "ko": "해상도 고정. 지연이 낮은 LAN에서는 최대 60fps, 그 외에는 최대 30fps",
+    "de": "Feste Auflösung. Bis zu 60 fps im LAN mit geringer Latenz, sonst bis zu 30 fps.",
+    "es": "Resolución fija. Hasta 60 fps en redes locales de baja latencia y 30 fps en las demás.",
+    "fr": "Résolution fixe. Jusqu’à 60 i/s sur un réseau local à faible latence, 30 i/s sinon.",
+    "pt-BR": "Resolução fixa. Até 60 fps em redes locais de baixa latência e 30 fps nas demais.",
+    "ru": "Фиксированное разрешение. До 60 кадр/с в локальной сети с низкой задержкой, иначе до 30 кадр/с."
   },
   "quality.balanced": {
     "en": "Balanced",
@@ -3156,16 +3156,16 @@
     "ru": "Полный экран"
   },
   "ws.adapt_perm": {
-    "en": "AX permission needed",
-    "zh-Hans": "需辅助权限",
-    "zh-Hant": "需輔助權限",
-    "ja": "アクセシビリティ権限",
-    "ko": "손쉬운 사용 권한",
-    "de": "Bedienungshilfe",
-    "es": "Permiso accesibilidad",
-    "fr": "Accès requis",
-    "pt-BR": "Permissão AX",
-    "ru": "Нужны права AX"
+    "en": "Allow Tally in Accessibility settings on your Mac to control it.",
+    "zh-Hans": "请在 Mac 上为 Tally 开启「辅助功能」权限，才能远程操作。",
+    "zh-Hant": "請在 Mac 上為 Tally 開啟「輔助使用」權限，才能遠端操作。",
+    "ja": "遠隔操作するには、Mac の「アクセシビリティ」で Tally を許可してください。",
+    "ko": "원격 제어하려면 Mac의 손쉬운 사용 설정에서 Tally를 허용하세요.",
+    "de": "Erlaube Tally auf dem Mac unter „Bedienungshilfen“ die Fernsteuerung.",
+    "es": "Para controlar el Mac, permite el acceso de Tally en Accesibilidad.",
+    "fr": "Pour contrôler le Mac, autorisez Tally dans les réglages d’accessibilité.",
+    "pt-BR": "Para controlar o Mac, permita o acesso do Tally em Acessibilidade.",
+    "ru": "Для удалённого управления разрешите Tally доступ в разделе «Универсальный доступ» на Mac."
   },
   "ws.adapt_readonly": {
     "en": "Read-only mode",
