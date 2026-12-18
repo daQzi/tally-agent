@@ -7,24 +7,38 @@ import Testing
 struct AgentHookTests {
     @Test("Read a complete Codex event even if the helper exits first or writes in chunks")
     func hookSocketDelivery() throws {
-        for delayed in [false, true] {
+        for chunked in [false, true] {
             var pair = [Int32](repeating: -1, count: 2)
             try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
             let reader = pair[0], writer = pair[1]
             defer { Darwin.close(reader) }
-            let message = AgentHookRawPayload(agent: "codex", event: "Stop", rawJSON: delayed ? String(repeating: "\"", count: 40_000) : "{}")
+            let message = AgentHookRawPayload(agent: "codex", event: "Stop", rawJSON: chunked ? String(repeating: "\"", count: 40_000) : "{}")
             let line = try JSONEncoder().encode(message) + Data([0x0a])
-            let send: @Sendable () -> Void = {
-                let file = FileHandle(fileDescriptor: writer, closeOnDealloc: true)
-                try? file.write(contentsOf: line)
-                try? file.close()
-            }
-            if delayed {
-                DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(10), execute: send)
+            let file = FileHandle(fileDescriptor: writer, closeOnDealloc: true)
+            if chunked {
+                // A busy runner may not schedule a global queue before the socket timeout.
+                // Synchronize on the first write, just as a connected helper would do.
+                var noSigPipe: Int32 = 1
+                try #require(setsockopt(writer, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0)
+                let started = DispatchSemaphore(value: 0)
+                Thread.detachNewThread {
+                    defer { try? file.close() }
+                    do {
+                        try file.write(contentsOf: line.prefix(1024))
+                        started.signal()
+                        try file.write(contentsOf: line.dropFirst(1024))
+                    } catch {
+                        Issue.record(error)
+                        started.signal()
+                    }
+                }
+                try #require(started.wait(timeout: .now() + 10) == .success)
             } else {
-                send()
+                try file.write(contentsOf: line)
+                try file.close()
             }
-            let received = AgentHookSocketReader.readLine(from: reader)
+            // Exercise buffered data with no wait and fragmented data without a scheduler benchmark.
+            let received = AgentHookSocketReader.readLine(from: reader, timeout: chunked ? .seconds(10) : .milliseconds(0))
             #expect(try JSONDecoder().decode(AgentHookRawPayload.self, from: received) == message)
         }
     }
