@@ -14,7 +14,7 @@ public enum PermissionGuideScenario: String, Identifiable, Equatable, Sendable {
     public var headline: String {
         switch self {
         case .startupCore: return "开启 Tally 核心权限"
-        case .pin: return "允许屏幕录制以选择关注窗口"
+        case .pin: return "允许屏幕录制以支持手机远控与看屏解惑"
         case .listen: return "允许使用应用声音和语音识别"
         case .accessibility: return "开启辅助功能以使用后台操控与透传"
         case .calendar: return "连接 Apple 本地日历"
@@ -24,9 +24,9 @@ public enum PermissionGuideScenario: String, Identifiable, Equatable, Sendable {
     public var subtitle: String {
         switch self {
         case .startupCore:
-            return "窗口关注和手机伴侣会用到以下两项权限。"
+            return "手机远控与实时解答的「看屏解惑」会用到以下两项权限。"
         case .pin:
-            return "允许「屏幕录制」后，Tally 才能显示你选择的应用、桌面或显示器的实时画面。"
+            return "允许「屏幕录制」后，手机远控可流畅显示电脑画面，实时解答也可一键看屏解惑。"
         case .listen:
             return "转写会读取所选应用的声音。需要记录你自己的发言时，再开启麦克风。"
         case .accessibility:
@@ -237,9 +237,9 @@ public struct PermissionGuideModalView: View {
                 switch scenario {
                 case .startupCore:
                     permissionRow(
-                        title: "屏幕录制权限（新建监控必需）",
+                        title: "屏幕录制权限（手机远控与看屏解惑必需）",
                         detail: screenGranted
-                            ? "已授权，可以选择关注窗口"
+                            ? "已授权，手机远控与看屏解惑已就绪"
                             : (waitingScreenToggle ? "请在系统弹窗点击「打开系统设置」勾选；再次点击本行也可打开设置" : "点击弹出系统授权框，再点「打开系统设置」勾选 Tally"),
                         symbol: "macwindow",
                         granted: screenGranted,
@@ -278,9 +278,9 @@ public struct PermissionGuideModalView: View {
 
                 case .pin:
                     permissionRow(
-                        title: "屏幕录制与捕获",
+                        title: "屏幕录制与画面读取",
                         detail: screenGranted
-                            ? "已授权，可以选择关注窗口"
+                            ? "已授权，手机远控与看屏解惑已就绪"
                             : (isWaitingSettingsToggle ? "请在系统弹窗点击「打开系统设置」勾选；再次点击本行也可打开设置" : "点击弹出系统授权框，再点「打开系统设置」勾选 Tally"),
                         symbol: "macwindow",
                         granted: screenGranted,

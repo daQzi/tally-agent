@@ -148,31 +148,32 @@ public struct PrismPalette: Sendable {
         cloudSlate(isDark: isDark)
     }
 
+    /// Unified Porcelain Deck palette (warm ceramic paper light / deep espresso dark, single terracotta signal).
     static func cloudSlate(isDark: Bool) -> PrismPalette {
-        let bg = isDark ? Color(red: 0.051, green: 0.067, blue: 0.090) : Color(red: 0.957, green: 0.965, blue: 0.976) // #0D1117 / #F4F6F9
-        let sidebar = isDark ? Color(red: 0.071, green: 0.090, blue: 0.133) : Color(red: 0.929, green: 0.945, blue: 0.969) // #121722 / #EDF1F7
-        let topbar = isDark ? Color(red: 0.078, green: 0.098, blue: 0.141) : Color.white // #141924 / #FFFFFF
-        let surface = isDark ? Color(red: 0.086, green: 0.106, blue: 0.149) : Color.white // #161B26 / #FFFFFF
-        let recessed = isDark ? Color(red: 0.067, green: 0.086, blue: 0.125) : Color(red: 0.929, green: 0.945, blue: 0.969) // #111620 / #EDF1F7
-        let border = isDark ? Color(red: 0.149, green: 0.188, blue: 0.259) : Color(red: 0.886, green: 0.910, blue: 0.941) // #263042 / #E2E8F0
-        let ink = isDark ? Color(red: 0.945, green: 0.961, blue: 0.976) : Color(red: 0.059, green: 0.090, blue: 0.165) // #F1F5F9 / #0F172A
-        let muted = isDark ? Color(red: 0.580, green: 0.639, blue: 0.722) : Color(red: 0.392, green: 0.455, blue: 0.545) // #94A3B8 / #64748B
-        let brandBlue = isDark ? Color(red: 0.376, green: 0.647, blue: 0.980) : Color(red: 0.145, green: 0.388, blue: 0.922) // #60A5FA / #2563EB
-        let ctaStart = Color(red: 0.145, green: 0.388, blue: 0.922) // #2563EB
-        let ctaEnd = Color(red: 0.114, green: 0.306, blue: 0.847) // #1D4ED8
-        let selection = isDark ? Color(red: 0.231, green: 0.510, blue: 0.965).opacity(0.18) : Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.10)
-        let pale = isDark ? Color(red: 0.231, green: 0.510, blue: 0.965).opacity(0.12) : Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.08)
-        let emerald = isDark ? Color(red: 0.133, green: 0.773, blue: 0.369) : Color(red: 0.086, green: 0.639, blue: 0.290) // #22C55E / #16A34A
-        let red = isDark ? Color(red: 0.973, green: 0.443, blue: 0.443) : Color(red: 0.863, green: 0.149, blue: 0.149) // #F87171 / #DC2626
-        let amber = isDark ? Color(red: 0.961, green: 0.620, blue: 0.043) : Color(red: 0.851, green: 0.467, blue: 0.024) // #F59E0B / #D97706
+        let p = isDark ? BrushedReelTokens.dark : BrushedReelTokens.light
+        let bg = p.plateTop                                   // #F7F5F0 / #161513
+        let sidebar = isDark ? Color(red: 0.106, green: 0.100, blue: 0.094) : Color(red: 0.949, green: 0.941, blue: 0.922) // warm recessed rail
+        let topbar = p.plateTop
+        let surface = p.surface                               // #FFFFFF / #211F1C
+        let recessed = p.well                                 // #EFEDE8 / #2E2C29
+        let border = p.engraveDark                            // #DAD7D0 / #3A3733
+        let ink = p.ink                                       // #111111 / #F4F2ED
+        let muted = p.secondary                               // #6E6C67 / #9D9992
+        let primaryFill = p.ink                               // #111111 / #F4F2ED
+        let primaryInk = isDark ? p.plateTop : Color.white    // #161513 / #FFFFFF
+        let selection = p.well                                // #EFEDE8 / #2E2C29
+        let pale = p.bubble                                   // #ECEAE5 / #2B2926
+        let sage = p.chipSageInk                              // #3F5A38 / #BFD3B5
+        let terracotta = p.signal                             // #D9714E
+        let butterInk = p.chipButterInk                       // #7A5A12 / #F1D58A
         return PrismPalette(
-            accentStart: ctaStart,
-            accentMid: brandBlue,
-            accentEnd: ctaEnd,
-            accentInk: .white,
-            glow: ctaStart.opacity(0.24),
+            accentStart: primaryFill,
+            accentMid: primaryFill,
+            accentEnd: primaryFill,
+            accentInk: primaryInk,
+            glow: Color.black.opacity(isDark ? 0.25 : 0.06),
             softFill: selection,
-            nsAccent: NSColor(calibratedRed: 0.145, green: 0.388, blue: 0.922, alpha: 1.0),
+            nsAccent: NSColor(calibratedRed: 0.851, green: 0.443, blue: 0.306, alpha: 1.0),
             homeBackground: bg,
             homeSidebar: sidebar,
             homeTopbar: topbar,
@@ -180,287 +181,47 @@ public struct PrismPalette: Sendable {
             homeBorder: border,
             homeInk: ink,
             homeMuted: muted,
-            homeAccent: isDark ? Color(red: 0.231, green: 0.510, blue: 0.965) : ctaStart,
-            homeAccentInk: .white,
-            homeSwitchAccent: isDark ? Color(red: 0.231, green: 0.510, blue: 0.965) : ctaStart,
+            homeAccent: primaryFill,
+            homeAccentInk: primaryInk,
+            homeSwitchAccent: terracotta,
             homeSoftSelection: selection,
-            homeCTAGradientStart: ctaStart,
-            homeCTAGradientEnd: ctaEnd,
+            homeCTAGradientStart: primaryFill,
+            homeCTAGradientEnd: primaryFill,
             homeSoftPillTint: pale,
-            floatingGlassFill: Color(red: 0.055, green: 0.071, blue: 0.106).opacity(0.90),
-            floatingCardFill: Color(red: 0.086, green: 0.106, blue: 0.149).opacity(0.84),
+            floatingGlassFill: p.strip.opacity(0.94),
+            floatingCardFill: p.stripRaised.opacity(0.92),
             floatingBorder: Color.white.opacity(0.14),
-            floatingChipOnFill: Color.white.opacity(0.15),
-            floatingChipOnBorder: Color.white.opacity(0.28),
-            alertVermilion: red,
-            darkSurfaceHighlight: brandBlue,
-            capsuleBackground: Color(red: 0.067, green: 0.094, blue: 0.153),
-            capsuleInk: Color(red: 0.973, green: 0.980, blue: 0.988),
-            capsuleMuted: Color(red: 0.580, green: 0.639, blue: 0.722),
+            floatingChipOnFill: Color.white.opacity(0.14),
+            floatingChipOnBorder: Color.white.opacity(0.24),
+            alertVermilion: terracotta,
+            darkSurfaceHighlight: p.readout,
+            capsuleBackground: p.strip,
+            capsuleInk: p.readout,
+            capsuleMuted: p.readoutDim,
             capsuleBorder: Color.white.opacity(0.14),
             recessedBackground: recessed,
-            liveVermilion: red,
-            liveEmerald: emerald,
-            updateAmber: amber,
-            updateAmberSoft: amber.opacity(0.16),
+            liveVermilion: terracotta,
+            liveEmerald: sage,
+            updateAmber: butterInk,
+            updateAmberSoft: p.chipButter,
             isDark: isDark,
-            prismBlue: brandBlue,
+            prismBlue: ink,
             prismBlueSoft: selection,
-            homeCapsuleTint: isDark ? Color(red: 0.086, green: 0.106, blue: 0.149).opacity(0.78) : Color.white.opacity(0.88),
+            homeCapsuleTint: surface.opacity(0.94),
             homeCapsuleFallback: surface,
             homeCapsuleInk: ink,
             homeCapsuleMuted: muted,
             homeCapsuleBorder: border,
             homeCapsuleActiveFill: selection,
-            homeCapsuleActiveBorder: brandBlue.opacity(0.32),
+            homeCapsuleActiveBorder: border,
             homeCapsuleControlFill: pale,
-            homeCapsuleDivider: border
+            homeCapsuleDivider: p.hairlineSoft
         )
     }
 
     public static func forPreset(_ preset: VisualThemePreset, isDark: Bool = false) -> PrismPalette {
-        switch preset {
-        case .cloudAzure:
-            return .cloudSlate(isDark: isDark)
-
-        case .graphiteIvory:
-            // Graphite & Ivory: Leica / Apple Pro titanium industrial craft, zero neon glow
-            return PrismPalette(
-                accentStart: Color(red: 0.25, green: 0.25, blue: 0.28),
-                accentMid: Color(red: 0.16, green: 0.16, blue: 0.18),
-                accentEnd: Color(red: 0.094, green: 0.094, blue: 0.106),
-                accentInk: .white,
-                glow: Color.black.opacity(0.32),
-                softFill: Color.white.opacity(0.12),
-                nsAccent: NSColor(calibratedRed: 0.22, green: 0.22, blue: 0.25, alpha: 1.0),
-                homeBackground: isDark
-                    ? Color(red: 0.082, green: 0.082, blue: 0.090)
-                    : Color(red: 0.980, green: 0.980, blue: 0.976),
-                homeSidebar: isDark
-                    ? Color(red: 0.106, green: 0.106, blue: 0.118)
-                    : Color(red: 0.949, green: 0.949, blue: 0.941),
-                homeTopbar: isDark
-                    ? Color(red: 0.094, green: 0.094, blue: 0.102)
-                    : Color(red: 0.992, green: 0.992, blue: 0.988),
-                homeSurface: isDark
-                    ? Color(red: 0.133, green: 0.133, blue: 0.145)
-                    : Color.white,
-                homeBorder: isDark
-                    ? Color.white.opacity(0.11)
-                    : Color(red: 0.898, green: 0.894, blue: 0.875),
-                homeInk: isDark
-                    ? Color(red: 0.961, green: 0.961, blue: 0.953)
-                    : Color(red: 0.078, green: 0.078, blue: 0.075),
-                homeMuted: isDark
-                    ? Color(red: 0.620, green: 0.620, blue: 0.650)
-                    : Color(red: 0.443, green: 0.443, blue: 0.478),
-                homeAccent: isDark
-                    ? Color(red: 0.910, green: 0.910, blue: 0.925)
-                    : Color(red: 0.094, green: 0.094, blue: 0.106),
-                homeAccentInk: isDark ? Color(red: 0.094, green: 0.094, blue: 0.106) : .white,
-                homeSwitchAccent: isDark
-                    ? Color(red: 0.82, green: 0.82, blue: 0.86)
-                    : Color(red: 0.16, green: 0.16, blue: 0.18),
-                homeSoftSelection: isDark
-                    ? Color.white.opacity(0.12)
-                    : Color(red: 0.902, green: 0.898, blue: 0.878),
-                homeCTAGradientStart: isDark
-                    ? Color(red: 0.30, green: 0.30, blue: 0.34)
-                    : Color(red: 0.220, green: 0.220, blue: 0.245),
-                homeCTAGradientEnd: isDark
-                    ? Color(red: 0.20, green: 0.20, blue: 0.23)
-                    : Color(red: 0.094, green: 0.094, blue: 0.106),
-                homeSoftPillTint: isDark
-                    ? Color.white.opacity(0.11)
-                    : Color(red: 0.925, green: 0.925, blue: 0.918),
-                floatingGlassFill: Color(red: 0.086, green: 0.086, blue: 0.094).opacity(0.88),
-                floatingCardFill: Color(red: 0.133, green: 0.133, blue: 0.149).opacity(0.76),
-                floatingBorder: Color.white.opacity(0.14),
-                floatingChipOnFill: Color.white.opacity(0.16),
-                floatingChipOnBorder: Color.white.opacity(0.36),
-                alertVermilion: Color(red: 0.898, green: 0.282, blue: 0.302),
-                darkSurfaceHighlight: Color(red: 0.894, green: 0.894, blue: 0.906),
-                capsuleBackground: Color(red: 0.094, green: 0.098, blue: 0.110),
-                capsuleInk: Color(red: 0.961, green: 0.965, blue: 0.973),
-                capsuleMuted: Color(red: 0.620, green: 0.630, blue: 0.670),
-                capsuleBorder: Color.white.opacity(0.14),
-                recessedBackground: isDark
-                    ? Color(red: 0.110, green: 0.110, blue: 0.122)
-                    : Color(red: 0.945, green: 0.945, blue: 0.937),
-                liveVermilion: Color(red: 0.898, green: 0.282, blue: 0.302),
-                liveEmerald: isDark ? Color(red: 0.188, green: 0.820, blue: 0.345) : Color(red: 0.082, green: 0.502, blue: 0.239),
-                updateAmber: Color(red: 0.961, green: 0.651, blue: 0.137),
-                updateAmberSoft: Color(red: 0.961, green: 0.651, blue: 0.137).opacity(0.16),
-                isDark: isDark,
-                prismBlue: isDark ? Color(red: 0.408, green: 0.643, blue: 1.0) : Color(red: 0.145, green: 0.388, blue: 0.922),
-                prismBlueSoft: Color(red: 0.231, green: 0.510, blue: 0.965).opacity(isDark ? 0.18 : 0.12),
-                homeCapsuleTint: isDark ? Color(red: 0.125, green: 0.125, blue: 0.145).opacity(0.72) : Color.white.opacity(0.84),
-                homeCapsuleFallback: isDark ? Color(red: 0.118, green: 0.118, blue: 0.133) : Color.white.opacity(0.96),
-                homeCapsuleInk: isDark ? Color(red: 0.961, green: 0.961, blue: 0.953) : Color(red: 0.078, green: 0.078, blue: 0.075),
-                homeCapsuleMuted: isDark ? Color(red: 0.620, green: 0.620, blue: 0.650) : Color(red: 0.443, green: 0.443, blue: 0.478),
-                homeCapsuleBorder: isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
-                homeCapsuleActiveFill: isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
-                homeCapsuleActiveBorder: isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.16),
-                homeCapsuleControlFill: isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.06),
-                homeCapsuleDivider: isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.11)
-            )
-
-        case .warmPaper:
-            // Warm Paper & Terracotta: calm editorial ivory + espresso smoked glass
-            return PrismPalette(
-                accentStart: Color(red: 0.878, green: 0.478, blue: 0.337),
-                accentMid: Color(red: 0.761, green: 0.349, blue: 0.204),
-                accentEnd: Color(red: 0.604, green: 0.255, blue: 0.137),
-                accentInk: .white,
-                glow: Color(red: 0.761, green: 0.349, blue: 0.204).opacity(0.30),
-                softFill: Color(red: 0.878, green: 0.478, blue: 0.337).opacity(0.18),
-                nsAccent: NSColor(calibratedRed: 0.761, green: 0.349, blue: 0.204, alpha: 1.0),
-                homeBackground: isDark
-                    ? Color(red: 0.110, green: 0.098, blue: 0.090)
-                    : Color(red: 0.984, green: 0.976, blue: 0.961),
-                homeSidebar: isDark
-                    ? Color(red: 0.137, green: 0.122, blue: 0.110)
-                    : Color(red: 0.953, green: 0.937, blue: 0.910),
-                homeTopbar: isDark
-                    ? Color(red: 0.125, green: 0.110, blue: 0.098)
-                    : Color(red: 0.992, green: 0.984, blue: 0.973),
-                homeSurface: isDark
-                    ? Color(red: 0.165, green: 0.145, blue: 0.133)
-                    : Color.white,
-                homeBorder: isDark
-                    ? Color(red: 0.969, green: 0.957, blue: 0.937).opacity(0.12)
-                    : Color(red: 0.902, green: 0.875, blue: 0.827),
-                homeInk: isDark
-                    ? Color(red: 0.965, green: 0.945, blue: 0.918)
-                    : Color(red: 0.122, green: 0.114, blue: 0.102),
-                homeMuted: isDark
-                    ? Color(red: 0.690, green: 0.643, blue: 0.592)
-                    : Color(red: 0.361, green: 0.329, blue: 0.294),
-                homeAccent: isDark
-                    ? Color(red: 0.878, green: 0.478, blue: 0.337)
-                    : Color(red: 0.761, green: 0.349, blue: 0.204),
-                homeAccentInk: .white,
-                homeSwitchAccent: isDark
-                    ? Color(red: 0.878, green: 0.478, blue: 0.337)
-                    : Color(red: 0.761, green: 0.349, blue: 0.204),
-                homeSoftSelection: isDark
-                    ? Color(red: 0.761, green: 0.349, blue: 0.204).opacity(0.24)
-                    : Color(red: 0.918, green: 0.890, blue: 0.839),
-                homeCTAGradientStart: Color(red: 0.878, green: 0.478, blue: 0.337),
-                homeCTAGradientEnd: Color(red: 0.761, green: 0.349, blue: 0.204),
-                homeSoftPillTint: isDark
-                    ? Color(red: 0.761, green: 0.349, blue: 0.204).opacity(0.22)
-                    : Color(red: 0.969, green: 0.914, blue: 0.875),
-                floatingGlassFill: Color(red: 0.110, green: 0.094, blue: 0.082).opacity(0.90),
-                floatingCardFill: Color(red: 0.165, green: 0.141, blue: 0.122).opacity(0.76),
-                floatingBorder: Color(red: 0.969, green: 0.957, blue: 0.937).opacity(0.14),
-                floatingChipOnFill: Color(red: 0.878, green: 0.478, blue: 0.337).opacity(0.24),
-                floatingChipOnBorder: Color(red: 0.878, green: 0.478, blue: 0.337).opacity(0.56),
-                alertVermilion: Color(red: 0.898, green: 0.282, blue: 0.302),
-                darkSurfaceHighlight: Color(red: 0.878, green: 0.478, blue: 0.337),
-                capsuleBackground: Color(red: 0.122, green: 0.106, blue: 0.098),
-                capsuleInk: Color(red: 0.973, green: 0.961, blue: 0.945),
-                capsuleMuted: Color(red: 0.690, green: 0.643, blue: 0.592),
-                capsuleBorder: Color.white.opacity(0.14),
-                recessedBackground: isDark
-                    ? Color(red: 0.145, green: 0.129, blue: 0.118)
-                    : Color(red: 0.945, green: 0.925, blue: 0.894),
-                liveVermilion: Color(red: 0.898, green: 0.282, blue: 0.302),
-                liveEmerald: isDark ? Color(red: 0.188, green: 0.820, blue: 0.345) : Color(red: 0.082, green: 0.502, blue: 0.239),
-                updateAmber: Color(red: 0.961, green: 0.651, blue: 0.137),
-                updateAmberSoft: Color(red: 0.961, green: 0.651, blue: 0.137).opacity(0.16),
-                isDark: isDark,
-                prismBlue: Color(red: 0.878, green: 0.478, blue: 0.337),
-                prismBlueSoft: Color(red: 0.878, green: 0.478, blue: 0.337).opacity(0.18),
-                homeCapsuleTint: isDark ? Color(red: 0.137, green: 0.122, blue: 0.110).opacity(0.74) : Color(red: 0.992, green: 0.984, blue: 0.973).opacity(0.84),
-                homeCapsuleFallback: isDark ? Color(red: 0.125, green: 0.110, blue: 0.098) : Color(red: 0.992, green: 0.984, blue: 0.973),
-                homeCapsuleInk: isDark ? Color(red: 0.965, green: 0.945, blue: 0.918) : Color(red: 0.122, green: 0.114, blue: 0.102),
-                homeCapsuleMuted: isDark ? Color(red: 0.690, green: 0.643, blue: 0.592) : Color(red: 0.361, green: 0.329, blue: 0.294),
-                homeCapsuleBorder: isDark ? Color(red: 0.969, green: 0.957, blue: 0.937).opacity(0.14) : Color(red: 0.761, green: 0.349, blue: 0.204).opacity(0.18),
-                homeCapsuleActiveFill: Color(red: 0.878, green: 0.478, blue: 0.337).opacity(isDark ? 0.24 : 0.14),
-                homeCapsuleActiveBorder: Color(red: 0.878, green: 0.478, blue: 0.337).opacity(isDark ? 0.44 : 0.28),
-                homeCapsuleControlFill: isDark ? Color.white.opacity(0.08) : Color(red: 0.122, green: 0.114, blue: 0.102).opacity(0.06),
-                homeCapsuleDivider: isDark ? Color.white.opacity(0.12) : Color(red: 0.122, green: 0.114, blue: 0.102).opacity(0.12)
-            )
-
-        case .emeraldSlate:
-            // Emerald Slate: cool mineral off-white + deep pine teal precision instrument
-            return PrismPalette(
-                accentStart: Color(red: 0.078, green: 0.722, blue: 0.651),
-                accentMid: Color(red: 0.059, green: 0.463, blue: 0.431),
-                accentEnd: Color(red: 0.067, green: 0.369, blue: 0.349),
-                accentInk: .white,
-                glow: Color(red: 0.078, green: 0.722, blue: 0.651).opacity(0.28),
-                softFill: Color(red: 0.078, green: 0.722, blue: 0.651).opacity(0.16),
-                nsAccent: NSColor(calibratedRed: 0.059, green: 0.463, blue: 0.431, alpha: 1.0),
-                homeBackground: isDark
-                    ? Color(red: 0.067, green: 0.094, blue: 0.090)
-                    : Color(red: 0.965, green: 0.973, blue: 0.969),
-                homeSidebar: isDark
-                    ? Color(red: 0.090, green: 0.122, blue: 0.114)
-                    : Color(red: 0.929, green: 0.945, blue: 0.937),
-                homeTopbar: isDark
-                    ? Color(red: 0.078, green: 0.110, blue: 0.102)
-                    : Color(red: 0.976, green: 0.984, blue: 0.980),
-                homeSurface: isDark
-                    ? Color(red: 0.114, green: 0.153, blue: 0.145)
-                    : Color.white,
-                homeBorder: isDark
-                    ? Color.white.opacity(0.10)
-                    : Color(red: 0.867, green: 0.894, blue: 0.878),
-                homeInk: isDark
-                    ? Color(red: 0.933, green: 0.961, blue: 0.953)
-                    : Color(red: 0.063, green: 0.098, blue: 0.090),
-                homeMuted: isDark
-                    ? Color(red: 0.569, green: 0.651, blue: 0.627)
-                    : Color(red: 0.290, green: 0.341, blue: 0.325),
-                homeAccent: isDark
-                    ? Color(red: 0.176, green: 0.831, blue: 0.749)
-                    : Color(red: 0.059, green: 0.463, blue: 0.431),
-                homeAccentInk: isDark ? Color(red: 0.04, green: 0.12, blue: 0.10) : .white,
-                homeSwitchAccent: isDark
-                    ? Color(red: 0.176, green: 0.831, blue: 0.749)
-                    : Color(red: 0.059, green: 0.463, blue: 0.431),
-                homeSoftSelection: isDark
-                    ? Color(red: 0.078, green: 0.722, blue: 0.651).opacity(0.22)
-                    : Color(red: 0.875, green: 0.918, blue: 0.902),
-                homeCTAGradientStart: Color(red: 0.078, green: 0.722, blue: 0.651),
-                homeCTAGradientEnd: Color(red: 0.059, green: 0.463, blue: 0.431),
-                homeSoftPillTint: isDark
-                    ? Color(red: 0.078, green: 0.722, blue: 0.651).opacity(0.20)
-                    : Color(red: 0.867, green: 0.949, blue: 0.922),
-                floatingGlassFill: Color(red: 0.067, green: 0.090, blue: 0.086).opacity(0.90),
-                floatingCardFill: Color(red: 0.110, green: 0.145, blue: 0.137).opacity(0.76),
-                floatingBorder: Color.white.opacity(0.14),
-                floatingChipOnFill: Color(red: 0.176, green: 0.831, blue: 0.749).opacity(0.20),
-                floatingChipOnBorder: Color(red: 0.176, green: 0.831, blue: 0.749).opacity(0.50),
-                alertVermilion: Color(red: 0.898, green: 0.282, blue: 0.302),
-                darkSurfaceHighlight: Color(red: 0.176, green: 0.831, blue: 0.749),
-                capsuleBackground: Color(red: 0.075, green: 0.106, blue: 0.102),
-                capsuleInk: Color(red: 0.941, green: 0.969, blue: 0.961),
-                capsuleMuted: Color(red: 0.569, green: 0.651, blue: 0.627),
-                capsuleBorder: Color.white.opacity(0.14),
-                recessedBackground: isDark
-                    ? Color(red: 0.090, green: 0.125, blue: 0.118)
-                    : Color(red: 0.922, green: 0.941, blue: 0.933),
-                liveVermilion: Color(red: 0.898, green: 0.282, blue: 0.302),
-                liveEmerald: isDark ? Color(red: 0.188, green: 0.820, blue: 0.345) : Color(red: 0.082, green: 0.502, blue: 0.239),
-                updateAmber: Color(red: 0.961, green: 0.651, blue: 0.137),
-                updateAmberSoft: Color(red: 0.961, green: 0.651, blue: 0.137).opacity(0.16),
-                isDark: isDark,
-                prismBlue: isDark ? Color(red: 0.176, green: 0.831, blue: 0.749) : Color(red: 0.059, green: 0.463, blue: 0.431),
-                prismBlueSoft: Color(red: 0.078, green: 0.722, blue: 0.651).opacity(isDark ? 0.20 : 0.14),
-                homeCapsuleTint: isDark ? Color(red: 0.090, green: 0.125, blue: 0.118).opacity(0.74) : Color(red: 0.976, green: 0.984, blue: 0.980).opacity(0.84),
-                homeCapsuleFallback: isDark ? Color(red: 0.078, green: 0.110, blue: 0.102) : Color(red: 0.976, green: 0.984, blue: 0.980),
-                homeCapsuleInk: isDark ? Color(red: 0.933, green: 0.961, blue: 0.953) : Color(red: 0.063, green: 0.098, blue: 0.090),
-                homeCapsuleMuted: isDark ? Color(red: 0.569, green: 0.651, blue: 0.627) : Color(red: 0.290, green: 0.341, blue: 0.325),
-                homeCapsuleBorder: isDark ? Color.white.opacity(0.14) : Color(red: 0.059, green: 0.463, blue: 0.431).opacity(0.18),
-                homeCapsuleActiveFill: Color(red: 0.078, green: 0.722, blue: 0.651).opacity(isDark ? 0.22 : 0.14),
-                homeCapsuleActiveBorder: Color(red: 0.078, green: 0.722, blue: 0.651).opacity(isDark ? 0.44 : 0.28),
-                homeCapsuleControlFill: isDark ? Color.white.opacity(0.08) : Color(red: 0.063, green: 0.098, blue: 0.090).opacity(0.06),
-                homeCapsuleDivider: isDark ? Color.white.opacity(0.12) : Color(red: 0.063, green: 0.098, blue: 0.090).opacity(0.12)
-            )
-        }
+        _ = preset
+        return .cloudSlate(isDark: isDark)
     }
 }
 
@@ -866,7 +627,7 @@ private struct DingPinStyledButtonBody: View {
     let palette: PrismPalette
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size.cornerRadius, style: .continuous)
+        let shape = Capsule()
         let activeHover = isHovered && isEnabled
         let activePress = configuration.isPressed && isEnabled
 
@@ -874,7 +635,7 @@ private struct DingPinStyledButtonBody: View {
             .font(.system(size: size.fontSize, weight: .medium))
             .lineLimit(1)
             .foregroundStyle(foregroundColor(hovered: activeHover))
-            .padding(.horizontal, size.horizontalPadding)
+            .padding(.horizontal, size.horizontalPadding + 2)
             .padding(.vertical, size.verticalPadding)
             .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: size.minHeight)
             .background {
@@ -882,18 +643,12 @@ private struct DingPinStyledButtonBody: View {
             }
             .overlay {
                 shape
-                    .strokeBorder(borderColor(hovered: activeHover), lineWidth: 0.5)
+                    .strokeBorder(borderColor(hovered: activeHover), lineWidth: 0.6)
             }
             .clipShape(shape)
             .contentShape(shape)
-            .shadow(
-                color: shadowColor(hovered: activeHover),
-                radius: role == .primary ? (activeHover ? 3 : 2) : 1.5,
-                x: 0,
-                y: role == .primary ? 1 : 0.5
-            )
             .scaleEffect(activePress && !reduceMotion && !ThemeManager.shouldReduceMotion ? 0.98 : 1.0)
-            .opacity(isEnabled ? (activePress ? 0.90 : 1.0) : 0.45)
+            .opacity(isEnabled ? (activePress ? 0.88 : 1.0) : 0.42)
             .onHover { hovering in
                 isHovered = hovering
             }
@@ -904,7 +659,7 @@ private struct DingPinStyledButtonBody: View {
     private func foregroundColor(hovered: Bool) -> Color {
         switch role {
         case .primary:
-            return .white
+            return palette.homeAccentInk
         case .secondary:
             return palette.homeInk
         case .subtle:
@@ -915,29 +670,29 @@ private struct DingPinStyledButtonBody: View {
     }
 
     @ViewBuilder
-    private func backgroundFill(shape: RoundedRectangle, hovered: Bool) -> some View {
+    private func backgroundFill(shape: Capsule, hovered: Bool) -> some View {
         switch role {
         case .primary:
             shape
-                .fill(palette.homeCTAGradient)
+                .fill(palette.homeAccent)
                 .overlay(
-                    shape.fill(Color.white.opacity(hovered ? 0.10 : 0))
+                    shape.fill(Color.white.opacity(hovered ? 0.08 : 0))
                 )
         case .secondary:
             shape.fill(hovered ? palette.homeSoftSelection : palette.homeSurface)
         case .subtle:
-            shape.fill(hovered ? palette.homeSoftSelection : palette.homeBackground.opacity(0.65))
+            shape.fill(hovered ? palette.homeSoftSelection : Color.clear)
         case .destructive:
-            shape.fill(palette.alertVermilion.opacity(hovered ? 0.15 : 0.08))
+            shape.fill(palette.alertVermilion.opacity(hovered ? 0.14 : 0.08))
         }
     }
 
     private func borderColor(hovered: Bool) -> Color {
         switch role {
         case .primary:
-            return Color.white.opacity(hovered ? 0.24 : 0.14)
+            return Color.clear
         case .secondary:
-            return hovered ? palette.homeAccent.opacity(0.38) : palette.homeBorder
+            return hovered ? palette.homeInk.opacity(0.28) : palette.homeBorder
         case .subtle:
             return hovered ? palette.homeBorder : palette.homeBorder.opacity(0.75)
         case .destructive:

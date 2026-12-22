@@ -36,11 +36,14 @@ use crate::protocol::{encode_control, pb, AudioFrame, StreamType, VideoFrame};
 use crate::transport::{
     handle_diag_envelope, init_crypto, lan_transport_config, read_audio_stream_loop,
     read_blob_stream, read_control_frame, read_video_stream_loop, wan_transport_config,
-    BackendRecvStream, ControlRoute, DiagWaiterMap, HostDiagSnapshot, PinnedOrTofuVerifier,
+    BackendRecvStream, ControlRoute, DiagWaiterMap, HostDiagSnapshot, PendingClientTransport,
+    PinnedOrTofuVerifier,
 };
 use crate::wan::{
-    build_stun_binding_request, detect_primary_outbound_ipv6, is_lan_or_private_ip,
-    is_tailscale_ip, parse_stun_binding_response, LinkMode, LinkTelemetry, StunProbeOutcome, ALPN_OPENUU,
+    build_stun_binding_request, coord_punch_answer, coord_punch_offer, coord_punch_wait_answer,
+    detect_primary_outbound_ipv6, is_lan_or_private_ip, is_tailscale_ip,
+    parse_stun_binding_response, CoordPunchOfferItem, LinkMode, LinkTelemetry, StunProbeOutcome,
+    ALPN_OPENUU,
 };
 
 pub const OUP1_MAGIC: &[u8; 4] = b"OUP1";
@@ -248,6 +251,8 @@ impl DirectQuicUpgradeHandle {
             alive: Arc::clone(&alive),
             via_stage,
         };
+
+        let _ = quic_ctrl_tx.set_priority(10);
 
         // Direct control stream writer
         let alive_tx = Arc::clone(&alive);
@@ -471,6 +476,15 @@ pub(crate) async fn connect_direct_quic_on_punched_socket(
         .into_std()
         .map_err(|e| OpenUUError::Wan(format!("into_std punched socket failed: {e}")))?;
     let _ = std_sock.set_nonblocking(true);
+    let is_v6 = std_sock
+        .local_addr()
+        .map(|a| a.is_ipv6())
+        .unwrap_or(peer_addr.is_ipv6());
+    crate::transport::configure_low_latency_udp_socket(
+        &socket2::SockRef::from(&std_sock),
+        is_v6,
+        true,
+    );
     let runtime = quinn::default_runtime()
         .ok_or_else(|| OpenUUError::Protocol("no async runtime for direct quinn".into()))?;
     let client_cfg = quinn_client_config_pinned(expected_cert_fingerprint, peer_addr.ip())?;
@@ -526,6 +540,15 @@ pub(crate) async fn accept_direct_quic_on_punched_sockets(
             continue;
         };
         let _ = std_sock.set_nonblocking(true);
+        let is_v6 = std_sock
+            .local_addr()
+            .map(|a| a.is_ipv6())
+            .unwrap_or(peer_sa.is_ipv6());
+        crate::transport::configure_low_latency_udp_socket(
+            &socket2::SockRef::from(&std_sock),
+            is_v6,
+            true,
+        );
         let Some(runtime) = quinn::default_runtime() else {
             continue;
         };
@@ -1496,6 +1519,674 @@ async fn wait_for_punch_ready(
     None
 }
 
+// ============================================================================
+// Standalone Zero-Relay-Bandwidth P2P Hole-Punching via Coord Rendezvous
+// ============================================================================
+
+pub(crate) fn derive_coord_punch_key(
+    host_ep: &str,
+    client_ep: &str,
+    nonce_hex: &str,
+) -> ([u8; 32], u64) {
+    let h = host_ep.trim().to_ascii_lowercase();
+    let c = client_ep.trim().to_ascii_lowercase();
+    let n = nonce_hex.trim().to_ascii_lowercase();
+    let mut hasher = Sha256::new();
+    hasher.update(b"openuu-coord-punch-v1:");
+    hasher.update(h.as_bytes());
+    hasher.update(b":");
+    hasher.update(c.as_bytes());
+    hasher.update(b":");
+    hasher.update(n.as_bytes());
+    let digest = hasher.finalize();
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&digest);
+    let prefix = n.get(..16).unwrap_or(n.as_str());
+    let nonce_u64 = u64::from_str_radix(prefix, 16).unwrap_or(1).max(1);
+    (key, nonce_u64)
+}
+
+async fn connect_standalone_quinn_on_punched_socket(
+    sock: UdpSocket,
+    peer_addr: SocketAddr,
+    expected_cert_fingerprint: Option<String>,
+    target_endpoint_id: String,
+) -> Result<PendingClientTransport> {
+    drain_udp_rx_nonblocking(&sock);
+    let std_sock = sock
+        .into_std()
+        .map_err(|e| OpenUUError::Wan(format!("into_std punched socket failed: {e}")))?;
+    let _ = std_sock.set_nonblocking(true);
+    let is_v6 = std_sock
+        .local_addr()
+        .map(|a| a.is_ipv6())
+        .unwrap_or(peer_addr.is_ipv6());
+    crate::transport::configure_low_latency_udp_socket(
+        &socket2::SockRef::from(&std_sock),
+        is_v6,
+        true,
+    );
+    let runtime = quinn::default_runtime()
+        .ok_or_else(|| OpenUUError::Protocol("no async runtime for coord punch quinn".into()))?;
+    let client_cfg = quinn_client_config_pinned(expected_cert_fingerprint.clone(), peer_addr.ip())?;
+    let mut ep = Endpoint::new(EndpointConfig::default(), None, std_sock, runtime)
+        .map_err(|e| OpenUUError::Wan(format!("coord punch quinn client endpoint failed: {e}")))?;
+    ep.set_default_client_config(client_cfg);
+
+    let conn = tokio::time::timeout(
+        Duration::from_secs(4),
+        ep.connect(peer_addr, "openuu.local")?,
+    )
+    .await
+    .map_err(|_| OpenUUError::Wan("coord punch quinn connect timeout".into()))??;
+
+    Ok(PendingClientTransport::from_quinn(
+        conn,
+        expected_cert_fingerprint,
+        Some(target_endpoint_id),
+    ))
+}
+
+async fn accept_standalone_quinn_on_punched_sockets(
+    host_identity: &DeviceIdentity,
+    winners: Vec<(UdpSocket, SocketAddr)>,
+) -> Result<Connection> {
+    let mut accept_set: JoinSet<Option<(Endpoint, Connection)>> = JoinSet::new();
+    let mut spawned_endpoints: Vec<Endpoint> = Vec::with_capacity(winners.len());
+
+    for (sock, peer_sa) in winners {
+        drain_udp_rx_nonblocking(&sock);
+        let Ok(std_sock) = sock.into_std() else {
+            continue;
+        };
+        let _ = std_sock.set_nonblocking(true);
+        let is_v6 = std_sock
+            .local_addr()
+            .map(|a| a.is_ipv6())
+            .unwrap_or(peer_sa.is_ipv6());
+        crate::transport::configure_low_latency_udp_socket(
+            &socket2::SockRef::from(&std_sock),
+            is_v6,
+            true,
+        );
+        let Some(runtime) = quinn::default_runtime() else {
+            continue;
+        };
+        let Ok(server_cfg) = quinn_server_config_for_identity(host_identity, peer_sa.ip()) else {
+            continue;
+        };
+        let Ok(ep) = Endpoint::new(EndpointConfig::default(), Some(server_cfg), std_sock, runtime)
+        else {
+            continue;
+        };
+        spawned_endpoints.push(ep.clone());
+        accept_set.spawn(async move {
+            let incoming = tokio::time::timeout(Duration::from_secs(4), ep.accept())
+                .await
+                .ok()??;
+            let conn = tokio::time::timeout(Duration::from_secs(4), incoming)
+                .await
+                .ok()?
+                .ok()?;
+            Some((ep, conn))
+        });
+    }
+
+    while let Some(joined) = accept_set.join_next().await {
+        if let Ok(Some((win_ep, conn))) = joined {
+            accept_set.abort_all();
+            for other in spawned_endpoints {
+                if other.local_addr().ok() != win_ep.local_addr().ok() {
+                    other.close(0u32.into(), b"another punched path won");
+                }
+            }
+            return Ok(conn);
+        }
+    }
+
+    for other in spawned_endpoints {
+        other.close(0u32.into(), b"coord punch accept timed out");
+    }
+    Err(OpenUUError::Wan("coord punched quic accept timed out".into()))
+}
+
+pub(crate) enum CoordPunchClientOutcome {
+    Connected {
+        transport: PendingClientTransport,
+        stage: u8,
+        local_nat: String,
+        remote_nat: String,
+    },
+    Failed {
+        local_nat: String,
+        remote_nat: String,
+        host_listening: bool,
+        reason: String,
+    },
+}
+
+/// Client-side standalone P2P hole-punching signaled exclusively through `coord` (zero relay media).
+/// Runs Stage 1 (IPv6 + Cone IPv4 simultaneous open) and escalates to Stage 2 (96x384 Birthday Attack)
+/// when one side is behind Symmetric NAT and the other behind Cone NAT.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn punch_direct_quic_via_coord_client<F>(
+    coord_url: &str,
+    allow_insecure_tls: bool,
+    client_identity: &DeviceIdentity,
+    target_endpoint_id: &str,
+    expected_cert_fingerprint: Option<String>,
+    fallback_remote_nat: &str,
+    mut on_stage: F,
+) -> CoordPunchClientOutcome
+where
+    F: FnMut(&str, &str, &str),
+{
+    let target_ep = target_endpoint_id.trim().to_ascii_lowercase();
+    if coord_url.trim().is_empty() || target_ep.len() != 64 {
+        return CoordPunchClientOutcome::Failed {
+            local_nat: "unknown".to_string(),
+            remote_nat: fallback_remote_nat.to_string(),
+            host_listening: false,
+            reason: "coord_url or target_endpoint_id unavailable".to_string(),
+        };
+    }
+
+    // Bind Stage 1 sockets and probe live STUN external IPv4 mapping on the exact socket.
+    let sock_v6 = match detect_primary_outbound_ipv6() {
+        Some(v6) => UdpSocket::bind(SocketAddr::new(IpAddr::V6(v6), 0)).await.ok(),
+        None => None,
+    };
+    let sock_v4 = UdpSocket::bind("0.0.0.0:0").await.ok();
+    let (v4_addrs_raw, client_nat) = if let Some(ref s4) = sock_v4 {
+        probe_stun_on_existing_socket(s4).await
+    } else {
+        (Vec::new(), "udp_blocked".to_string())
+    };
+
+    let mut stage1_candidates: Vec<String> = Vec::new();
+    if let Some(sa) = sock_v6.as_ref().and_then(|s| s.local_addr().ok()) {
+        stage1_candidates.push(sa.to_string());
+    }
+    for sa in &v4_addrs_raw {
+        let s = sa.to_string();
+        if !stage1_candidates.contains(&s) {
+            stage1_candidates.push(s);
+        }
+    }
+    if stage1_candidates.is_empty() {
+        return CoordPunchClientOutcome::Failed {
+            local_nat: if client_nat == "unknown" {
+                "udp_blocked".to_string()
+            } else {
+                client_nat
+            },
+            remote_nat: fallback_remote_nat.to_string(),
+            host_listening: false,
+            reason: "no local UDP/IPv6 punch candidates".to_string(),
+        };
+    }
+
+    let nonce_u64 = (rand::random::<u64>() | 1).max(1);
+    let nonce_hex = format!("{nonce_u64:016x}");
+    let (session_key, session_nonce) =
+        derive_coord_punch_key(&target_ep, &client_identity.endpoint_id_str(), &nonce_hex);
+
+    on_stage(&client_nat, fallback_remote_nat, "stage1_offer");
+
+    let offer_resp = match coord_punch_offer(
+        coord_url,
+        allow_insecure_tls,
+        client_identity,
+        &target_ep,
+        1,
+        &nonce_hex,
+        &client_nat,
+        &stage1_candidates,
+    )
+    .await
+    {
+        Ok(r) if r.ok && !r.offer_id.is_empty() => r,
+        Ok(_) => {
+            return CoordPunchClientOutcome::Failed {
+                local_nat: client_nat,
+                remote_nat: fallback_remote_nat.to_string(),
+                host_listening: false,
+                reason: "coord punch offer rejected".to_string(),
+            };
+        }
+        Err(e) => {
+            return CoordPunchClientOutcome::Failed {
+                local_nat: client_nat,
+                remote_nat: fallback_remote_nat.to_string(),
+                host_listening: false,
+                reason: format!("coord punch offer error: {e}"),
+            };
+        }
+    };
+
+    let wait_ms = if offer_resp.host_listening { 4_000 } else { 1_400 };
+    let answer_1 = match coord_punch_wait_answer(
+        coord_url,
+        allow_insecure_tls,
+        client_identity,
+        &offer_resp.offer_id,
+        wait_ms,
+    )
+    .await
+    {
+        Ok(Some(ans)) => ans,
+        Ok(None) => {
+            return CoordPunchClientOutcome::Failed {
+                local_nat: client_nat,
+                remote_nat: fallback_remote_nat.to_string(),
+                host_listening: offer_resp.host_listening,
+                reason: if offer_resp.host_listening {
+                    "host did not answer punch offer in time".to_string()
+                } else {
+                    "host is not listening for coord punch".to_string()
+                },
+            };
+        }
+        Err(e) => {
+            return CoordPunchClientOutcome::Failed {
+                local_nat: client_nat,
+                remote_nat: fallback_remote_nat.to_string(),
+                host_listening: offer_resp.host_listening,
+                reason: format!("coord punch answer error: {e}"),
+            };
+        }
+    };
+
+    let remote_nat = if answer_1.nat_type.is_empty() || answer_1.nat_type == "unknown" {
+        fallback_remote_nat.to_string()
+    } else {
+        answer_1.nat_type.clone()
+    };
+    let pinned_fp = expected_cert_fingerprint
+        .clone()
+        .filter(|s| !s.is_empty())
+        .or_else(|| Some(answer_1.cert_fingerprint.clone()).filter(|s| !s.is_empty()));
+
+    let host_v6 = parse_socket_addrs(&answer_1.candidates, true);
+    let host_v4 = parse_socket_addrs(&answer_1.candidates, false);
+    let delay_ms = answer_1.start_delay_ms.min(120) as u64;
+    on_stage(&client_nat, &remote_nat, "stage1_punch");
+    if delay_ms > 0 {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+    }
+
+    let mut stage1_hit: Option<(UdpSocket, SocketAddr)> = None;
+    let mut race = JoinSet::new();
+    if let Some(s6) = sock_v6 {
+        if !host_v6.is_empty() {
+            race.spawn(async move {
+                punch_single_socket_loop(
+                    s6,
+                    host_v6,
+                    session_key,
+                    session_nonce,
+                    1,
+                    Duration::from_millis(1500),
+                    true,
+                )
+                .await
+            });
+        }
+    }
+    if let Some(s4) = sock_v4 {
+        if !host_v4.is_empty() {
+            race.spawn(async move {
+                punch_single_socket_loop(
+                    s4,
+                    host_v4,
+                    session_key,
+                    session_nonce,
+                    1,
+                    Duration::from_millis(1500),
+                    true,
+                )
+                .await
+            });
+        }
+    }
+    while let Some(joined) = race.join_next().await {
+        if let Ok(Some(hit)) = joined {
+            stage1_hit = Some(hit);
+            race.abort_all();
+            break;
+        }
+    }
+
+    if let Some((win_sock, peer_sa)) = stage1_hit {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        if let Ok(transport) = connect_standalone_quinn_on_punched_socket(
+            win_sock,
+            peer_sa,
+            pinned_fp.clone(),
+            target_ep.clone(),
+        )
+        .await
+        {
+            info!("Client established standalone Coord Stage 1 Direct QUIC P2P ({peer_sa})");
+            return CoordPunchClientOutcome::Connected {
+                transport,
+                stage: 1,
+                local_nat: client_nat,
+                remote_nat,
+            };
+        }
+    }
+
+    // Stage 2 Birthday Attack escalation: only when both sides have public IPv4 and NOT both symmetric.
+    let v4_strs: Vec<String> = v4_addrs_raw.iter().map(ToString::to_string).collect();
+    let host_has_v4 = answer_1
+        .candidates
+        .iter()
+        .any(|s| s.parse::<SocketAddr>().is_ok_and(|sa| sa.is_ipv4()));
+    if v4_strs.is_empty()
+        || !host_has_v4
+        || (client_nat == "symmetric" && remote_nat == "symmetric")
+    {
+        return CoordPunchClientOutcome::Failed {
+            local_nat: client_nat,
+            remote_nat,
+            host_listening: true,
+            reason: "stage1 direct punch failed".to_string(),
+        };
+    }
+
+    let nonce2_u64 = (rand::random::<u64>() | 1).max(1);
+    let nonce2_hex = format!("{nonce2_u64:016x}");
+    let (key2, nonce2) =
+        derive_coord_punch_key(&target_ep, &client_identity.endpoint_id_str(), &nonce2_hex);
+    on_stage(&client_nat, &remote_nat, "stage2_birthday");
+
+    let Ok(offer2) = coord_punch_offer(
+        coord_url,
+        allow_insecure_tls,
+        client_identity,
+        &target_ep,
+        2,
+        &nonce2_hex,
+        &client_nat,
+        &v4_strs,
+    )
+    .await
+    else {
+        return CoordPunchClientOutcome::Failed {
+            local_nat: client_nat,
+            remote_nat,
+            host_listening: true,
+            reason: "stage2 offer failed".to_string(),
+        };
+    };
+    let Ok(Some(answer_2)) = coord_punch_wait_answer(
+        coord_url,
+        allow_insecure_tls,
+        client_identity,
+        &offer2.offer_id,
+        3_500,
+    )
+    .await
+    else {
+        return CoordPunchClientOutcome::Failed {
+            local_nat: client_nat,
+            remote_nat,
+            host_listening: true,
+            reason: "stage2 answer timeout".to_string(),
+        };
+    };
+
+    let host_v4_2 = parse_socket_addrs(&answer_2.candidates, false);
+    if host_v4_2.is_empty() {
+        return CoordPunchClientOutcome::Failed {
+            local_nat: client_nat,
+            remote_nat,
+            host_listening: true,
+            reason: "stage2 host had no ipv4 candidates".to_string(),
+        };
+    }
+    let pinned_fp_2 = pinned_fp.or_else(|| {
+        Some(answer_2.cert_fingerprint.clone()).filter(|s| !s.is_empty())
+    });
+
+    let host_is_multi = client_nat == "cone" && answer_2.nat_type == "symmetric";
+    let stage2_hit = if !host_is_multi {
+        run_stage2_multi_socket_punch(
+            STAGE2_MULTI_SOCKETS,
+            host_v4_2,
+            key2,
+            nonce2,
+            Duration::from_millis(3200),
+        )
+        .await
+    } else if let Ok(single_sock) = UdpSocket::bind("0.0.0.0:0").await {
+        if let Some(host_pub_ip) = host_v4_2.iter().find_map(|sa| match sa.ip() {
+            IpAddr::V4(v4) => Some(v4),
+            IpAddr::V6(_) => None,
+        }) {
+            tokio::time::sleep(Duration::from_millis(95)).await;
+            let seeds: Vec<u16> = host_v4_2.iter().map(|sa| sa.port()).collect();
+            run_stage2_port_spray_punch(
+                single_sock,
+                host_pub_ip,
+                seeds,
+                STAGE2_SPRAY_PORTS,
+                key2,
+                nonce2,
+                Duration::from_millis(3200),
+            )
+            .await
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some((win_sock, peer_sa)) = stage2_hit {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        if let Ok(transport) = connect_standalone_quinn_on_punched_socket(
+            win_sock,
+            peer_sa,
+            pinned_fp_2,
+            target_ep,
+        )
+        .await
+        {
+            info!("Client established standalone Coord Stage 2 Birthday Direct QUIC P2P ({peer_sa})");
+            return CoordPunchClientOutcome::Connected {
+                transport,
+                stage: 2,
+                local_nat: client_nat,
+                remote_nat,
+            };
+        }
+    }
+
+    CoordPunchClientOutcome::Failed {
+        local_nat: client_nat,
+        remote_nat,
+        host_listening: true,
+        reason: "stage1 and stage2 direct punch failed".to_string(),
+    }
+}
+
+/// Host-side standalone P2P hole-punch handler invoked when `coord_punch_poll` receives an offer.
+/// Returns the accepted Direct `quinn::Connection` ready for standard `accept_quinn_connection_handshake`.
+pub(crate) async fn punch_direct_quic_via_coord_host(
+    coord_url: &str,
+    allow_insecure_tls: bool,
+    host_identity: &DeviceIdentity,
+    offer: CoordPunchOfferItem,
+) -> Result<Connection> {
+    let (session_key, session_nonce) = derive_coord_punch_key(
+        &host_identity.endpoint_id_str(),
+        &offer.client_endpoint_id,
+        &offer.nonce,
+    );
+
+    if offer.stage == 1 {
+        let peer_v6 = parse_socket_addrs(&offer.candidates, true);
+        let peer_v4 = parse_socket_addrs(&offer.candidates, false);
+        let sock_v6 = match detect_primary_outbound_ipv6() {
+            Some(v6) => UdpSocket::bind(SocketAddr::new(IpAddr::V6(v6), 0)).await.ok(),
+            None => None,
+        };
+        let sock_v4 = UdpSocket::bind("0.0.0.0:0").await.ok();
+        let (v4_addrs_raw, host_nat) = if let Some(ref s4) = sock_v4 {
+            probe_stun_on_existing_socket(s4).await
+        } else {
+            (Vec::new(), "unknown".to_string())
+        };
+        let mut host_candidates: Vec<String> = Vec::new();
+        if let Some(sa) = sock_v6.as_ref().and_then(|s| s.local_addr().ok()) {
+            host_candidates.push(sa.to_string());
+        }
+        for sa in &v4_addrs_raw {
+            let s = sa.to_string();
+            if !host_candidates.contains(&s) {
+                host_candidates.push(s);
+            }
+        }
+        if host_candidates.is_empty() {
+            return Err(OpenUUError::Wan("host has no UDP/IPv6 candidates for punch".into()));
+        }
+
+        coord_punch_answer(
+            coord_url,
+            allow_insecure_tls,
+            host_identity,
+            &offer.offer_id,
+            1,
+            &host_nat,
+            &host_identity.cert_fingerprint,
+            &host_candidates,
+            40,
+        )
+        .await?;
+
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let (hit_v6, hit_v4) = tokio::join!(
+            async {
+                match sock_v6 {
+                    Some(s) if !peer_v6.is_empty() => {
+                        punch_single_socket_loop(
+                            s,
+                            peer_v6,
+                            session_key,
+                            session_nonce,
+                            1,
+                            Duration::from_millis(1600),
+                            true,
+                        )
+                        .await
+                    }
+                    _ => None,
+                }
+            },
+            async {
+                match sock_v4 {
+                    Some(s) if !peer_v4.is_empty() => {
+                        punch_single_socket_loop(
+                            s,
+                            peer_v4,
+                            session_key,
+                            session_nonce,
+                            1,
+                            Duration::from_millis(1600),
+                            true,
+                        )
+                        .await
+                    }
+                    _ => None,
+                }
+            }
+        );
+
+        let mut winners = Vec::new();
+        if let Some(w) = hit_v6 {
+            winners.push(w);
+        }
+        if let Some(w) = hit_v4 {
+            winners.push(w);
+        }
+        if winners.is_empty() {
+            return Err(OpenUUError::Wan("host coord stage1 punch timed out".into()));
+        }
+        return accept_standalone_quinn_on_punched_sockets(host_identity, winners).await;
+    }
+
+    if offer.stage == 2 {
+        let peer_v4 = parse_socket_addrs(&offer.candidates, false);
+        if peer_v4.is_empty() {
+            return Err(OpenUUError::Wan("stage2 offer missing ipv4 candidates".into()));
+        }
+        let single_sock = UdpSocket::bind("0.0.0.0:0")
+            .await
+            .map_err(|e| OpenUUError::Wan(format!("stage2 bind failed: {e}")))?;
+        let (host_v4_addrs, host_nat) = probe_stun_on_existing_socket(&single_sock).await;
+        let host_v4_strs: Vec<String> = host_v4_addrs.iter().map(ToString::to_string).collect();
+        if host_v4_strs.is_empty() {
+            return Err(OpenUUError::Wan("host stage2 stun returned no ipv4".into()));
+        }
+
+        let host_is_multi = offer.nat_type == "cone" && host_nat == "symmetric";
+        coord_punch_answer(
+            coord_url,
+            allow_insecure_tls,
+            host_identity,
+            &offer.offer_id,
+            2,
+            &host_nat,
+            &host_identity.cert_fingerprint,
+            &host_v4_strs,
+            85,
+        )
+        .await?;
+
+        let hit = if host_is_multi {
+            drop(single_sock);
+            run_stage2_multi_socket_punch(
+                STAGE2_MULTI_SOCKETS,
+                peer_v4,
+                session_key,
+                session_nonce,
+                Duration::from_millis(3200),
+            )
+            .await
+        } else {
+            tokio::time::sleep(Duration::from_millis(95)).await;
+            let Some(peer_v4_ip) = peer_v4.iter().find_map(|sa| match sa.ip() {
+                IpAddr::V4(v4) => Some(v4),
+                IpAddr::V6(_) => None,
+            }) else {
+                return Err(OpenUUError::Wan("stage2 peer ipv4 missing".into()));
+            };
+            let seed_ports: Vec<u16> = peer_v4.iter().map(|sa| sa.port()).collect();
+            run_stage2_port_spray_punch(
+                single_sock,
+                peer_v4_ip,
+                seed_ports,
+                STAGE2_SPRAY_PORTS,
+                session_key,
+                session_nonce,
+                Duration::from_millis(3200),
+            )
+            .await
+        };
+
+        let Some((win_sock, peer_sa)) = hit else {
+            return Err(OpenUUError::Wan("host coord stage2 punch timed out".into()));
+        };
+        return accept_standalone_quinn_on_punched_sockets(host_identity, vec![(win_sock, peer_sa)])
+            .await;
+    }
+
+    Err(OpenUUError::Wan(format!("unsupported coord punch stage: {}", offer.stage)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1699,5 +2390,66 @@ mod tests {
         let (_cone_win, cone_peer) = cone_res.expect("stage2 sprayer peer should receive ACK");
         assert_eq!(sym_peer, cone_addr);
         assert_eq!(cone_peer.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+
+    #[tokio::test]
+    async fn test_standalone_coord_punched_quinn_full_hello_handshake_loopback() {
+        let host_id = DeviceIdentity::ephemeral("Host-CoordPunch").unwrap();
+        let client_id = DeviceIdentity::ephemeral("Client-CoordPunch").unwrap();
+        let (key, nonce) = derive_coord_punch_key(
+            &host_id.endpoint_id_str(),
+            &client_id.endpoint_id_str(),
+            "0123456789abcdef",
+        );
+
+        let h_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let c_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let h_addr = h_sock.local_addr().unwrap();
+        let c_addr = c_sock.local_addr().unwrap();
+
+        let (h_hit, c_hit) = tokio::join!(
+            punch_single_socket_loop(h_sock, vec![c_addr], key, nonce, 1, Duration::from_millis(800), true),
+            punch_single_socket_loop(c_sock, vec![h_addr], key, nonce, 1, Duration::from_millis(800), true),
+        );
+        let (h_win, h_peer) = h_hit.expect("host loopback punch hit");
+        let (c_win, c_peer) = c_hit.expect("client loopback punch hit");
+
+        let limiter = crate::wan::PinRateLimiter::default();
+        let expected_fp = host_id.cert_fingerprint.clone();
+        let host_ep = host_id.endpoint_id_str();
+
+        let (host_res, client_res) = tokio::join!(
+            async {
+                let conn = accept_standalone_quinn_on_punched_sockets(&host_id, vec![(h_win, h_peer)])
+                    .await
+                    .expect("host accept punched quinn");
+                crate::transport::accept_quinn_connection_handshake(conn, &host_id, Some("654321"), &limiter)
+                    .await
+                    .expect("host hello handshake")
+            },
+            async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let pending = connect_standalone_quinn_on_punched_socket(
+                    c_win,
+                    c_peer,
+                    Some(expected_fp),
+                    host_ep,
+                )
+                .await
+                .expect("client punched quinn connect");
+                pending
+                    .handshake_with_options(&client_id, "654321", false)
+                    .await
+                    .expect("client hello handshake")
+            }
+        );
+
+        let (h_sess, _h_ch, hello, _) = host_res;
+        let (c_sess, _c_ch, ack, _, _) = client_res;
+        assert_eq!(hello.device_name, "Client-CoordPunch");
+        assert_eq!(ack.device_name, "Host-CoordPunch");
+        assert_eq!(c_sess.link_telemetry().mode, LinkMode::Lan);
+        c_sess.close();
+        h_sess.close();
     }
 }

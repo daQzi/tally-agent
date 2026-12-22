@@ -258,6 +258,104 @@ public final class DingPinTransportBridge: @unchecked Sendable {
         return ManagedNetworkEndpoints(coord_url: "", relay_url: "")
     }()
 
+    public static let cloudConfig: MobileCloudConfig = {
+        #if canImport(CDingPinTransport)
+        if let raw = openuu_get_cloud_config_json() {
+            defer { openuu_free_string(raw) }
+            if let cfg = try? JSONDecoder().decode(MobileCloudConfig.self, from: Data(String(cString: raw).utf8)) {
+                return cfg
+            }
+        }
+        #endif
+        return MobileCloudConfig()
+    }()
+
+    public static func verifyEd25519(pubkeyB64: String, payloadB64: String, signatureB64: String) -> Bool {
+        #if canImport(CDingPinTransport)
+        return pubkeyB64.withCString { pk in
+            payloadB64.withCString { payload in
+                signatureB64.withCString { sig in
+                    openuu_verify_ed25519_b64(pk, payload, sig) == 1
+                }
+            }
+        }
+        #else
+        return false
+        #endif
+    }
+
+    public struct CloudHTTPWireResult: Decodable, Sendable {
+        public let status: Int
+        public let body: String
+        public let error: String
+    }
+
+    public static func cloudHTTPRequest(
+        method: String,
+        url: String,
+        headers: [String: String] = [:],
+        body: String? = nil,
+        timeoutMs: Int = 15_000
+    ) async -> CloudHTTPWireResult {
+        #if canImport(CDingPinTransport)
+        struct WireReq: Encodable {
+            let method: String
+            let url: String
+            let headers: [String: String]
+            let body: String?
+            let timeout_ms: Int
+        }
+        let req = WireReq(method: method, url: url, headers: headers, body: body, timeout_ms: timeoutMs)
+        guard let encoded = try? JSONEncoder().encode(req),
+              let reqStr = String(data: encoded, encoding: .utf8)
+        else {
+            return CloudHTTPWireResult(status: 0, body: "", error: "encode_failed")
+        }
+        return await Task.detached(priority: .userInitiated) {
+            guard let rawPtr = reqStr.withCString({ openuu_cloud_http_request_json($0) }) else {
+                return CloudHTTPWireResult(status: 0, body: "", error: "null_response")
+            }
+            defer { openuu_free_string(rawPtr) }
+            let respStr = String(cString: rawPtr)
+            if let data = respStr.data(using: .utf8),
+               let parsed = try? JSONDecoder().decode(CloudHTTPWireResult.self, from: data) {
+                return parsed
+            }
+            return CloudHTTPWireResult(status: 0, body: respStr, error: "decode_failed")
+        }.value
+        #else
+        return CloudHTTPWireResult(status: 0, body: "", error: "transport_unavailable")
+        #endif
+    }
+
+    @discardableResult
+    public func setRuntimeRelayAuth(_ token: MobileRelayTokenResponse) -> Bool {
+        #if canImport(CDingPinTransport)
+        struct WirePayload: Encodable {
+            let coord_url: String
+            let relay_url: String
+            let relay_auth_token: String
+            let relay_profile: String
+            let expires_at_ms: Int64
+        }
+        let wire = WirePayload(
+            coord_url: token.coordURL,
+            relay_url: token.relayURL,
+            relay_auth_token: token.relayAuthToken,
+            relay_profile: token.relayProfile.rawValue,
+            expires_at_ms: token.expiresAtMs
+        )
+        guard let data = try? JSONEncoder().encode(wire),
+              let json = String(data: data, encoding: .utf8)
+        else { return false }
+        return json.withCString { ptr in
+            openuu_set_runtime_relay_auth_json(runtime, ptr) == 0
+        }
+        #else
+        return false
+        #endif
+    }
+
     @discardableResult
     public func setDirectOnly(_ enabled: Bool) -> Bool {
         #if canImport(CDingPinTransport)
@@ -317,16 +415,21 @@ public final class DingPinTransportBridge: @unchecked Sendable {
         #endif
     }
 
-    public func sendStreamQuality(preset: StreamQualityPreset, link: LinkQualityState, disableHEVC: Bool = false) {
+    public func sendStreamQuality(
+        preset: StreamQualityPreset,
+        link: LinkQualityState,
+        disableHEVC: Bool = false,
+        highRefreshEnabled: Bool = false
+    ) {
         #if canImport(CDingPinTransport)
-        let resolved = preset.resolve(for: link)
+        let resolved = preset.resolve(for: link, highRefreshEnabled: highRefreshEnabled)
         _ = openuu_send_stream_quality(
             runtime,
             preset.modeCode,
             preset.maxLongEdge,
             resolved.maxFPS,
             resolved.maxBitrateKbps,
-            preset.preferHEVC,
+            resolved.preferHEVC,
             disableHEVC || !VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
         )
         #endif

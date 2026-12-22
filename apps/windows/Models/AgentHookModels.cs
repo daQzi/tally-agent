@@ -263,8 +263,8 @@ public enum WebhookProviderKind
 public sealed class AgentHookConfig
 {
     public bool Enabled { get; set; } = true;
-    /// <summary>Default false: only active/unpaused watches trigger notifications and pushes.</summary>
-    public bool AutoWatchUnpinnedSessions { get; set; } = false;
+    /// <summary>Default true: automatically notify and push installed Coding Agent events without requiring a pinned window.</summary>
+    public bool AutoWatchUnpinnedSessions { get; set; } = true;
     /// <summary>Default true: trigger notifications and pushes when an agent turn completes.</summary>
     public bool NotifyOnCompletion { get; set; } = true;
     public List<string> MutedDirectories { get; set; } = [];

@@ -18,29 +18,33 @@ use tokio::runtime::Runtime;
 use tokio::sync::watch;
 
 use crate::discovery::{DiscoveredPeer, DiscoveryService};
+use crate::holepunch::{
+    punch_direct_quic_via_coord_client, punch_direct_quic_via_coord_host, CoordPunchClientOutcome,
+};
 use crate::identity::{
     generate_pairing_pin, generate_strong_access_code, normalize_device_code, now_epoch_ms,
-    DeviceIdentity, NetworkOverride, TrustedPeer, WanConfig,
+    DeviceIdentity, NetworkOverride, RuntimeRelayAuth, TrustedPeer, WanConfig,
 };
 use crate::protocol::{pb, AudioCodec, AudioFrame, VideoCodec, VideoFrame, MAX_AUDIO_FRAME_LEN};
 use crate::transport::{
-    accept_iroh_incoming_handshake, accept_quinn_incoming_handshake, bind_host_endpoint,
-    connect_to_host_pinned, connect_to_host_pinned_with_options, connect_via_iroh_with_progress,
-    dial_host_pinned, dial_iroh_with_progress, format_iroh_tunnel_ready_step,
-    resolve_host_socket_addr, HostDiagSnapshot, IncomingChannels, LinkDiagReport, PeerSession,
-    PendingClientTransport,
+    accept_iroh_incoming_handshake, accept_quinn_connection_handshake,
+    accept_quinn_incoming_handshake, bind_host_endpoint, connect_to_host_pinned,
+    connect_to_host_pinned_with_options, connect_via_iroh_with_progress, dial_host_pinned,
+    dial_iroh_with_progress, format_iroh_tunnel_ready_step, resolve_host_socket_addr,
+    HostDiagSnapshot, IncomingChannels, LinkDiagReport, PeerSession, PendingClientTransport,
 };
 
 const HOST_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_CONCURRENT_HOST_HANDSHAKES: usize = 32;
 const CLIENT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 use crate::wan::{
-    bind_iroh_endpoint_with_port, compute_pin_proof_hex, coord_register_heartbeat,
-    coord_resolve_batch, coord_resolve_code, coord_resolve_endpoint, is_lan_or_private_ip,
-    is_tailscale_ip, local_private_ipv4s, local_tailscale_ips, parse_custom_relay_urls,
-    probe_ephemeral_stun, shares_ipv4_lan_subnet, BatchProbeQueryItem, LinkMode,
-    LocalNetEnvSnapshot, OpenUUTicket, PinRateLimiter, StunProbeOutcome, DEFAULT_IROH_HOST_PORT,
-    RATE_LIMIT_ERR, TICKET_PREFIX, UNIFIED_AUTH_OR_CODE_ERR,
+    bind_iroh_endpoint_with_port, build_coord_longpoll_client, compute_pin_proof_hex,
+    coord_punch_poll_with_client, coord_register_heartbeat, coord_resolve_batch,
+    coord_resolve_code, coord_resolve_endpoint, is_lan_or_private_ip, is_tailscale_ip,
+    local_private_ipv4s, local_tailscale_ips, parse_custom_relay_urls, probe_ephemeral_stun,
+    shares_ipv4_lan_subnet, BatchProbeQueryItem, LinkMode, LocalNetEnvSnapshot, OpenUUTicket,
+    PinRateLimiter, StunProbeOutcome, DEFAULT_IROH_HOST_PORT, RATE_LIMIT_ERR, TICKET_PREFIX,
+    UNIFIED_AUTH_OR_CODE_ERR,
 };
 
 pub type OpenUUControlCallback = extern "C" fn(*mut c_void, *const c_char);
@@ -1398,6 +1402,40 @@ fn emit_status(cb: Option<OpenUUStatusCallback>, ctx: SendPtr, msg: &str) {
     }
 }
 
+fn format_progress_status(
+    stage: &str,
+    state: &str,
+    local_nat: Option<&str>,
+    remote_nat: Option<&str>,
+    detail: &str,
+) -> String {
+    let mut s = format!("progress|stage={stage}|state={state}");
+    if let Some(ln) = local_nat.filter(|v| !v.is_empty()) {
+        s.push_str(&format!("|local_nat={ln}"));
+    }
+    if let Some(rn) = remote_nat.filter(|v| !v.is_empty()) {
+        s.push_str(&format!("|remote_nat={rn}"));
+    }
+    if !detail.is_empty() {
+        s.push_str(&format!("|detail={detail}"));
+    }
+    s
+}
+
+fn is_free_blocked_by_managed_relay(wan: &WanConfig, extra_relays: &[iroh::RelayUrl]) -> bool {
+    if wan.direct_only_no_relay || !wan.relay_auth_token.trim().is_empty() {
+        return false;
+    }
+    let default_relay = WanConfig::default().relay_url;
+    let default_trimmed = default_relay.trim().trim_end_matches('/');
+    if default_trimmed.is_empty() {
+        return false;
+    }
+    extra_relays
+        .iter()
+        .any(|u| u.as_str().trim_end_matches('/') == default_trimmed)
+}
+
 fn emit_control_json(cb: Option<OpenUUControlCallback>, ctx: SendPtr, evt: &ControlEventJson) {
     if let Some(cb) = cb {
         if let Ok(json) = serde_json::to_string(evt) {
@@ -1897,6 +1935,133 @@ pub extern "C" fn openuu_get_managed_wan_config_json() -> *mut c_char {
     CString::new(json.to_string())
         .map(CString::into_raw)
         .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "C" fn openuu_get_cloud_config_json() -> *mut c_char {
+    let (cloud_url, pubkey) = crate::identity::cloud_config();
+    let json = serde_json::json!({
+        "cloud_url": cloud_url,
+        "cloud_entitlement_pubkey": pubkey
+    });
+    CString::new(json.to_string())
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+fn decode_flexible_b64(raw: &str) -> Option<Vec<u8>> {
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    use base64::Engine;
+    let clean = raw.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    URL_SAFE_NO_PAD
+        .decode(clean)
+        .or_else(|_| URL_SAFE.decode(clean))
+        .or_else(|_| STANDARD_NO_PAD.decode(clean))
+        .or_else(|_| STANDARD.decode(clean))
+        .ok()
+}
+
+/// Verifies an Ed25519 signature over the exact UTF-8 bytes of `payload_b64`.
+/// Returns 1 if valid, 0 if signature does not match, negative on invalid input.
+#[no_mangle]
+pub unsafe extern "C" fn openuu_verify_ed25519_b64(
+    pubkey_b64: *const c_char,
+    payload_b64: *const c_char,
+    sig_b64: *const c_char,
+) -> i32 {
+    if pubkey_b64.is_null() || payload_b64.is_null() || sig_b64.is_null() {
+        return -1;
+    }
+    let (Ok(pk_str), Ok(payload_str), Ok(sig_str)) = (
+        CStr::from_ptr(pubkey_b64).to_str(),
+        CStr::from_ptr(payload_b64).to_str(),
+        CStr::from_ptr(sig_b64).to_str(),
+    ) else {
+        return -2;
+    };
+    let Some(pk_vec) = decode_flexible_b64(pk_str) else { return -3 };
+    let Some(sig_vec) = decode_flexible_b64(sig_str) else { return -3 };
+    let Ok(pk_arr): std::result::Result<[u8; 32], _> = pk_vec.try_into() else { return -3 };
+    let Ok(sig_arr): std::result::Result<[u8; 64], _> = sig_vec.try_into() else { return -3 };
+    let Ok(pk) = iroh::PublicKey::from_bytes(&pk_arr) else { return -3 };
+    let sig = iroh::Signature::from_bytes(&sig_arr);
+    if pk.verify(payload_str.as_bytes(), &sig).is_ok() { 1 } else { 0 }
+}
+
+/// Hot-updates cloud-issued short-lived relay credentials in memory without restarting the runtime.
+/// Returns 0 if applied, 1 if skipped due to a user's manual self-hosted override, negative on error.
+#[no_mangle]
+pub unsafe extern "C" fn openuu_set_runtime_relay_auth_json(
+    rt: *mut OpenUURuntime,
+    json: *const c_char,
+) -> i32 {
+    if rt.is_null() || json.is_null() {
+        return -1;
+    }
+    let rt = &*rt;
+    let Ok(json_str) = CStr::from_ptr(json).to_str() else {
+        return -2;
+    };
+    let Some(auth) = serde_json::from_str::<RuntimeRelayAuth>(json_str)
+        .ok()
+        .and_then(RuntimeRelayAuth::normalized)
+    else {
+        return -3;
+    };
+
+    let (applied, relay_changed) = if let Ok(mut guard) = rt.identity.lock() {
+        let before = RelayBindKey::from_wan(&guard.wan_config);
+        let applied = auth.apply_in_memory(&mut guard);
+        let after = RelayBindKey::from_wan(&guard.wan_config);
+        (applied, applied && before != after)
+    } else {
+        return -4;
+    };
+
+    if !applied {
+        return 1;
+    }
+    if relay_changed {
+        let shared = Arc::clone(&rt.shared_iroh);
+        rt.tokio_rt.spawn(async move {
+            close_shared_iroh_if_idle(&shared).await;
+        });
+    }
+    0
+}
+
+/// Executes a blocking Cloud HTTP/HTTPS request using openuu-core's pinned Tally Origin CA
+/// (e.g. `shared/network/tally-origin.crt` for `https://61.184.23.186`) or system roots.
+/// Caller must call off the UI thread and free the returned JSON string via `openuu_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn openuu_cloud_http_request_json(request_json: *const c_char) -> *mut c_char {
+    let error_json = |msg: &str| {
+        let payload = serde_json::json!({ "status": 0, "body": "", "error": msg });
+        CString::new(payload.to_string())
+            .map(CString::into_raw)
+            .unwrap_or(std::ptr::null_mut())
+    };
+    if request_json.is_null() {
+        return error_json("null request");
+    }
+    let Ok(raw) = CStr::from_ptr(request_json).to_str() else {
+        return error_json("invalid utf8");
+    };
+    let Ok(req) = serde_json::from_str::<crate::wan::CloudHttpRequest>(raw) else {
+        return error_json("invalid request json");
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        return error_json("tokio runtime unavailable");
+    };
+    let resp = runtime.block_on(crate::wan::execute_cloud_http_request(req));
+    serde_json::to_string(&resp)
+        .ok()
+        .and_then(|s| CString::new(s).ok())
+        .map(CString::into_raw)
+        .unwrap_or_else(|| error_json("response encode error"))
 }
 
 unsafe fn network_settings_dir(config_dir: *const c_char) -> Option<std::path::PathBuf> {
@@ -2821,6 +2986,182 @@ unsafe fn start_host(
                 }
             });
 
+            // Background zero-media P2P hole-punch rendezvous long-poll loop via coord.
+            // Allows Free & Pro clients to coordinate simultaneous UDP/IPv6 hole-punching
+            // even when relay authentication is absent or restricted.
+            {
+                let id_punch = Arc::clone(&identity_arc_wan);
+                let active_punch = Arc::clone(&active_session_wan);
+                let audio_punch = Arc::clone(&audio_cb_wan);
+                let diag_punch = Arc::clone(&host_diag_wan);
+                let running_punch = Arc::clone(&host_running);
+                let mut stop_rx_punch = stop_rx.clone();
+                let limiter_punch = limiter_wan.clone();
+                let pin_punch = pin_wan.clone();
+                let punch_sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_HOST_HANDSHAKES));
+                tokio::spawn(async move {
+                    let mut cached_client: Option<(String, bool, reqwest::Client)> = None;
+                    let mut backoff_ms: u64 = 1_000;
+                    loop {
+                        if *stop_rx_punch.borrow() || !running_punch.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let cur_id = id_punch.lock().unwrap().clone();
+                        let coord_url = cur_id.wan_config.coord_url.trim().to_string();
+                        let allow_insecure = cur_id.wan_config.allow_insecure_tls;
+                        if coord_url.is_empty() {
+                            tokio::select! {
+                                _ = stop_rx_punch.changed() => break,
+                                _ = tokio::time::sleep(Duration::from_secs(3)) => continue,
+                            }
+                        }
+                        let need_new_client = cached_client
+                            .as_ref()
+                            .is_none_or(|(u, ins, _)| u != &coord_url || *ins != allow_insecure);
+                        if need_new_client {
+                            match build_coord_longpoll_client(
+                                &coord_url,
+                                allow_insecure,
+                                Duration::from_secs(24),
+                            ) {
+                                Ok(c) => cached_client = Some((coord_url.clone(), allow_insecure, c)),
+                                Err(_) => {
+                                    tokio::select! {
+                                        _ = stop_rx_punch.changed() => break,
+                                        _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {
+                                            backoff_ms = (backoff_ms * 2).min(8_000);
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let client = cached_client.as_ref().unwrap().2.clone();
+                        let poll_res = tokio::select! {
+                            biased;
+                            _ = stop_rx_punch.changed() => break,
+                            res = coord_punch_poll_with_client(&client, &coord_url, &cur_id, 18_000) => res,
+                        };
+                        match poll_res {
+                            Ok(offers) => {
+                                backoff_ms = 1_000;
+                                for offer in offers {
+                                    let Ok(permit) = Arc::clone(&punch_sem).try_acquire_owned() else {
+                                        continue;
+                                    };
+                                    let coord_u = coord_url.clone();
+                                    let id_task = Arc::clone(&id_punch);
+                                    let active_task = Arc::clone(&active_punch);
+                                    let audio_task = Arc::clone(&audio_punch);
+                                    let diag_task = Arc::clone(&diag_punch);
+                                    let running_task = Arc::clone(&running_punch);
+                                    let stop_task = stop_rx_punch.clone();
+                                    let limiter_task = limiter_punch.clone();
+                                    let pin_task = pin_punch.clone();
+                                    tokio::spawn(async move {
+                                        let _permit = permit;
+                                        let host_id_snap = id_task.lock().unwrap().clone();
+                                        let Ok(conn) = punch_direct_quic_via_coord_host(
+                                            &coord_u,
+                                            allow_insecure,
+                                            &host_id_snap,
+                                            offer,
+                                        )
+                                        .await
+                                        else {
+                                            return;
+                                        };
+                                        match tokio::time::timeout(
+                                            HOST_HANDSHAKE_TIMEOUT,
+                                            accept_quinn_connection_handshake(
+                                                conn,
+                                                &host_id_snap,
+                                                Some(&pin_task),
+                                                &limiter_task,
+                                            ),
+                                        )
+                                        .await
+                                        {
+                                            Ok(Ok((session, mut channels, hello, verified_pk))) => {
+                                                if *stop_task.borrow()
+                                                    || !running_task.load(Ordering::SeqCst)
+                                                {
+                                                    session.close();
+                                                    return;
+                                                }
+                                                if let Ok(g) = diag_task.read() {
+                                                    let mut snap = g.clone();
+                                                    snap.host_name = host_id_snap.device_name.clone();
+                                                    snap.host_os = std::env::consts::OS.to_string();
+                                                    session.set_host_diag_snapshot(snap);
+                                                }
+                                                if let Some(pk) =
+                                                    verified_pk.filter(|_| !hello.diagnostic_only)
+                                                {
+                                                    if let Ok(mut guard) = id_task.lock() {
+                                                        let _ = guard.trust_peer(TrustedPeer {
+                                                            inbound_endpoint_id: pk.clone(),
+                                                            device_id: hello.device_id.clone(),
+                                                            device_name: hello.device_name.clone(),
+                                                            cert_fingerprint: String::new(),
+                                                            endpoint_id: pk,
+                                                            device_code: String::new(),
+                                                            last_relay_url: String::new(),
+                                                            last_ticket: String::new(),
+                                                            last_connected_ms: now_epoch_ms(),
+                                                            last_tailscale_ip: String::new(),
+                                                            last_lan_ip: String::new(),
+                                                        });
+                                                    }
+                                                }
+                                                if hello.diagnostic_only {
+                                                    let _ = tokio::time::timeout(
+                                                        Duration::from_secs(16),
+                                                        async {
+                                                            while channels.control_rx.recv().await.is_some() {}
+                                                        },
+                                                    )
+                                                    .await;
+                                                    session.close();
+                                                    return;
+                                                }
+                                                let link = session.link_telemetry();
+                                                let conn_msg = format!(
+                                                    "client connected: {} (P2P 打洞直连 {}ms)",
+                                                    hello.device_name, link.rtt_ms
+                                                );
+                                                attach_session_callbacks(
+                                                    session,
+                                                    channels,
+                                                    active_task,
+                                                    audio_task,
+                                                    on_control,
+                                                    on_video,
+                                                    on_status,
+                                                    ctx,
+                                                    &conn_msg,
+                                                    "client disconnected",
+                                                    None,
+                                                );
+                                            }
+                                            _ => {}
+                                        }
+                                    });
+                                }
+                            }
+                            Err(_) => {
+                                tokio::select! {
+                                    _ = stop_rx_punch.changed() => break,
+                                    _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {
+                                        backoff_ms = (backoff_ms * 2).min(8_000);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+
             // Accept incoming WAN Iroh P2P / Relay connections on the shared endpoint.
             // Uses level-triggered `stop_rx` so stopping Host exits cleanly without closing
             // the shared endpoint when outbound client sessions are still active, and spawns
@@ -3337,11 +3678,19 @@ unsafe fn openuu_connect_smart_inner(
         }).or_else(|| options.lan_hint(fallback_port, &cur_id).map(|(addr, fingerprint, name)| {
             (addr, fingerprint, name, String::new(), options.device_code.clone())
         }));
+        let mut lan_stage_reported = false;
         if let Some((lan_addr, expected_fp, name, endpoint_id, device_code)) = lan_candidate {
             let lan_ip = lan_addr.ip();
-            emit_step(&format!("发现同局域网设备 {name} ({lan_ip})，正在建立局域网高速直连..."));
+            lan_stage_reported = true;
+            emit_step(&format_progress_status(
+                "lan",
+                "active",
+                None,
+                None,
+                &format!("发现同局域网设备 {name} ({lan_ip})，正在建立局域网高速直连..."),
+            ));
             let lan_result = tokio::time::timeout(
-                Duration::from_millis(1800),
+                Duration::from_millis(1200),
                 connect_to_host_pinned(&cur_id, lan_addr, &pin_owned, expected_fp),
             ).await;
             if let Ok(Err(crate::error::OpenUUError::PairingRejected(reason))) = &lan_result {
@@ -3353,6 +3702,13 @@ unsafe fn openuu_connect_smart_inner(
                     session.close();
                     return;
                 }
+                emit_step(&format_progress_status(
+                    "lan",
+                    "ok",
+                    None,
+                    None,
+                    "局域网高速直连成功",
+                ));
                 if let Ok(mut guard) = identity_arc.lock() {
                     let existing = guard.trusted_peers.get(&ack.device_id).cloned();
                     let _ = guard.trust_peer(TrustedPeer {
@@ -3410,7 +3766,13 @@ unsafe fn openuu_connect_smart_inner(
                 );
                 return;
             }
-            emit_step("局域网直连未响应，正在自动切换跨网穿透通道...");
+            emit_step(&format_progress_status(
+                "lan",
+                "failed",
+                None,
+                None,
+                "局域网直连未响应，正在查询跨网路由...",
+            ));
         }
 
         // ====================================================================
@@ -3419,6 +3781,15 @@ unsafe fn openuu_connect_smart_inner(
         // - 9-digit code through the DingPin coordinator
         // - Cached trusted identity using the DingPin relay and saved direct addresses
         // - Direct `host:port` / IPv6 / DDNS fallback
+        if uses_dingpin {
+            emit_step(&format_progress_status(
+                "resolve",
+                "active",
+                None,
+                None,
+                "正在查询目标设备最新在线地址与网络路径...",
+            ));
+        }
         let direct_only = cur_id.wan_config.direct_only_no_relay;
         let has_warm_ep = shared_iroh.has_live_endpoint();
         let extra_relays = if direct_only {
@@ -3661,14 +4032,38 @@ unsafe fn openuu_connect_smart_inner(
                 }
             }
         } else if let Some(pk) = PublicKey::from_str(&raw_target).ok().filter(|_| uses_dingpin) {
-            // Raw Iroh EndpointId string
-            emit_step("正在准备对端公钥直连与加密中继路由...");
-            let addrs: Vec<TransportAddr> = extra_relays
-                .iter()
-                .cloned()
-                .map(TransportAddr::Relay)
-                .collect();
-            target_ep_addr = Some(EndpointAddr::from_parts(pk, addrs));
+            // Raw 64-hex Iroh EndpointId (e.g. synced from Tally Cloud): query coordinator first to obtain
+            // live LAN / IPv6 / STUN P2P hole-punch candidates, then fall back to direct/relay EndpointAddr.
+            emit_step("正在查询设备实时在线地址与 P2P 穿透路径...");
+            if !cur_id.wan_config.coord_url.trim().is_empty() {
+                if let Ok(resp) = coord_resolve_endpoint(
+                    &cur_id.endpoint_id_str(),
+                    &cur_id.wan_config.coord_url,
+                    cur_id.wan_config.allow_insecure_tls,
+                    &raw_target,
+                )
+                .await
+                {
+                    if resp.found && !resp.ticket.is_empty() {
+                        if let Ok(t) = OpenUUTicket::decode(&resp.ticket) {
+                            if let Ok(addr) = t.to_endpoint_addr(&extra_relays) {
+                                saved_code = t.device_code.clone();
+                                target_ep_addr = Some(addr);
+                                resolved_ticket = Some(t);
+                            }
+                        }
+                    }
+                }
+            }
+            if target_ep_addr.is_none() {
+                emit_step("正在准备对端公钥直连与加密中继路由...");
+                let addrs: Vec<TransportAddr> = extra_relays
+                    .iter()
+                    .cloned()
+                    .map(TransportAddr::Relay)
+                    .collect();
+                target_ep_addr = Some(EndpointAddr::from_parts(pk, addrs));
+            }
         } else {
             let (host_part, port_part) = split_host_and_port(&raw_target, fallback_port);
             let addr = if mode == ConnectionMode::Tailscale {
@@ -3783,9 +4178,23 @@ unsafe fn openuu_connect_smart_inner(
         // - Public Direct QUIC races concurrently from t=0ms instead of waiting 22s for Iroh timeout.
         // ====================================================================
         let Some(mut ep_addr) = target_ep_addr else {
+            emit_step(&format_progress_status(
+                "resolve",
+                "failed",
+                None,
+                None,
+                "未获取到目标设备地址",
+            ));
             emit_step("connect failed: unable to build target EndpointAddr");
             return;
         };
+        emit_step(&format_progress_status(
+            "resolve",
+            "ok",
+            None,
+            None,
+            "已获取目标设备在线地址",
+        ));
         ep_addr = mode.filter_endpoint(ep_addr);
         if direct_only {
             ep_addr = strip_relays_from_endpoint_addr(ep_addr);
@@ -3842,11 +4251,6 @@ unsafe fn openuu_connect_smart_inner(
                 is_lan: bool,
                 transport: PendingClientTransport,
             },
-            IrohReady {
-                transport: PendingClientTransport,
-                client_lease: SharedIrohClientLease,
-            },
-            IrohFailed(crate::error::OpenUUError),
             DirectFailed(crate::error::OpenUUError),
         }
 
@@ -3915,176 +4319,305 @@ unsafe fn openuu_connect_smart_inner(
             Vec::new()
         };
 
-        let mut race_set: tokio::task::JoinSet<DialRaceOutcome> = tokio::task::JoinSet::new();
+        // ====================================================================
+        // Stage 2: Direct Fast Race (LAN Unicast / Tailscale / Public IPv6)
+        // ====================================================================
+        let mut direct_set: tokio::task::JoinSet<DialRaceOutcome> = tokio::task::JoinSet::new();
+        let has_direct_candidates = !tailscale_candidates.is_empty()
+            || same_subnet_lan_sa.is_some()
+            || !public_direct_candidates.is_empty();
 
-        for (ts_sa, expected_fp) in tailscale_candidates.clone() {
-            emit_step(&format!(
-                "检测到 Tailscale 节点 {}，正在建立免中继加密直连...",
-                ts_sa.ip()
-            ));
-            race_set.spawn(async move {
-                match tokio::time::timeout(
-                    Duration::from_millis(2000),
-                    dial_host_pinned(ts_sa, expected_fp),
-                )
-                .await
-                {
-                    Ok(Ok(transport)) => DialRaceOutcome::DirectReady {
-                        is_lan: false,
-                        transport,
-                    },
-                    Ok(Err(e)) => DialRaceOutcome::DirectFailed(e),
-                    Err(_) => DialRaceOutcome::DirectFailed(crate::error::OpenUUError::Wan(
-                        "tailscale direct timeout".into(),
-                    )),
-                }
-            });
-        }
-
-        if let Some((lan_sa, expected_fp)) = same_subnet_lan_sa.clone() {
-            emit_step(&format!(
-                "检测到同网段内网地址 {}，正在并发竞速内网直连与跨网穿透...",
-                lan_sa.ip()
-            ));
-            race_set.spawn(async move {
-                match tokio::time::timeout(
-                    Duration::from_millis(1200),
-                    dial_host_pinned(lan_sa, expected_fp),
-                )
-                .await
-                {
-                    Ok(Ok(transport)) => DialRaceOutcome::DirectReady {
-                        is_lan: true,
-                        transport,
-                    },
-                    Ok(Err(e)) => DialRaceOutcome::DirectFailed(e),
-                    Err(_) => DialRaceOutcome::DirectFailed(crate::error::OpenUUError::Wan(
-                        "lan direct timeout".into(),
-                    )),
-                }
-            });
-        }
-
-        for (direct_sa, fp) in public_direct_candidates {
-            race_set.spawn(async move {
-                match tokio::time::timeout(
-                    Duration::from_millis(2500),
-                    dial_host_pinned(direct_sa, Some(fp)),
-                )
-                .await
-                {
-                    Ok(Ok(transport)) => DialRaceOutcome::DirectReady {
-                        is_lan: false,
-                        transport,
-                    },
-                    Ok(Err(e)) => DialRaceOutcome::DirectFailed(e),
-                    Err(_) => DialRaceOutcome::DirectFailed(crate::error::OpenUUError::Wan(
-                        "public direct timeout".into(),
-                    )),
-                }
-            });
-        }
-
-        // Launch Iroh (concurrent P2P hole-punching + optional Relay when !direct_only) in the same JoinSet
-        let can_launch_iroh = !direct_only || ep_addr.ip_addrs().next().is_some();
-        if can_launch_iroh {
-            let lan_or_ts_headstart_ms = if !tailscale_candidates.is_empty() {
-                Some(200)
-            } else if same_subnet_lan_sa.is_some() {
-                Some(60)
-            } else {
-                None
-            };
-            let id_arc_iroh = Arc::clone(&identity_arc);
-            let shared_iroh_dial = Arc::clone(&shared_iroh);
-            let ep_addr_iroh = ep_addr.clone();
-            let attempt_seq_iroh = Arc::clone(&attempt_seq);
-            race_set.spawn(async move {
-                if let Some(delay_ms) = lan_or_ts_headstart_ms {
-                    // A short LAN lead (or 200ms Tailscale lead) avoids unnecessary WAN setup on a real LAN
-                    // without penalizing two different sites that happen to use the same /24.
-                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                }
-                let emit_iroh = |msg: &str| {
-                    if attempt_seq_iroh.load(Ordering::SeqCst) == attempt_id {
-                        emit_status(on_status, ctx, msg);
-                    }
+        if has_direct_candidates {
+            if !lan_stage_reported {
+                let direct_desc = if !tailscale_candidates.is_empty() {
+                    "正在探测局域网 / Tailscale 直连..."
+                } else if same_subnet_lan_sa.is_some() {
+                    "检测到同网段内网地址，正在探测局域网直连..."
+                } else {
+                    "正在探测公网 IPv6 / 端口映射直连..."
                 };
-                if !has_warm_ep && !shared_iroh_dial.has_live_endpoint() {
-                    emit_iroh("正在初始化本机打洞组件并探测本地 NAT 公网映射...");
-                }
-                let (client_ep, client_lease) =
-                    match acquire_shared_iroh_for_client(&shared_iroh_dial, &id_arc_iroh).await {
-                        Ok(pair) => pair,
-                        Err(e) => return DialRaceOutcome::IrohFailed(e),
-                    };
-                match tokio::time::timeout(
-                    first_dial_timeout,
-                    dial_iroh_with_progress(&client_ep, ep_addr_iroh, |step| emit_iroh(step)),
-                )
-                .await
-                {
-                    Ok(Ok(transport)) => DialRaceOutcome::IrohReady {
-                        transport,
-                        client_lease,
-                    },
-                    Ok(Err(e)) => DialRaceOutcome::IrohFailed(e),
-                    Err(_) => DialRaceOutcome::IrohFailed(crate::error::OpenUUError::Wan(
-                        "连接超时：双方中继或直连 UDP 不可达".into(),
-                    )),
-                }
-            });
+                emit_step(&format_progress_status("lan", "active", None, None, direct_desc));
+            }
+            for (ts_sa, expected_fp) in tailscale_candidates.clone() {
+                direct_set.spawn(async move {
+                    match tokio::time::timeout(
+                        Duration::from_millis(1800),
+                        dial_host_pinned(ts_sa, expected_fp),
+                    )
+                    .await
+                    {
+                        Ok(Ok(transport)) => DialRaceOutcome::DirectReady {
+                            is_lan: false,
+                            transport,
+                        },
+                        Ok(Err(e)) => DialRaceOutcome::DirectFailed(e),
+                        Err(_) => DialRaceOutcome::DirectFailed(crate::error::OpenUUError::Wan(
+                            "tailscale direct timeout".into(),
+                        )),
+                    }
+                });
+            }
+            if let Some((lan_sa, expected_fp)) = same_subnet_lan_sa.clone() {
+                direct_set.spawn(async move {
+                    match tokio::time::timeout(
+                        Duration::from_millis(900),
+                        dial_host_pinned(lan_sa, expected_fp),
+                    )
+                    .await
+                    {
+                        Ok(Ok(transport)) => DialRaceOutcome::DirectReady {
+                            is_lan: true,
+                            transport,
+                        },
+                        Ok(Err(e)) => DialRaceOutcome::DirectFailed(e),
+                        Err(_) => DialRaceOutcome::DirectFailed(crate::error::OpenUUError::Wan(
+                            "lan direct timeout".into(),
+                        )),
+                    }
+                });
+            }
+            for (direct_sa, fp) in public_direct_candidates {
+                direct_set.spawn(async move {
+                    match tokio::time::timeout(
+                        Duration::from_millis(1800),
+                        dial_host_pinned(direct_sa, Some(fp)),
+                    )
+                    .await
+                    {
+                        Ok(Ok(transport)) => DialRaceOutcome::DirectReady {
+                            is_lan: false,
+                            transport,
+                        },
+                        Ok(Err(e)) => DialRaceOutcome::DirectFailed(e),
+                        Err(_) => DialRaceOutcome::DirectFailed(crate::error::OpenUUError::Wan(
+                            "public direct timeout".into(),
+                        )),
+                    }
+                });
+            }
+        } else if !lan_stage_reported {
+            emit_step(&format_progress_status(
+                "lan",
+                "skipped",
+                None,
+                None,
+                "未发现同局域网或 Tailscale 直连地址，进入跨网 P2P 打洞",
+            ));
         }
 
         let mut winner: Option<DialWinner> = None;
         let mut iroh_dial_err: Option<crate::error::OpenUUError> = None;
         let mut last_direct_err: Option<crate::error::OpenUUError> = None;
+        let mut p2p_local_nat = String::from("unknown");
+        let mut p2p_remote_nat = resolved_ticket
+            .as_ref()
+            .map(|t| t.analyze_candidates().nat_type_hint)
+            .unwrap_or_else(|| "unknown".to_string());
 
-        while let Some(joined) = race_set.join_next().await {
+        while let Some(joined) = direct_set.join_next().await {
             let Ok(outcome) = joined else { continue };
             match outcome {
                 DialRaceOutcome::DirectReady { is_lan, transport } => {
+                    emit_step(&format_progress_status(
+                        "lan",
+                        "ok",
+                        None,
+                        None,
+                        if is_lan {
+                            "局域网高速直连已打通"
+                        } else {
+                            "直连通道已打通"
+                        },
+                    ));
                     winner = Some(DialWinner::Direct { is_lan, transport });
                     break;
-                }
-                DialRaceOutcome::IrohReady {
-                    transport,
-                    client_lease,
-                } => {
-                    // Prefer a verified direct connection if both dials are
-                    // already ready. Never hold a working relay for a timeout.
-                    if transport
-                        .link_telemetry()
-                        .is_some_and(|t| t.mode == crate::wan::LinkMode::WanRelay)
-                    {
-                        while let Some(result) = race_set.try_join_next() {
-                            if let Ok(DialRaceOutcome::DirectReady { is_lan, transport }) = result {
-                                winner = Some(DialWinner::Direct { is_lan, transport });
-                                break;
-                            }
-                        }
-                    }
-                    if winner.is_none() {
-                        winner = Some(DialWinner::Iroh {
-                            transport,
-                            client_lease,
-                        });
-                    }
-                    break;
-                }
-                DialRaceOutcome::IrohFailed(e) => {
-                    iroh_dial_err = Some(e);
                 }
                 DialRaceOutcome::DirectFailed(e) => {
                     last_direct_err = Some(e);
                 }
             }
         }
+        direct_set.shutdown().await;
 
-        // Abort and drain every losing task BEFORE starting the single Phase 2 `Hello` handshake.
-        // Any already-completed losing `PendingClientTransport` is dropped here and immediately
-        // closes its QUIC connection with `"race lost"`.
-        race_set.shutdown().await;
+        if winner.is_none() && has_direct_candidates && !lan_stage_reported {
+            emit_step(&format_progress_status(
+                "lan",
+                "failed",
+                None,
+                None,
+                "内网 / 端口直连未响应，进入跨网 P2P 打洞",
+            ));
+        }
+
+        // ====================================================================
+        // Stage 3: Zero-Relay-Bandwidth Standalone P2P Hole-Punch via Coord
+        // Runs for BOTH Free and Pro before ever touching Relay!
+        // ====================================================================
+        let coord_url_for_punch = cur_id.wan_config.coord_url.trim().to_string();
+        let target_ep_hex = ep_addr.id.to_string();
+        let expected_punch_fp = resolved_ticket
+            .as_ref()
+            .map(|t| t.cert_fingerprint.clone())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                matched_trusted
+                    .map(|p| p.cert_fingerprint.clone())
+                    .filter(|s| !s.is_empty())
+            });
+
+        if winner.is_none() && uses_dingpin && !coord_url_for_punch.is_empty() && target_ep_hex.len() == 64 {
+            emit_step(&format_progress_status(
+                "p2p",
+                "active",
+                None,
+                Some(&p2p_remote_nat),
+                "正在探测 NAT 类型并发起跨网 P2P 打洞...",
+            ));
+            let punch_outcome = punch_direct_quic_via_coord_client(
+                &coord_url_for_punch,
+                cur_id.wan_config.allow_insecure_tls,
+                &cur_id,
+                &target_ep_hex,
+                expected_punch_fp,
+                &p2p_remote_nat,
+                |ln, rn, phase| {
+                    let detail = match phase {
+                        "stage1_offer" => "正在与电脑交换实时公网 UDP 候选地址...",
+                        "stage1_punch" => "正在并发发射 P2P UDP 打洞包（Stage 1）...",
+                        "stage2_birthday" => "对称 NAT 穿透中：启动 Stage 2 生日攻击打洞...",
+                        _ => "正在跨网 P2P 打洞...",
+                    };
+                    emit_step(&format_progress_status("p2p", "active", Some(ln), Some(rn), detail));
+                },
+            )
+            .await;
+
+            match punch_outcome {
+                CoordPunchClientOutcome::Connected {
+                    transport,
+                    stage,
+                    local_nat,
+                    remote_nat,
+                } => {
+                    p2p_local_nat = local_nat;
+                    p2p_remote_nat = remote_nat;
+                    emit_step(&format_progress_status(
+                        "p2p",
+                        "ok",
+                        Some(&p2p_local_nat),
+                        Some(&p2p_remote_nat),
+                        if stage == 2 {
+                            "跨网 P2P 打洞成功（Stage 2 对称穿透）"
+                        } else {
+                            "跨网 P2P 打洞成功（零中继直连）"
+                        },
+                    ));
+                    winner = Some(DialWinner::Direct {
+                        is_lan: false,
+                        transport,
+                    });
+                }
+                CoordPunchClientOutcome::Failed {
+                    local_nat,
+                    remote_nat,
+                    host_listening,
+                    reason,
+                } => {
+                    tracing::debug!(
+                        host_listening,
+                        %reason,
+                        %local_nat,
+                        %remote_nat,
+                        "coord standalone P2P punch failed"
+                    );
+                    p2p_local_nat = local_nat;
+                    p2p_remote_nat = remote_nat;
+                    emit_step(&format_progress_status(
+                        "p2p",
+                        "failed",
+                        Some(&p2p_local_nat),
+                        Some(&p2p_remote_nat),
+                        "跨网 P2P 打洞未通",
+                    ));
+                }
+            }
+        }
+
+        // ====================================================================
+        // Stage 4: Managed Relay Fallback (Pro) vs Clear Free Upgrade Gate
+        // ====================================================================
+        let free_blocked_relay = is_free_blocked_by_managed_relay(&cur_id.wan_config, &extra_relays);
+        if winner.is_none() && free_blocked_relay {
+            emit_step(&format_progress_status(
+                "relay",
+                "requires_pro",
+                Some(&p2p_local_nat),
+                Some(&p2p_remote_nat),
+                "局域网与 P2P 打洞均未打通，跨网中继需要 Pro 权益",
+            ));
+            emit_step(&format!(
+                "connect failed: relay_requires_pro|local_nat={p2p_local_nat}|remote_nat={p2p_remote_nat}"
+            ));
+            return;
+        }
+
+        let can_launch_iroh = winner.is_none() && (!direct_only || ep_addr.ip_addrs().next().is_some());
+        if can_launch_iroh {
+            emit_step(&format_progress_status(
+                "relay",
+                "active",
+                Some(&p2p_local_nat),
+                Some(&p2p_remote_nat),
+                if direct_only {
+                    "正在尝试备用 P2P 穿透路径..."
+                } else {
+                    "P2P 直连受限，正在切换云端高速中继通道..."
+                },
+            ));
+            match acquire_shared_iroh_for_client(&shared_iroh, &identity_arc).await {
+                Ok((client_ep, client_lease)) => {
+                    match tokio::time::timeout(
+                        first_dial_timeout,
+                        dial_iroh_with_progress(&client_ep, ep_addr.clone(), |step| {
+                            emit_step(&format_progress_status(
+                                "relay",
+                                "active",
+                                Some(&p2p_local_nat),
+                                Some(&p2p_remote_nat),
+                                step,
+                            ));
+                        }),
+                    )
+                    .await
+                    {
+                        Ok(Ok(transport)) => {
+                            emit_step(&format_progress_status(
+                                "relay",
+                                "ok",
+                                Some(&p2p_local_nat),
+                                Some(&p2p_remote_nat),
+                                "云端高速中继通道已建立",
+                            ));
+                            winner = Some(DialWinner::Iroh {
+                                transport,
+                                client_lease,
+                            });
+                        }
+                        Ok(Err(e)) => {
+                            iroh_dial_err = Some(e);
+                        }
+                        Err(_) => {
+                            iroh_dial_err = Some(crate::error::OpenUUError::Wan(
+                                "连接超时：双方中继或直连 UDP 不可达".into(),
+                            ));
+                        }
+                    }
+                }
+                Err(e) => {
+                    iroh_dial_err = Some(e);
+                }
+            }
+        }
 
         if !is_current() {
             drop(winner);
@@ -4401,7 +4934,9 @@ unsafe fn openuu_connect_smart_inner(
                         let relays: Vec<String> =
                             ep_addr.relay_urls().map(|u| u.to_string()).collect();
                         let direct_cnt = ep_addr.ip_addrs().count();
-                        if relays.is_empty() {
+                        if !direct_only && !relays.is_empty() && cur_id.wan_config.relay_auth_token.trim().is_empty() && free_blocked_relay {
+                            format!("relay_requires_pro|local_nat={p2p_local_nat}|remote_nat={p2p_remote_nat}")
+                        } else if relays.is_empty() {
                             format!("{e}（无中继地址，候选直连IP={direct_cnt}）")
                         } else {
                             format!(
@@ -5275,6 +5810,102 @@ unsafe fn diagnose_target(
                 }
             }
 
+            // 3.5 Standalone zero-media P2P hole-punch via coord before falling back to relay
+            let coord_url_diag = cur_id.wan_config.coord_url.trim().to_string();
+            let target_ep_diag = ep_addr.id.to_string();
+            let mut diag_local_nat: Option<String> = None;
+            let mut diag_remote_nat: Option<String> = None;
+            if !coord_url_diag.is_empty() && target_ep_diag.len() == 64 {
+                emit_step("stage:path");
+                let expected_fp_diag = resolved_ticket
+                    .as_ref()
+                    .map(|t| t.cert_fingerprint.clone())
+                    .filter(|s| !s.is_empty());
+                let fallback_rn = resolved_ticket
+                    .as_ref()
+                    .map(|t| t.analyze_candidates().nat_type_hint)
+                    .unwrap_or_else(|| "unknown".to_string());
+                match punch_direct_quic_via_coord_client(
+                    &coord_url_diag,
+                    cur_id.wan_config.allow_insecure_tls,
+                    &cur_id,
+                    &target_ep_diag,
+                    expected_fp_diag,
+                    &fallback_rn,
+                    |_, _, _| {},
+                )
+                .await
+                {
+                    CoordPunchClientOutcome::Connected {
+                        transport,
+                        local_nat,
+                        remote_nat,
+                        ..
+                    } => {
+                        if let Ok(Ok((session, _ch, ack, _, _))) = tokio::time::timeout(
+                            CLIENT_HANDSHAKE_TIMEOUT,
+                            transport.handshake_with_options(&cur_id, &pin_owned, true),
+                        )
+                        .await
+                        {
+                            if !is_current() {
+                                session.close();
+                                return;
+                            }
+                            let hs_ms = t_dial_start.elapsed().as_millis().min(99999) as u32;
+                            let mut report = session
+                                .run_link_diagnostics(
+                                    false,
+                                    hs_ms,
+                                    &ack.device_name,
+                                    &ack.os,
+                                    proven_same_lan,
+                                    |step| emit_step(step),
+                                )
+                                .await;
+                            if report.remote_nat_type.is_empty() || report.remote_nat_type == "unknown" {
+                                report.remote_nat_type = remote_nat;
+                            }
+                            enrich_diag_report(&mut report, Some(&local_nat), resolved_ticket.as_ref());
+                            session.close();
+                            if is_current() {
+                                emit_diag_report(on_result, ctx, report);
+                            }
+                            return;
+                        }
+                    }
+                    CoordPunchClientOutcome::Failed {
+                        local_nat,
+                        remote_nat,
+                        ..
+                    } => {
+                        diag_local_nat = Some(local_nat);
+                        diag_remote_nat = Some(remote_nat);
+                    }
+                }
+            }
+
+            if is_free_blocked_by_managed_relay(&cur_id.wan_config, &extra_relays) {
+                if is_current() {
+                    let local_env = crate::wan::detect_local_network_env();
+                    let mut rep = LinkDiagReport {
+                        ok: false,
+                        error: "relay_requires_pro: 局域网与跨网 P2P 打洞均未通，需升级 Pro 开启云端高速中继（或开启 Tailscale 直连）".to_string(),
+                        local_has_ipv6: local_env.has_global_ipv6,
+                        local_tun_detected: local_env.tun_detected,
+                        local_tun_interface: local_env.tun_interface,
+                        local_proxy_detected: local_env.proxy_detected,
+                        local_proxy_detail: local_env.proxy_detail,
+                        local_nat_type: diag_local_nat.unwrap_or_else(|| "unknown".to_string()),
+                        remote_nat_type: diag_remote_nat.unwrap_or_else(|| "unknown".to_string()),
+                        ..LinkDiagReport::default()
+                    };
+                    enrich_diag_report(&mut rep, None, resolved_ticket.as_ref());
+                    emit_diag_report(on_result, ctx, rep);
+                }
+                return;
+            }
+
             if direct_only && ep_addr.ip_addrs().next().is_none() {
                 emit_fail(
                     resolved_ticket.as_ref(),
@@ -5383,6 +6014,12 @@ pub unsafe extern "C" fn openuu_notify_network_change(rt: *mut OpenUURuntime) {
         return;
     }
     let rt = &*rt;
+    // Flush stale mDNS LAN cache immediately so Wi-Fi -> 5G transitions never hit dead LAN IPs.
+    if let Ok(disc_guard) = rt.discovery.lock() {
+        if let Some(d) = disc_guard.as_ref() {
+            d.clear_peers();
+        }
+    }
     let now = Instant::now();
     let shared = Arc::clone(&rt.shared_iroh);
     if !shared.network_change.send_if_modified(|last| {
@@ -6376,6 +7013,14 @@ pub unsafe extern "C" fn openuu_adb_pair_json(
     pairing_port: u16,
     pairing_code: *const c_char,
 ) -> *mut c_char {
+    #[cfg(not(feature = "adb"))]
+    {
+        let _ = (host, pairing_port, pairing_code);
+        return CString::new(r#"{"ok":false,"guid":"","error":"adb disabled in native build"}"#)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut());
+    }
+    #[cfg(feature = "adb")]
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let host_str = if host.is_null() {
             "127.0.0.1".to_string()
@@ -6418,6 +7063,14 @@ pub unsafe extern "C" fn openuu_adb_exec_shell_json(
     connect_port: u16,
     shell_cmd: *const c_char,
 ) -> *mut c_char {
+    #[cfg(not(feature = "adb"))]
+    {
+        let _ = (host, connect_port, shell_cmd);
+        return CString::new(r#"{"ok":false,"output":"","error":"adb disabled in native build"}"#)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut());
+    }
+    #[cfg(feature = "adb")]
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let host_str = if host.is_null() {
             "127.0.0.1".to_string()
@@ -8858,5 +9511,89 @@ mod tests {
         drop(lease);
         refresh_or_reset_shared_iroh(&shared, Some(now)).await;
         assert!(ep.is_closed());
+    }
+
+    #[test]
+    fn ffi_cloud_config_and_ed25519_verify_and_runtime_relay_auth() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+
+        let raw_cfg = openuu_get_cloud_config_json();
+        assert!(!raw_cfg.is_null());
+        let cfg_str = unsafe { CStr::from_ptr(raw_cfg).to_str().unwrap().to_owned() };
+        unsafe { openuu_free_string(raw_cfg) };
+        let parsed: serde_json::Value = serde_json::from_str(&cfg_str).unwrap();
+        assert!(parsed.get("cloud_url").is_some());
+        assert!(parsed.get("cloud_entitlement_pubkey").is_some());
+
+        // Ed25519 sign + verify FFI
+        let secret = iroh::SecretKey::from_bytes(&[7u8; 32]);
+        let pk_b64 = URL_SAFE_NO_PAD.encode(secret.public().as_bytes());
+        let payload_b64 = URL_SAFE_NO_PAD.encode(br#"{"plan":"pro","user_id":"usr_1"}"#);
+        let sig = secret.sign(payload_b64.as_bytes());
+        let sig_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes());
+
+        let c_pk = CString::new(pk_b64).unwrap();
+        let c_payload = CString::new(payload_b64).unwrap();
+        let c_sig = CString::new(sig_b64).unwrap();
+        let c_tampered = CString::new("eyJwbGFuIjoicHJvIn0").unwrap();
+        let c_bad = CString::new("not-valid-key").unwrap();
+
+        unsafe {
+            assert_eq!(openuu_verify_ed25519_b64(c_pk.as_ptr(), c_payload.as_ptr(), c_sig.as_ptr()), 1);
+            assert_eq!(openuu_verify_ed25519_b64(c_pk.as_ptr(), c_tampered.as_ptr(), c_sig.as_ptr()), 0);
+            assert_eq!(openuu_verify_ed25519_b64(c_bad.as_ptr(), c_payload.as_ptr(), c_sig.as_ptr()), -3);
+        }
+
+        // Runtime relay auth hot-update FFI
+        let dir = tempfile::tempdir().unwrap();
+        let c_name = CString::new("Test Host").unwrap();
+        let c_dir = CString::new(dir.path().to_str().unwrap()).unwrap();
+        let rt = unsafe { openuu_runtime_create_with_dir(c_name.as_ptr(), c_dir.as_ptr()) };
+        assert!(!rt.is_null());
+        let auth_json = CString::new(
+            r#"{"coord_url":"https://coord.code1024.cc","relay_url":"https://pro-relay.code1024.cc","relay_auth_token":"rt1.abc.def","relay_profile":"pro"}"#,
+        )
+        .unwrap();
+        unsafe {
+            assert_eq!(openuu_set_runtime_relay_auth_json(rt, auth_json.as_ptr()), 0);
+            openuu_runtime_destroy(rt);
+        }
+    }
+
+    #[test]
+    fn free_managed_relay_gate_and_progress_protocol() {
+        let managed = WanConfig::default();
+        let managed_relays = parse_custom_relay_urls(&managed.relay_url);
+        if !managed_relays.is_empty() {
+            let free_cfg = WanConfig {
+                relay_auth_token: String::new(),
+                direct_only_no_relay: false,
+                ..managed.clone()
+            };
+            assert!(is_free_blocked_by_managed_relay(&free_cfg, &managed_relays));
+
+            let pro_cfg = WanConfig {
+                relay_auth_token: "rlt_pro_lease_token".to_string(),
+                direct_only_no_relay: false,
+                ..managed.clone()
+            };
+            assert!(!is_free_blocked_by_managed_relay(&pro_cfg, &managed_relays));
+
+            let custom_relays = parse_custom_relay_urls("https://selfhosted.example.com");
+            assert!(!is_free_blocked_by_managed_relay(&free_cfg, &custom_relays));
+        }
+
+        let line = format_progress_status(
+            "relay",
+            "requires_pro",
+            Some("cone"),
+            Some("symmetric"),
+            "需要 Pro 中继",
+        );
+        assert_eq!(
+            line,
+            "progress|stage=relay|state=requires_pro|local_nat=cone|remote_nat=symmetric|detail=需要 Pro 中继"
+        );
     }
 }

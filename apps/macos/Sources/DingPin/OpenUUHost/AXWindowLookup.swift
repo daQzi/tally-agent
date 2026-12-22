@@ -232,7 +232,11 @@ enum AXWindowLookup {
     @MainActor
     static func activateRunningApplication(_ pid: pid_t) {
         if let running = NSRunningApplication(processIdentifier: pid) {
+            if running.isHidden {
+                running.unhide()
+            }
             if #available(macOS 14.0, *) {
+                NSApp?.yieldActivation(to: running)
                 _ = running.activate(options: [.activateAllWindows])
             } else {
                 _ = running.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
@@ -324,6 +328,23 @@ enum AXWindowLookup {
             return abs(f.minX - frame.minX) < 3 && abs(f.minY - frame.minY) < 3 &&
                 abs(f.width - frame.width) < 3 && abs(f.height - frame.height) < 3
         }
+    }
+
+    /// Resolves the best AX window of `pid` for jump-back: prefers a window whose title contains
+    /// `preferredTitle`, else the focused/main standard window, else the first standard window.
+    static func preferredWindow(pid: pid_t, preferredTitle: String? = nil) -> AXUIElement? {
+        let list = allWindows(pid: pid)
+        guard !list.isEmpty else { return nil }
+        if let hint = preferredTitle?.trimmingCharacters(in: .whitespacesAndNewlines), hint.count >= 2 {
+            if let titleHit = list.first(where: { (title(of: $0) ?? "").localizedCaseInsensitiveContains(hint) }) {
+                return titleHit
+            }
+        }
+        if let focusedOrMainID = focusedOrMainWindowID(pid: pid),
+           let focused = list.first(where: { windowID(of: $0) == focusedOrMainID }) {
+            return focused
+        }
+        return list.first(where: { isStandardOrDialogWindow($0) }) ?? list.first
     }
 
     @discardableResult

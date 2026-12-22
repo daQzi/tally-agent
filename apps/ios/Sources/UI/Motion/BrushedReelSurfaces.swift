@@ -7,7 +7,7 @@ struct BrushedReelBackdrop: View {
 
     var body: some View {
         let p = isDark ? Reel.dark : Reel.light
-        LinearGradient(colors: [p.plateTop, p.plateMid], startPoint: .top, endPoint: .bottom)
+        p.plateTop
             .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
@@ -16,7 +16,7 @@ struct EngravedLine: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let p = scheme == .dark ? Reel.dark : Reel.light
-        Rectangle().fill(p.engraveDark.opacity(0.75))
+        Rectangle().fill(p.hairlineSoft)
             .frame(height: 0.5).allowsHitTesting(false).accessibilityHidden(true)
     }
 }
@@ -25,12 +25,10 @@ struct ReelPlate: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let p = scheme == .dark ? Reel.dark : Reel.light
-        let fill = scheme == .dark
-            ? Color(.sRGB, red: 0.086, green: 0.106, blue: 0.149, opacity: 1)
-            : Color.white
         let shape = RoundedRectangle(cornerRadius: Reel.plateRadius, style: .continuous)
-        shape.fill(fill)
-            .overlay(shape.strokeBorder(p.engraveDark.opacity(scheme == .dark ? 0.9 : 0.85), lineWidth: 0.75))
+        shape.fill(p.surface)
+            .overlay(shape.strokeBorder(p.engraveDark, lineWidth: 0.5))
+            .shadow(color: Color.black.opacity(scheme == .dark ? 0 : 0.04), radius: 14, y: 5)
             .allowsHitTesting(false)
     }
 }
@@ -41,18 +39,12 @@ struct ReelKnob: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let p = scheme == .dark ? Reel.dark : Reel.light
-        let fill = scheme == .dark
-            ? Color(.sRGB, red: 0.122, green: 0.149, blue: 0.212, opacity: 1)
-            : Color.white
-        let accent = scheme == .dark
-            ? Color(.sRGB, red: 0.376, green: 0.647, blue: 0.980, opacity: 1)
-            : Color(.sRGB, red: 0.145, green: 0.388, blue: 0.922, opacity: 1)
         Circle()
-            .fill(pressed ? p.plateBottom : fill)
+            .fill(pressed ? p.well : p.surface)
             .overlay {
-                Circle().strokeBorder(selected ? accent : p.engraveDark, lineWidth: selected ? 1.5 : 0.75)
+                Circle().strokeBorder(selected ? p.ink : p.engraveDark, lineWidth: selected ? 1.2 : 0.6)
             }
-            .shadow(color: Color.black.opacity(pressed || scheme == .dark ? 0 : 0.05), radius: 1.5, y: 0.75)
+            .shadow(color: Color.black.opacity(pressed || scheme == .dark ? 0 : 0.04), radius: 4, y: 1.5)
             .allowsHitTesting(false).accessibilityHidden(true)
     }
 }

@@ -37,6 +37,7 @@ public sealed partial class RemoteHostController : IDisposable
     private readonly ListenEngine _listenEngine;
 
     private DingPinTransportBridge? _bridge;
+    private RelayTokenResponse? _pendingCloudRelayToken;
     private Timer? _identityPollTimer;
     private CancellationTokenSource? _streamCts;
     private WinMediaBridge.AudioLoopbackCallback? _pinnedAudioCb;
@@ -114,6 +115,7 @@ public sealed partial class RemoteHostController : IDisposable
     public ushort BoundPort { get; private set; }
     public string PairingFingerprint { get; private set; } = string.Empty;
     public string DeviceId { get; private set; } = string.Empty;
+    public string EndpointId { get; private set; } = string.Empty;
     public string DeviceCode { get; private set; } = string.Empty;
     public string FormattedCode { get; private set; } = "—";
     public string AccessPin { get; private set; } = string.Empty;
@@ -121,7 +123,7 @@ public sealed partial class RemoteHostController : IDisposable
     public string StatusText { get; private set; } = L10nService.Instance["common.idle"];
 
     public static string BuildPairingUri(string deviceId, string fingerprint, string code, string pin, string lan, string tailscale,
-        ushort port, bool allowDingPin, bool allowTailscale)
+        ushort port, bool allowDingPin, bool allowTailscale, string bindingCode = "")
     {
         if (port == 0) return string.Empty;
         if (!allowDingPin) lan = string.Empty;
@@ -140,6 +142,7 @@ public sealed partial class RemoteHostController : IDisposable
             ["ts"] = tailscale,
             ["name"] = Environment.MachineName,
             ["port"] = port.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["bc"] = bindingCode ?? string.Empty,
         };
         return "tally://connect?" + string.Join("&", values.Where(kv => kv.Value.Length > 0)
             .Select(kv => $"{kv.Key}={Uri.EscapeDataString(kv.Value)}"));
@@ -207,6 +210,13 @@ public sealed partial class RemoteHostController : IDisposable
 
         LanIp = DetectBestLanIpv4();
         AccessPin = _settings.Current.SavedAccessPin;
+
+        // Push runtime relay ticket and cloud verification credentials BEFORE StartHost
+        // so iroh authenticates against tally-relay immediately and can verify sgt_... zero-QR grants.
+        if (_pendingCloudRelayToken != null || !string.IsNullOrEmpty(_pendingCloudBearerToken))
+        {
+            _bridge.ApplyRuntimeRelayAuth(_pendingCloudRelayToken, _pendingCloudUrl, _pendingCloudBearerToken);
+        }
 
         var started = _bridge.StartHost(39481, AccessPin, allowDingPin, allowTailscale)
             ?? _bridge.StartHost(0, AccessPin, allowDingPin, allowTailscale);
@@ -355,9 +365,10 @@ public sealed partial class RemoteHostController : IDisposable
             var snap = JsonSerializer.Deserialize<TransportIdentitySnapshot>(json);
             if (snap == null) return;
             var formatted = string.IsNullOrWhiteSpace(snap.FormattedCode) ? snap.DeviceCode : snap.FormattedCode;
-            if (DeviceId == snap.DeviceId && PairingFingerprint == snap.CertFingerprint &&
+            if (DeviceId == snap.DeviceId && EndpointId == snap.EndpointId && PairingFingerprint == snap.CertFingerprint &&
                 DeviceCode == snap.DeviceCode && FormattedCode == formatted) return;
             DeviceId = snap.DeviceId;
+            EndpointId = snap.EndpointId;
             PairingFingerprint = snap.CertFingerprint;
             DeviceCode = snap.DeviceCode;
             FormattedCode = formatted;
@@ -692,6 +703,35 @@ public sealed partial class RemoteHostController : IDisposable
                 HandleDingPinExtension(evt.Kind ?? string.Empty, evt.PayloadJson ?? "{}");
                 break;
         }
+    }
+
+    private string _pendingCloudUrl = string.Empty;
+    private string _pendingCloudBearerToken = string.Empty;
+
+    public void ApplyCloudAuthContext(string cloudUrl, string accessToken)
+    {
+        _pendingCloudUrl = cloudUrl ?? string.Empty;
+        _pendingCloudBearerToken = accessToken ?? string.Empty;
+        _bridge?.ApplyRuntimeRelayAuth(_pendingCloudRelayToken, _pendingCloudUrl, _pendingCloudBearerToken);
+    }
+
+    public void ApplyCloudRelayAuth(RelayTokenResponse? token)
+    {
+        var previousTicket = _pendingCloudRelayToken?.RelayAuthToken ?? string.Empty;
+        var nextTicket = token?.RelayAuthToken ?? string.Empty;
+        _pendingCloudRelayToken = token;
+        _bridge?.ApplyRuntimeRelayAuth(token, _pendingCloudUrl, _pendingCloudBearerToken);
+        if (IsRunning && !IsClientConnected && !string.Equals(previousTicket, nextTicket, StringComparison.Ordinal))
+        {
+            StopHost();
+            StartHost();
+        }
+    }
+
+    public void PushLiveQATeleprompter(LiveQATeleprompterEvent evt)
+    {
+        if (!IsClientConnected || _bridge == null) return;
+        SendExt("live_qa_teleprompter", evt);
     }
 
     private long _previewStarted;

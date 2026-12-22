@@ -23,33 +23,31 @@ internal fun BrushedReelBackdrop(modifier: Modifier, isDark: Boolean) {
 
 internal fun Modifier.brushedReel(isDark: Boolean): Modifier = drawWithCache {
     val p = if (isDark) BrushedReelTokens.dark else BrushedReelTokens.light
-    val bg = Brush.verticalGradient(listOf(p.plateTop, p.plateMid))
     onDrawBehind {
-        drawRect(bg)
+        drawRect(p.plateTop)
     }
 }
 
 internal fun Modifier.engravedLine(isDark: Boolean): Modifier = subtleEngravedLine(isDark, alpha = 1f)
 
-internal fun Modifier.subtleEngravedLine(isDark: Boolean, alpha: Float = 0.55f): Modifier = drawWithCache {
+internal fun Modifier.subtleEngravedLine(isDark: Boolean, alpha: Float = 0.7f): Modifier = drawWithCache {
     val p = if (isDark) BrushedReelTokens.dark else BrushedReelTokens.light
-    val line = Size(size.width, 0.75.dp.toPx())
+    val line = Size(size.width, 0.6.dp.toPx())
     onDrawBehind {
-        drawRect(p.engraveDark.copy(alpha = alpha), size = line)
+        drawRect(p.hairlineSoft.copy(alpha = alpha), size = line)
     }
 }
 
 internal fun reelPlateBorder(isDark: Boolean): BorderStroke {
     val p = if (isDark) BrushedReelTokens.dark else BrushedReelTokens.light
-    return BorderStroke(0.8.dp, p.engraveDark.copy(alpha = if (isDark) 0.9f else 0.85f))
+    return BorderStroke(0.6.dp, p.engraveDark)
 }
 
 internal fun Modifier.reelKnob(isDark: Boolean, selected: Boolean = false): Modifier = drawWithCache {
     val p = if (isDark) BrushedReelTokens.dark else BrushedReelTokens.light
-    val fill = if (isDark) Color(0xFF1F2636) else Color(0xFFFFFFFF)
-    val accent = if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
-    val ringColor = if (selected) accent else p.engraveDark
-    val ringWidth = (if (selected) 1.5.dp else 0.75.dp).toPx()
+    val fill = p.surface
+    val ringColor = if (selected) p.ink else p.engraveDark
+    val ringWidth = (if (selected) 1.2.dp else 0.6.dp).toPx()
     onDrawBehind {
         val radius = (size.minDimension / 2f).coerceAtLeast(0f)
         drawCircle(fill, radius)

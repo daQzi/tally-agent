@@ -27,22 +27,27 @@ public enum HotkeyAction: String, CaseIterable, Codable, Sendable, Identifiable 
         }
     }
 
+    /// Streamlined user-facing global shortcuts (legacy window-pinning shortcuts are hidden).
+    public static var activeShortcutCases: [HotkeyAction] {
+        [.toggleListenHUD, .toggleClothesline, .toggleStealth]
+    }
+
     public var displayTitle: String {
         switch self {
         case .pinPicker:
-            return "新建关注"
+            return "打开 Tally 主页"
         case .gridAlign:
-            return "桌面预览对齐网格"
+            return "保留项"
         case .toggleVisibility:
-            return "隐藏 / 显示全部预览"
+            return "显示 / 隐藏悬浮胶囊"
         case .toggleStealth:
             return "切换共享屏幕隐身"
         case .toggleEdgeDock:
-            return "全部靠边 / 切换侧边栏"
+            return "保留项"
         case .toggleListenHUD:
-            return "打开语音对话或新建会议纪要"
+            return "一键开启 / 展开会议总结"
         case .toggleClothesline:
-            return "收起 / 展开侧边栏"
+            return "一键开启实时解答（隐身提词）"
         }
     }
 }

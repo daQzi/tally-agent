@@ -104,37 +104,92 @@ impl ServerCertVerifier for PinnedOrTofuVerifier {
     }
 }
 
-/// Low-latency LAN QUIC profile (safe 1200-byte initial MTU for WireGuard/Tailscale/IPv6 compatibility).
+/// Low-latency LAN QUIC profile using BBR congestion control, tight anti-Bufferbloat windows,
+/// and automatic PMTUD starting at 1350 bytes for minimal LAN frame fragmentation.
 pub(crate) fn lan_transport_config() -> Arc<TransportConfig> {
     let mut cfg = TransportConfig::default();
     cfg.keep_alive_interval(Some(Duration::from_secs(2)));
     cfg.max_idle_timeout(Some(Duration::from_secs(8).try_into().unwrap()));
-    cfg.stream_receive_window(VarInt::from_u32(16 * 1024 * 1024));
-    cfg.receive_window(VarInt::from_u32(32 * 1024 * 1024));
-    cfg.send_window(32 * 1024 * 1024);
+    cfg.stream_receive_window(VarInt::from_u32(2 * 1024 * 1024));
+    cfg.receive_window(VarInt::from_u32(3 * 1024 * 1024));
+    cfg.send_window(1536 * 1024);
     cfg.initial_rtt(Duration::from_millis(4));
-    cfg.initial_mtu(1200);
+    cfg.initial_mtu(1350);
     cfg.min_mtu(1200);
-    cfg.mtu_discovery_config(None);
-    let mut cubic = quinn::congestion::CubicConfig::default();
-    cubic.initial_window(2 * 1024 * 1024);
-    cfg.congestion_controller_factory(Arc::new(cubic));
+    cfg.mtu_discovery_config(Some(quinn::MtuDiscoveryConfig::default()));
+    let mut bbr = quinn::congestion::BbrConfig::default();
+    bbr.initial_window(512 * 1024);
+    cfg.congestion_controller_factory(Arc::new(bbr));
     Arc::new(cfg)
 }
 
-/// WAN / Public IPv6 / DDNS QUIC profile: avoids 2 MiB initial burst that causes ISP router Bufferbloat.
+/// WAN / Public IPv6 / P2P / Tailscale direct QUIC profile using BBR congestion control,
+/// tight anti-Bufferbloat send window (768 KiB), and safe PMTUD from 1200 bytes.
 pub(crate) fn wan_transport_config() -> Arc<TransportConfig> {
     let mut cfg = TransportConfig::default();
     cfg.keep_alive_interval(Some(Duration::from_secs(4)));
     cfg.max_idle_timeout(Some(Duration::from_secs(20).try_into().unwrap()));
-    cfg.stream_receive_window(VarInt::from_u32(8 * 1024 * 1024));
-    cfg.receive_window(VarInt::from_u32(16 * 1024 * 1024));
-    cfg.send_window(16 * 1024 * 1024);
-    cfg.initial_rtt(Duration::from_millis(40));
+    cfg.stream_receive_window(VarInt::from_u32(1024 * 1024));
+    cfg.receive_window(VarInt::from_u32(2 * 1024 * 1024));
+    cfg.send_window(768 * 1024);
+    cfg.initial_rtt(Duration::from_millis(25));
     cfg.initial_mtu(1200);
     cfg.min_mtu(1200);
-    cfg.mtu_discovery_config(None);
+    cfg.mtu_discovery_config(Some(quinn::MtuDiscoveryConfig::default()));
+    cfg.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
     Arc::new(cfg)
+}
+
+/// Tunes a UDP socket for real-time interactive remote desktop streaming:
+/// - Enlarges kernel send/recv buffers (`2 MiB -> 1 MiB -> 512 KiB`) to eliminate UDP tail drops on IDR bursts.
+/// - Marks DSCP AF41 (`0x88`, ECN=0) so Wi-Fi WMM maps packets into `AC_VI` (Video queue).
+pub(crate) fn configure_low_latency_udp_socket(
+    sock: &socket2::SockRef<'_>,
+    is_ipv6: bool,
+    mark_dscp: bool,
+) {
+    for size in [2 * 1024 * 1024usize, 1024 * 1024, 512 * 1024] {
+        if sock.set_send_buffer_size(size).is_ok() {
+            break;
+        }
+    }
+    for size in [2 * 1024 * 1024usize, 1024 * 1024, 512 * 1024] {
+        if sock.set_recv_buffer_size(size).is_ok() {
+            break;
+        }
+    }
+    if mark_dscp {
+        const DSCP_AF41_TOS: u32 = 0x88;
+        if !is_ipv6 {
+            let _ = sock.set_tos(DSCP_AF41_TOS);
+        } else {
+            #[cfg(any(
+                target_os = "android",
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "freebsd",
+                target_os = "netbsd",
+                target_os = "openbsd",
+                target_os = "dragonfly"
+            ))]
+            {
+                let _ = sock.set_tclass_v6(DSCP_AF41_TOS);
+            }
+            let _ = sock.set_tos(DSCP_AF41_TOS);
+        }
+    }
+}
+
+fn bind_tuned_udp(bind_addr: SocketAddr, mark_dscp: bool) -> std::io::Result<UdpSocket> {
+    let sock = socket2::Socket::new(
+        socket2::Domain::for_address(bind_addr),
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    sock.set_nonblocking(true)?;
+    configure_low_latency_udp_socket(&socket2::SockRef::from(&sock), bind_addr.is_ipv6(), mark_dscp);
+    sock.bind(&bind_addr.into())?;
+    Ok(sock.into())
 }
 
 // ============================================================================
@@ -374,11 +429,16 @@ impl SessionBackend {
 }
 
 impl BackendSendStream {
-    // Iroh multiplexes control, audio, video (default priority 0) and file
-    // transfers over the same connection, including during path migration.
-    fn set_iroh_priority(&self, priority: i32) {
-        if let Self::Iroh(s) = self {
-            let _ = s.set_priority(priority);
+    // Prioritize interactive control (+10) and audio (+5) ahead of video (0) and
+    // bulk file blobs (-5) on BOTH Direct Quinn and WAN/Relay Iroh connections.
+    fn set_priority(&self, priority: i32) {
+        match self {
+            Self::Quinn(s) => {
+                let _ = s.set_priority(priority);
+            }
+            Self::Iroh(s) => {
+                let _ = s.set_priority(priority);
+            }
         }
     }
 
@@ -978,12 +1038,13 @@ impl PeerSession {
             ..HostDiagSnapshot::default()
         };
 
-        if let Some((dt, first_resp)) = self
+        if let Some((warmup_dt, first_resp)) = self
             .send_single_diag_probe(64, Duration::from_millis(950))
             .await
         {
             probe_supported = true;
-            rtt_samples_ms.push(dt.as_secs_f64() * 1000.0);
+            // First probe wakes Wi-Fi power-save radio, ARP/NDP, and QUIC ACK pacing; keep it
+            // only as a fallback if all subsequent steady-state probes fail.
             if !first_resp.host_name.is_empty() {
                 host_meta.host_name = first_resp.host_name;
             }
@@ -1008,8 +1069,12 @@ impl PeerSession {
             host_meta.host_proxy_detected = first_resp.host_proxy_detected;
             host_meta.host_proxy_detail = first_resp.host_proxy_detail;
 
-            for _ in 0..9 {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+            let probe_interval_ms = match latency_mode {
+                LinkMode::Lan | LinkMode::WanDirect | LinkMode::Tailscale => 25,
+                LinkMode::WanRelay => 50,
+            };
+            for _ in 0..10 {
+                tokio::time::sleep(Duration::from_millis(probe_interval_ms)).await;
                 total_probes_sent += 1;
                 if let Some((d, response)) = self
                     .send_single_diag_probe(64, Duration::from_millis(900))
@@ -1022,6 +1087,9 @@ impl PeerSession {
                 } else {
                     timed_out_probes += 1;
                 }
+            }
+            if rtt_samples_ms.is_empty() {
+                rtt_samples_ms.push(warmup_dt.as_secs_f64() * 1000.0);
             }
         } else {
             // Backward-compatible fallback for older v0.8.0-v0.8.3 Hosts without DiagProbeReq
@@ -1063,15 +1131,31 @@ impl PeerSession {
 
             // Diagnostic replies share the high-priority control stream. On a
             // live relay keep the probe small and skip the confirmation burst.
+            let bw_mode = self.link_telemetry().mode;
             let live_relay = is_live_session
                 && host_meta.active_streams > 0
-                && self.link_telemetry().mode == LinkMode::WanRelay;
+                && bw_mode == LinkMode::WanRelay;
             let chunk = if live_relay { 16 * 1024 } else { 128 * 1024 };
             let (bytes1, dt1) = run_pipelined_burst(Arc::clone(self), 2, chunk).await;
             let mut best_mbps = burst_mbps(bytes1, dt1);
 
-            if !is_live_session && bytes1 >= 200_000 && dt1 < Duration::from_millis(80) {
-                // Fast LAN / Fiber P2P: run a 4 x 384 KiB (1.5 MiB) burst so high-speed links saturate accurately
+            let prelim_avg_rtt_ms = if rtt_samples_ms.is_empty() {
+                self.link_telemetry().rtt_ms as f64
+            } else {
+                rtt_samples_ms.iter().sum::<f64>() / (rtt_samples_ms.len() as f64)
+            };
+            let force_high_speed_burst = !is_live_session
+                && (bw_mode == LinkMode::Lan
+                    || (matches!(bw_mode, LinkMode::WanDirect | LinkMode::Tailscale)
+                        && prelim_avg_rtt_ms > 0.0
+                        && prelim_avg_rtt_ms < 40.0));
+
+            if !is_live_session
+                && ((force_high_speed_burst && bytes1 >= 128_000)
+                    || (bytes1 >= 200_000 && dt1 < Duration::from_millis(80)))
+            {
+                // Fast LAN / Low-RTT Direct P2P / Tailscale: always run 4 x 384 KiB (1.5 MiB) burst
+                // so QUIC congestion window opens past slow-start and reflects real link capacity.
                 let (bytes2, dt2) = run_pipelined_burst(Arc::clone(self), 4, 393_216).await;
                 best_mbps = best_mbps.max(burst_mbps(bytes2, dt2));
             } else if !live_relay && bytes1 >= 200_000 && dt1 < Duration::from_millis(340) {
@@ -1341,7 +1425,7 @@ impl PeerSession {
         } else {
             self.backend.open_uni().await?
         };
-        stream.set_iroh_priority(-1);
+        stream.set_priority(-5);
         let mut header =
             Vec::with_capacity(1 + 4 + 4 + 4 + 2 + blob_bytes.len() + 2 + name_bytes.len() + 8);
         header.push(StreamType::Blob as u8);
@@ -1437,6 +1521,19 @@ pub fn bind_host_endpoint(identity: &DeviceIdentity, bind_addr: SocketAddr) -> R
         }
     }
 
+    if let Ok(sock) = bind_tuned_udp(bind_addr, true) {
+        if let Some(runtime) = quinn::default_runtime() {
+            if let Ok(ep) = Endpoint::new(
+                EndpointConfig::default(),
+                Some(server_config.clone()),
+                sock,
+                runtime,
+            ) {
+                return Ok(ep);
+            }
+        }
+    }
+
     let endpoint = Endpoint::server(server_config, bind_addr)?;
     Ok(endpoint)
 }
@@ -1449,6 +1546,7 @@ fn bind_dual_stack_udp(port: u16) -> std::io::Result<UdpSocket> {
     )?;
     sock.set_only_v6(false)?;
     sock.set_nonblocking(true)?;
+    configure_low_latency_udp_socket(&socket2::SockRef::from(&sock), true, true);
     let addr = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port);
     sock.bind(&addr.into())?;
     Ok(sock.into())
@@ -1519,6 +1617,17 @@ pub async fn accept_quinn_incoming_handshake(
         debug!("quinn incoming aborted before handshake: {e}");
         OpenUUError::PreHandshakeClosed(format!("{e}"))
     })?;
+    accept_quinn_connection_handshake(conn, host_identity, expected_pin, limiter).await
+}
+
+/// Complete the OpenUU `Hello` handshake for an already-connected Quinn `Connection`
+/// (used by both standard LAN/Direct accept and coord-signaled P2P hole-punched sockets).
+pub async fn accept_quinn_connection_handshake(
+    conn: Connection,
+    host_identity: &DeviceIdentity,
+    expected_pin: Option<&str>,
+    limiter: &PinRateLimiter,
+) -> Result<(Arc<PeerSession>, IncomingChannels, pb::Hello, Option<String>)> {
     let remote_ip_key = conn.remote_address().ip().to_string();
     let backend = SessionBackend::Quinn(conn);
     let mut guard = CloseOnDrop::new(backend);
@@ -1647,9 +1756,23 @@ async fn complete_host_handshake(
     use crate::wan::PinCheck;
     let trusted = verified_peer_key.as_deref()
         .is_some_and(|key| host_identity.is_trusted_authenticated(&hello.device_id, key));
+    let cloud_grant_ok = if !trusted
+        && hello.pairing_pin.starts_with("sgt_")
+        && !host_identity.cloud_url.is_empty()
+        && !host_identity.cloud_bearer_token.is_empty()
+    {
+        crate::wan::verify_cloud_session_grant(
+            &host_identity.cloud_url,
+            &host_identity.cloud_bearer_token,
+            &hello.pairing_pin,
+        )
+        .await
+    } else {
+        false
+    };
     let auth_result = match expected_pin {
         None => PinCheck::Accepted,
-        Some(_) if trusted => PinCheck::Accepted,
+        Some(_) if trusted || cloud_grant_ok => PinCheck::Accepted,
         Some(pin) => limiter.check_pin(rate_limit_key, !pin.is_empty() && hello.pairing_pin == pin),
     };
     let reject_reason = match auth_result {
@@ -1734,6 +1857,22 @@ pub struct PendingClientTransport {
 }
 
 impl PendingClientTransport {
+    pub(crate) fn from_quinn(
+        conn: Connection,
+        host_cert_fp: Option<String>,
+        host_endpoint_id: Option<String>,
+    ) -> Self {
+        let cert_fp = host_cert_fp
+            .filter(|s| !s.is_empty())
+            .or_else(|| extract_quinn_peer_cert_fingerprint(&conn));
+        Self {
+            backend: Some(SessionBackend::Quinn(conn)),
+            iroh_endpoint: None,
+            host_cert_fp: cert_fp,
+            host_endpoint_id,
+        }
+    }
+
     pub fn link_telemetry(&self) -> Option<LinkTelemetry> {
         self.backend.as_ref().map(|b| b.link_telemetry())
     }
@@ -1887,7 +2026,10 @@ pub async fn dial_host_pinned(
     } else {
         "[::]:0".parse().unwrap()
     };
-    let mut endpoint = Endpoint::client(bind_addr)?;
+    let mut endpoint = match (bind_tuned_udp(bind_addr, true), quinn::default_runtime()) {
+        (Ok(sock), Some(runtime)) => Endpoint::new(EndpointConfig::default(), None, sock, runtime)?,
+        _ => Endpoint::client(bind_addr)?,
+    };
     endpoint.set_default_client_config(client_config);
 
     let conn = endpoint.connect(host_addr, "openuu.local")?.await?;
@@ -2352,7 +2494,7 @@ fn spawn_session_loops(
     }
 
     // Control stream writer: prefers Direct QUIC upgrade -> WebRTC P2P -> Base QUIC/Iroh
-    control_tx.set_iroh_priority(2);
+    control_tx.set_priority(10);
     let control_mailbox = Arc::new(ControlMailbox::default());
     let mailbox = Arc::clone(&control_mailbox);
     let direct_for_ctrl_tx = Arc::clone(&direct_quic);
@@ -2556,8 +2698,9 @@ fn spawn_session_loops(
                     }
                 }
                 // Opening a stream and sending its header can stall too. Bound the
-                // whole write so a dead interface cannot starve every window.
-                let write_timeout = Duration::from_millis(if is_idr { 1200 } else { 450 });
+                // whole write tightly (220ms for delta, 900ms for IDR) so a momentary Wi-Fi spike
+                // triggers fast stream reset + keyframe recovery instead of queueing half a second of lag.
+                let write_timeout = Duration::from_millis(if is_idr { 900 } else { 220 });
                 let write = async {
                     use std::collections::hash_map::Entry;
                     let stream = match video_streams.entry(win_id) {
@@ -2567,6 +2710,7 @@ fn spawn_session_loops(
                                 Some(handle) => BackendSendStream::Quinn(handle.connection().open_uni().await?),
                                 None => backend_video_tx.open_uni().await?,
                             };
+                            stream.set_priority(0);
                             stream.write_all(&[StreamType::Video as u8]).await?;
                             entry.insert(stream)
                         }
@@ -2688,7 +2832,7 @@ fn spawn_session_loops(
                     };
                     match open_res {
                         Ok(mut s) => {
-                            s.set_iroh_priority(1);
+                            s.set_priority(5);
                             if s.write_all(&[StreamType::Audio as u8]).await.is_err() {
                                 if using_direct_audio {
                                     if let Some(handle) = &active_direct {
@@ -3658,6 +3802,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "webrtc")]
     #[tokio::test]
     async fn peer_session_transparent_webrtc_upgrade_and_fallback() {
         use crate::webrtc_p2p::{
@@ -3971,5 +4116,17 @@ mod tests {
         host_sess.close();
         host_ep.close().await;
         client_ep.close().await;
+    }
+
+    #[test]
+    fn tuned_udp_socket_enlarges_buffers_and_marks_dscp_safely() {
+        let v4 = bind_tuned_udp("127.0.0.1:0".parse().unwrap(), true).expect("bind tuned v4");
+        let sock_ref = socket2::SockRef::from(&v4);
+        assert!(sock_ref.send_buffer_size().unwrap_or(0) >= 64 * 1024);
+        assert!(sock_ref.recv_buffer_size().unwrap_or(0) >= 64 * 1024);
+        if let Ok(v6) = bind_tuned_udp("[::1]:0".parse().unwrap(), true) {
+            let v6_ref = socket2::SockRef::from(&v6);
+            assert!(v6_ref.send_buffer_size().unwrap_or(0) >= 64 * 1024);
+        }
     }
 }

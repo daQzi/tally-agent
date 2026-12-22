@@ -130,6 +130,16 @@ void openuu_notify_network_change(OpenUURuntime *rt);
 /// Caller must free with `openuu_free_string`.
 char *openuu_get_identity_json(OpenUURuntime *rt);
 char *openuu_get_managed_wan_config_json(void);
+/// Compile-time / default cloud endpoint and Ed25519 entitlement public key. Caller frees the JSON.
+char *openuu_get_cloud_config_json(void);
+/// Verifies an Ed25519 signature over the exact UTF-8 bytes of `payload_b64`. Returns 1 valid, 0 invalid, <0 error.
+int32_t openuu_verify_ed25519_b64(const char *pubkey_b64, const char *payload_b64, const char *sig_b64);
+/// Hot-updates cloud-issued short-lived relay credentials in memory (never overwrites manual self-hosted override).
+/// Returns 0 applied, 1 skipped due to manual override, <0 error.
+int32_t openuu_set_runtime_relay_auth_json(OpenUURuntime *rt, const char *json);
+/// Blocking Cloud HTTP/HTTPS request pinned with Tally's Origin CA for `https://61.184.23.186`.
+/// Call off the UI thread and free returned JSON (`{"status":int,"body":str,"error":str}`) with `openuu_free_string`.
+char *openuu_cloud_http_request_json(const char *request_json);
 /// Saved operations settings. NULL uses the application config directory. Caller frees the JSON.
 char *openuu_get_network_override_json(const char *config_dir);
 /// 0 saved; -3 invalid settings; -4 I/O error. Settings apply on the next runtime start.

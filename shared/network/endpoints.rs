@@ -7,6 +7,10 @@ pub struct Endpoints {
     pub coord_url: String,
     pub relay_url: String,
     pub relay_auth_token: String,
+    #[serde(default)]
+    pub cloud_url: String,
+    #[serde(default)]
+    pub cloud_entitlement_pubkey: String,
 }
 
 fn non_empty_env(raw: Option<&'static str>) -> Option<String> {
@@ -28,6 +32,12 @@ pub fn endpoints() -> &'static Endpoints {
         }
         if let Some(v) = non_empty_env(option_env!("TALLY_RELAY_AUTH_TOKEN")) {
             cfg.relay_auth_token = v;
+        }
+        if let Some(v) = non_empty_env(option_env!("TALLY_CLOUD_URL")) {
+            cfg.cloud_url = v;
+        }
+        if let Some(v) = non_empty_env(option_env!("TALLY_CLOUD_ENTITLEMENT_PUBKEY")) {
+            cfg.cloud_entitlement_pubkey = v;
         }
         cfg
     })

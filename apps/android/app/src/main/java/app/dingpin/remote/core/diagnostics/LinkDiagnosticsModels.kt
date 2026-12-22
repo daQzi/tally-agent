@@ -217,10 +217,47 @@ object LinkDiagnosisEvaluator {
         }
 
         val rttSpread = (report.rttMaxMs - report.rttMinMs).coerceAtLeast(0)
-        val severeJitter = report.lossPercent >= 2.0 || report.jitterMs >= 42 || rttSpread >= 95
-        val highRtt = report.rttAvgMs >= 125
-        val lowBw = report.probeSupported && report.downlinkMbps > 0.0 && report.downlinkMbps < 2.4
+        val isDirectWan = !isLan && !isRelay
+        val hasMeasuredBw = report.probeSupported && report.downlinkMbps > 0.0
+        val severeJitter = when {
+            isLan -> report.lossPercent >= 2.0 || report.jitterMs > 30 || rttSpread >= 65
+            isDirectWan -> report.lossPercent >= 2.0 || report.jitterMs > 35 || rttSpread >= 85
+            else -> report.lossPercent >= 2.0 || report.jitterMs >= 42 || rttSpread >= 95
+        }
+        val severeLanRttOrBw = isLan && (
+            report.rttAvgMs > 45 || (hasMeasuredBw && report.downlinkMbps < 10.0)
+        )
+        val highRtt = when {
+            isLan -> report.rttAvgMs > 15 || report.jitterMs > 10 || report.lossPercent >= 0.5
+            isDirectWan -> report.rttAvgMs > 50 || report.jitterMs > 20 || report.lossPercent >= 1.0
+            else -> report.rttAvgMs >= 125
+        }
+        val lowBw = when {
+            isLan -> hasMeasuredBw && report.downlinkMbps < 30.0
+            isDirectWan -> hasMeasuredBw && report.downlinkMbps < 12.0
+            else -> hasMeasuredBw && report.downlinkMbps < 2.4
+        }
         val latencyItem = when {
+            isLan && (severeJitter || severeLanRttOrBw) -> DiagCheckItem(
+                "latency", L10n.t("diag.cat_lag"), DiagHealthLevel.CRITICAL,
+                trf("diag.lan_high_rtt_title", "High LAN latency (%d ms · jitter %d ms)", report.rttAvgMs, report.jitterMs),
+                trf("diag.lan_high_rtt_desc", "Ideal LAN latency should stay under 15 ms.")
+            )
+            isLan && highRtt -> DiagCheckItem(
+                "latency", L10n.t("diag.cat_lag"), DiagHealthLevel.WARNING,
+                trf("diag.lan_high_rtt_title", "High LAN latency (%d ms · jitter %d ms)", report.rttAvgMs, report.jitterMs),
+                trf("diag.lan_high_rtt_desc", "Ideal LAN latency should stay under 15 ms.")
+            )
+            isLan && lowBw -> DiagCheckItem(
+                "latency", L10n.t("diag.cat_lag"), DiagHealthLevel.WARNING,
+                trf("diag.lan_low_bw_title", "LAN throughput below optimal (%s Mbps)", "%.1f".format(report.downlinkMbps)),
+                trf("diag.lan_low_bw_desc", "Direct LAN typically exceeds 30 Mbps.")
+            )
+            isDirectWan && severeJitter -> DiagCheckItem(
+                "latency", L10n.t("diag.cat_lag"), DiagHealthLevel.CRITICAL,
+                trf("diag.direct_jitter_title", "Direct link jitter or loss (avg %d ms, peak %d ms)", report.rttAvgMs, report.rttMaxMs),
+                trf("diag.direct_jitter_desc", "Jitter %d ms, loss %s%%.", report.jitterMs, "%.1f".format(report.lossPercent))
+            )
             severeJitter -> DiagCheckItem(
                 "latency", L10n.t("diag.cat_lag"), DiagHealthLevel.CRITICAL,
                 L10n.t("diag.lag_jitter_title", report.rttAvgMs, report.rttMaxMs),
@@ -247,7 +284,15 @@ object LinkDiagnosisEvaluator {
         }
 
         val clarityItem = when {
-            (report.probeSupported && report.downlinkMbps >= 8.0 && !isRelay) || isLan -> DiagCheckItem(
+            isLan && (!hasMeasuredBw || report.downlinkMbps >= 30.0) -> DiagCheckItem(
+                "clarity", L10n.t("diag.cat_clarity"), DiagHealthLevel.GOOD,
+                L10n.t("diag.clarity_pred_uhd_title"), L10n.t("diag.clarity_pred_uhd_desc")
+            )
+            isLan && report.downlinkMbps >= 10.0 -> DiagCheckItem(
+                "clarity", L10n.t("diag.cat_clarity"), DiagHealthLevel.GOOD,
+                L10n.t("diag.clarity_pred_hd_title"), L10n.t("diag.clarity_pred_hd_desc")
+            )
+            !isLan && !isRelay && hasMeasuredBw && report.downlinkMbps >= 12.0 -> DiagCheckItem(
                 "clarity", L10n.t("diag.cat_clarity"), DiagHealthLevel.GOOD,
                 L10n.t("diag.clarity_pred_uhd_title"), L10n.t("diag.clarity_pred_uhd_desc")
             )
@@ -284,9 +329,12 @@ object LinkDiagnosisEvaluator {
         val (heroTitle, heroSummary) = when {
             missingPerm -> L10n.t("diag.hero_perm_title") to L10n.t("diag.dev_perm_missing_desc")
             report.sameLanSubnetMissed -> L10n.t("diag.hero_missed_lan_title") to L10n.t("diag.path_missed_lan_desc")
+            isLan && (severeJitter || severeLanRttOrBw || highRtt || lowBw) ->
+                trf("diag.hero_lan_warn_title", "LAN direct connected, but Wi-Fi latency/throughput can be improved") to latencyItem.plainExplanation
             severeJitter -> L10n.t("diag.hero_jitter_title") to latencyItem.plainExplanation
-            lowBw || isRelay -> L10n.t("diag.hero_relay_title") to pathItem.plainExplanation
+            isRelay -> L10n.t("diag.hero_relay_title") to pathItem.plainExplanation
             highRtt -> L10n.t("diag.hero_high_rtt_title") to latencyItem.plainExplanation
+            lowBw -> L10n.t("diag.lag_low_bw_title", "%.1f".format(report.downlinkMbps)) to latencyItem.plainExplanation
             else -> L10n.t("diag.hero_excellent_title") to L10n.t("diag.hero_excellent_desc")
         }
 

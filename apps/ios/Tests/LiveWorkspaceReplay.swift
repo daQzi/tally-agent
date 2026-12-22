@@ -93,25 +93,41 @@ enum LiveWorkspaceReplay {
         precondition(StreamQualityPreset.stable.preferHEVC)
         let stable = StreamQualityPreset.stable
         var link = LinkQualityState()
-        let baseline = ResolvedStreamQuality(maxFPS: 30, maxBitrateKbps: 4500)
-        let boosted = ResolvedStreamQuality(maxFPS: 60, maxBitrateKbps: 7500)
+        let baseline = ResolvedStreamQuality(maxFPS: 30, maxBitrateKbps: 4500, preferHEVC: true)
+        let boostedH264 = ResolvedStreamQuality(maxFPS: 60, maxBitrateKbps: 7500, preferHEVC: false)
+        let boostedHighRefreshLan = ResolvedStreamQuality(maxFPS: 120, maxBitrateKbps: 12000, preferHEVC: false)
+        let boostedHighRefreshP2P = ResolvedStreamQuality(maxFPS: 90, maxBitrateKbps: 7500, preferHEVC: false)
+        let relayFast = ResolvedStreamQuality(maxFPS: 60, maxBitrateKbps: 5500, preferHEVC: true)
+        let relayMid = ResolvedStreamQuality(maxFPS: 45, maxBitrateKbps: 4500, preferHEVC: true)
         precondition(stable.resolve(for: link) == baseline)
-        for (rtt, expected) in [(8, boosted), (58, boosted), (65, baseline), (58, baseline)] {
+        for (rtt, expected) in [(8, boostedH264), (58, boostedH264), (65, baseline), (58, baseline)] {
             link = LinkQualityState(linkMode: "lan", rttMs: UInt32(rtt), previous: link)
             precondition(stable.resolve(for: link) == expected)
         }
-        for mode in ["wan_relay", "wan_direct", "tailscale", ""] {
-            link = LinkQualityState(linkMode: "lan", rttMs: 0, previous: link)
-            precondition(stable.resolve(for: link) == boosted)
-            precondition(StreamQualityPreset.auto.resolve(for: link) == ResolvedStreamQuality(maxFPS: 60, maxBitrateKbps: 0))
-            link = LinkQualityState(linkMode: mode, rttMs: 8, previous: link)
-            precondition(stable.resolve(for: link) == baseline)
-            precondition(StreamQualityPreset.auto.resolve(for: link).maxFPS == 0)
+        link = LinkQualityState(linkMode: "lan", rttMs: 4)
+        precondition(stable.resolve(for: link, highRefreshEnabled: true) == boostedHighRefreshLan)
+        precondition(StreamQualityPreset.auto.resolve(for: link) == ResolvedStreamQuality(maxFPS: 60, maxBitrateKbps: 0, preferHEVC: false))
+        for mode in ["wan_direct", "tailscale"] {
+            link = LinkQualityState(linkMode: mode, rttMs: 12)
+            precondition(stable.resolve(for: link) == boostedH264)
+            precondition(stable.resolve(for: link, highRefreshEnabled: true) == boostedHighRefreshP2P)
         }
-        let fast = LinkQualityState(linkMode: "lan", rttMs: 8)
-        for preset in StreamQualityPreset.allCases where preset != .auto && preset != .stable {
-            precondition(preset.resolve(for: link) == preset.resolve(for: fast))
-        }
+        link = LinkQualityState(linkMode: "wan_relay", rttMs: 30)
+        precondition(stable.resolve(for: link) == relayFast)
+        link = LinkQualityState(linkMode: "wan_relay", rttMs: 75)
+        precondition(stable.resolve(for: link) == relayMid)
+        link = LinkQualityState()
+        precondition(stable.resolve(for: link) == baseline)
+
+        // Verify 4-step connection progress & relay_requires_pro wire parser
+        var progress = ConnectionProgressState(targetLabel: "Studio Mac")
+        progress = progress.applyingProgressLine("progress|stage=resolve|state=ok")
+        progress = progress.applyingProgressLine("progress|stage=lan|state=skipped")
+        progress = progress.applyingProgressLine("progress|stage=p2p|state=failed|local_nat=symmetric|remote_nat=cone")
+        progress = progress.applyingProgressLine("progress|stage=relay|state=requires_pro|local_nat=symmetric|remote_nat=cone")
+        precondition(progress.resolve == .success && progress.lan == .skipped && progress.p2p == .failed && progress.relay == .requiresPro)
+        let proPrompt = RelayProPromptState.parse(fromFailureReason: "relay_requires_pro|local_nat=symmetric|remote_nat=cone", deviceID: "d1", targetLabel: "Studio Mac")
+        precondition(proPrompt?.localNat == "symmetric" && proPrompt?.remoteNat == "cone")
         precondition(FullDesktopViewMode(rawValue: "auto_landscape") == .autoLandscape)
         precondition(FullDesktopViewMode(rawValue: "portrait_focus") == .portraitFocus)
 

@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Tally Cloud Account & Dual-Line Sync Protocol",
+  "version": "1.0.0",
+  "api_prefix": "/api/v1/tally",
+  "endpoints": {
+    "auth_otp_send": "POST /api/v1/tally/auth/otp/send",
+    "auth_otp_verify": "POST /api/v1/tally/auth/otp/verify",
+    "auth_password_login": "POST /api/v1/tally/auth/password/login",
+    "auth_refresh": "POST /api/v1/tally/auth/refresh",
+    "auth_logout": "POST /api/v1/tally/auth/logout",
+    "auth_qr_create": "POST /api/v1/tally/auth/qr/create",
+    "auth_qr_poll": "GET /api/v1/tally/auth/qr/poll",
+    "auth_qr_confirm": "POST /api/v1/tally/auth/qr/confirm",
+    "entitlement_get": "GET /api/v1/tally/entitlement",
+    "redeem_submit": "POST /api/v1/tally/redeem",
+    "redeem_history": "GET /api/v1/tally/redeem/history",
+    "devices_list": "GET /api/v1/tally/devices",
+    "devices_heartbeat": "POST /api/v1/tally/devices/heartbeat",
+    "devices_delete": "DELETE /api/v1/tally/devices/{device_id}",
+    "infra_relay_token": "POST /api/v1/tally/infra/relay-token",
+    "ai_chat_completions": "POST /api/v1/tally/ai/v1/chat/completions",
+    "ai_audio_transcriptions": "POST /api/v1/tally/ai/v1/audio/transcriptions",
+    "ai_models": "GET /api/v1/tally/ai/v1/models"
+  },
+  "definitions": {
+    "DeviceRegistration": {
+      "type": "object",
+      "required": ["device_id", "endpoint_id", "device_name", "platform", "device_role", "app_version"],
+      "properties": {
+        "device_id": { "type": "string" },
+        "endpoint_id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "device_code": { "type": "string" },
+        "device_name": { "type": "string" },
+        "platform": { "type": "string", "enum": ["macos", "windows", "ios", "android"] },
+        "device_role": { "type": "string", "enum": ["host", "mobile"] },
+        "app_version": { "type": "string" },
+        "lan_hint": { "type": "string" },
+        "tailscale_ip": { "type": "string" }
+      }
+    },
+    "UserProfile": {
+      "type": "object",
+      "required": ["id", "display_name", "identifier"],
+      "properties": {
+        "id": { "type": "string" },
+        "display_name": { "type": "string" },
+        "identifier": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "avatar_url": { "type": "string" }
+      }
+    },
+    "SignedEntitlementEnvelope": {
+      "type": "object",
+      "required": ["payload_b64", "signature_b64", "key_id"],
+      "properties": {
+        "payload_b64": { "type": "string" },
+        "signature_b64": { "type": "string" },
+        "key_id": { "type": "string" }
+      }
+    },
+    "EntitlementPayload": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "user_id",
+        "plan",
+        "plan_status",
+        "issued_at_ms",
+        "expires_at_ms",
+        "grace_until_ms",
+        "features",
+        "limits",
+        "usage"
+      ],
+      "properties": {
+        "schema_version": { "type": "integer", "const": 1 },
+        "user_id": { "type": "string" },
+        "plan": { "type": "string", "enum": ["free", "pro"] },
+        "plan_status": { "type": "string", "enum": ["active", "trialing", "expired"] },
+        "period_end_ms": { "type": "integer" },
+        "issued_at_ms": { "type": "integer" },
+        "expires_at_ms": { "type": "integer" },
+        "grace_until_ms": { "type": "integer" },
+        "features": {
+          "type": "object",
+          "properties": {
+            "managed_ai": { "type": "boolean" },
+            "managed_stt": { "type": "boolean" },
+            "pro_relay": { "type": "boolean" },
+            "account_device_sync": { "type": "boolean" },
+            "cloud_blind_push": { "type": "boolean" },
+            "mobile_teleprompter": { "type": "boolean" }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "properties": {
+            "max_synced_hosts": { "type": "integer" },
+            "max_synced_mobiles": { "type": "integer" },
+            "relay_profile": { "type": "string", "enum": ["economy", "pro"] },
+            "relay_max_bitrate_bps": { "type": "integer" },
+            "relay_max_fps": { "type": "integer" },
+            "relay_max_long_edge": { "type": "integer" },
+            "daily_remote_commands": { "type": "integer" },
+            "daily_push_limit": { "type": "integer" },
+            "teleprompter_free_minutes": { "type": "integer" }
+          }
+        },
+        "usage": {
+          "type": "object",
+          "properties": {
+            "ai_credits_used": { "type": "integer" },
+            "ai_credits_total": { "type": "integer" },
+            "stt_minutes_used": { "type": "integer" },
+            "stt_minutes_total": { "type": "integer" },
+            "remote_commands_today": { "type": "integer" },
+            "synced_devices_count": { "type": "integer" }
+          }
+        }
+      }
+    },
+    "RelayTokenResponse": {
+      "type": "object",
+      "required": ["coord_url", "relay_url", "relay_auth_token", "relay_profile", "expires_at_ms"],
+      "properties": {
+        "coord_url": { "type": "string" },
+        "relay_url": { "type": "string" },
+        "relay_urls": { "type": "array", "items": { "type": "string" } },
+        "relay_auth_token": { "type": "string", "maxLength": 1024 },
+        "relay_profile": { "type": "string", "enum": ["economy", "pro"] },
+        "push_quota_token": { "type": "string" },
+        "expires_at_ms": { "type": "integer" }
+      }
+    },
+    "RedeemCodeRequest": {
+      "type": "object",
+      "required": ["code", "device_id"],
+      "properties": {
+        "code": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "device_id": { "type": "string" }
+      }
+    },
+    "RedeemCodeResponse": {
+      "type": "object",
+      "required": ["ok", "code", "reward_label", "entitlement"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "code": { "type": "string" },
+        "reward_kind": { "type": "string", "enum": ["pro_duration", "credit_pack", "campaign_trial"] },
+        "reward_label": { "type": "string" },
+        "added_days": { "type": "integer" },
+        "added_ai_credits": { "type": "integer" },
+        "added_stt_minutes": { "type": "integer" },
+        "entitlement": { "$ref": "#/definitions/SignedEntitlementEnvelope" },
+        "relay_token": { "$ref": "#/definitions/RelayTokenResponse" }
+      }
+    },
+    "CloudDeviceItem": {
+      "type": "object",
+      "required": ["device_id", "endpoint_id", "device_name", "platform", "device_role", "online"],
+      "properties": {
+        "device_id": { "type": "string" },
+        "endpoint_id": { "type": "string" },
+        "device_code": { "type": "string" },
+        "device_name": { "type": "string" },
+        "platform": { "type": "string" },
+        "device_role": { "type": "string" },
+        "lan_hint": { "type": "string" },
+        "tailscale_ip": { "type": "string" },
+        "online": { "type": "boolean" },
+        "last_seen_ms": { "type": "integer" }
+      }
+    },
+    "AgentVoiceReplyPayload": {
+      "type": "object",
+      "required": ["session_id", "text", "submit"],
+      "properties": {
+        "session_id": { "type": "string" },
+        "agent": { "type": "string" },
+        "text": { "type": "string", "maxLength": 4000 },
+        "submit": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["voice_draft", "quick_chip", "text"] }
+      }
+    },
+    "LiveQATeleprompterEvent": {
+      "type": "object",
+      "required": ["mode", "active", "updated_at_ms"],
+      "properties": {
+        "mode": { "type": "string", "enum": ["summary", "live_qa"] },
+        "active": { "type": "boolean" },
+        "question": { "type": "string" },
+        "answer_markdown": { "type": "string" },
+        "is_streaming": { "type": "boolean" },
+        "cited_sources": { "type": "array", "items": { "type": "string" } },
+        "elapsed_seconds": { "type": "integer" },
+        "updated_at_ms": { "type": "integer" }
+      }
+    }
+  }
+}

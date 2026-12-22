@@ -54,6 +54,7 @@ public struct PairingView: View {
                             if !isConnecting {
                                 viewModel.refreshDiscovery()
                                 viewModel.probeSavedDevicesOnline()
+                                await viewModel.cloudAccount.refreshAll()
                             }
                         }
                         .task(id: viewModel.connectionSource) {
@@ -159,30 +160,53 @@ public struct PairingView: View {
                 viewModel.connectFromScannedQR(scanned, fromScanner: true)
             }
         }
+        .sheet(item: Binding(
+            get: { viewModel.pendingScanBindConflict },
+            set: { if $0 == nil { viewModel.dismissScanBindConflict() } }
+        )) { pending in
+            ScanBindQuotaConflictSheet(
+                pending: pending,
+                isPro: viewModel.cloudAccount.isPro,
+                palette: palette,
+                onReplace: { replaceID in
+                    viewModel.confirmReplaceAndBindScannedHost(replaceHostID: replaceID)
+                    showAddDeviceSheet = false
+                },
+                onTempConnect: {
+                    viewModel.continueScannedAsTemporary()
+                    showAddDeviceSheet = false
+                },
+                onDismiss: {
+                    viewModel.dismissScanBindConflict()
+                }
+            )
+            .presentationDetents([.medium])
+            .presentationDragIndicator(.visible)
+        }
     }
 
-    // MARK: - Bottom Bar
+    // MARK: - Bottom Bar (Porcelain Deck Floating Tab Capsule)
 
     private func bottomLobbyTabBar(palette: DingPinMobilePalette) -> some View {
-        VStack(spacing: 0) {
-            Rectangle().fill(palette.border).frame(height: 0.5)
-            HStack(spacing: 10) {
-                lobbyTabButton(
-                    tab: .devices,
-                    title: l10n.t("lobby.recent_devices"),
-                    palette: palette
-                )
-                lobbyTabButton(
-                    tab: .settings,
-                    title: l10n.t("wb.tab_settings", default: "设置"),
-                    palette: palette
-                )
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
-            .padding(.bottom, 4)
+        HStack(spacing: 6) {
+            lobbyTabButton(
+                tab: .devices,
+                title: l10n.t("lobby.recent_devices"),
+                palette: palette
+            )
+            lobbyTabButton(
+                tab: .settings,
+                title: l10n.t("mobile.tab.mine", default: "我的"),
+                palette: palette
+            )
         }
-        .background(palette.dockGlass.ignoresSafeArea(edges: .bottom))
+        .padding(6)
+        .frame(height: 64)
+        .background(palette.surface, in: Capsule())
+        .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.6))
+        .shadow(color: .black.opacity(palette.isDark ? 0.24 : 0.06), radius: 22, y: 8)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
     }
 
     private func lobbyTabButton(
@@ -195,19 +219,16 @@ public struct PairingView: View {
             if !viewModel.connectionPhase.isConnecting { selectedTab = tab }
         } label: {
             VStack(spacing: 3) {
-                Image(systemName: tab == .devices ? "desktopcomputer" : "gearshape")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(active ? palette.azure : palette.muted)
-                    .frame(width: 52, height: 30)
-                    .background(active ? palette.azureSoft : .clear, in: Capsule())
+                Image(systemName: tab == .devices ? "desktopcomputer" : "person.crop.circle")
+                    .font(.system(size: 16, weight: active ? .semibold : .regular))
                 Text(title)
-                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? palette.azure : palette.muted)
+                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 46)
-            .contentShape(Rectangle())
+            .foregroundStyle(active ? palette.ink : palette.muted)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(active ? palette.recessed : .clear, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -235,52 +256,52 @@ public struct PairingView: View {
             return l10n.f("lobby.online_summary", "\(onlineCount)", "\(savedDevices.count)")
         }()
 
-        return VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    TallyLogo()
-                        .frame(width: 28, height: 28)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    Text(l10n.t("app.name"))
-                        .font(.system(size: 24, weight: .semibold))
-                        .tracking(-0.4)
-                        .foregroundStyle(palette.ink)
-                    Spacer(minLength: 0)
-                    Button {
-                        showAddDeviceSheet = true
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(isConnecting ? palette.muted : palette.azure)
-                            .frame(width: 38, height: 38)
-                            .background(palette.azureSoft, in: Circle())
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isConnecting)
-                    .accessibilityLabel(l10n.t("lobby.add_device"))
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                TallyLogo()
+                    .frame(width: 28, height: 28)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                Text(l10n.t("app.name"))
+                    .font(.system(size: 32, weight: .medium, design: .serif))
+                    .tracking(-0.6)
+                    .foregroundStyle(palette.ink)
+                Circle()
+                    .fill(palette.vermilion)
+                    .frame(width: 6, height: 6)
+                Spacer(minLength: 0)
+                Button {
+                    showAddDeviceSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(isConnecting ? palette.muted : palette.ink)
+                        .frame(width: 44, height: 44)
+                        .background(palette.surface, in: Circle())
+                        .overlay(Circle().strokeBorder(palette.border, lineWidth: 0.6))
+                        .shadow(color: .black.opacity(palette.isDark ? 0 : 0.04), radius: 8, y: 3)
                 }
-
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(litOnline ? palette.emerald : palette.muted.opacity(0.4))
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-
-                    Text(readoutText)
-                        .font(.system(size: 12.5, weight: litOnline ? .medium : .regular))
-                        .monospacedDigit()
-                        .foregroundStyle(litOnline ? palette.ink : palette.muted)
-                        .lineLimit(1)
-                }
+                .buttonStyle(.plain)
+                .disabled(isConnecting)
+                .accessibilityLabel(l10n.t("lobby.add_device"))
             }
-            .padding(.horizontal, BrushedReelTokens.pageMargin)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.canvas)
-            Rectangle().fill(palette.border).frame(height: 0.5)
+
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(litOnline ? palette.emerald : palette.muted.opacity(0.45))
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+
+                Text(readoutText)
+                    .font(.system(size: 13.5, weight: .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.muted)
+                    .lineLimit(1)
+            }
         }
+        .padding(.horizontal, BrushedReelTokens.pageMargin)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Saved Devices Section
@@ -291,17 +312,34 @@ public struct PairingView: View {
         isConnecting: Bool
     ) -> some View {
         let savedDevices = viewModel.savedDevices
+        let cloud = viewModel.cloudAccount
+        let quotaBadge: String? = {
+            guard cloud.isCloudEnabled, cloud.isLoggedIn else { return nil }
+            let boundCount = cloud.syncedDevices.filter { $0.deviceRole.lowercased() == "host" }.count
+            return "\(l10n.f("hosts.quota_badge", "\(boundCount)", "\(cloud.effectiveMaxBoundHosts)")) · \(cloud.entitlement.plan.badgeLabel)"
+        }()
+
         return VStack(alignment: .leading, spacing: 12) {
             sectionHeaderBar(
                 title: l10n.t("lobby.recent_devices"),
+                badgeText: quotaBadge,
                 metal: metal,
                 canRefresh: !isConnecting,
                 refreshing: viewModel.isDiscoveringNearby && !savedDevices.isEmpty,
                 onRefresh: {
                     viewModel.refreshDiscovery()
                     viewModel.probeSavedDevicesOnline()
+                    Task { await viewModel.cloudAccount.refreshAll() }
                 }
             )
+
+            if let progress = viewModel.connectionProgress, (isConnecting || viewModel.relayProPrompt != nil) {
+                connectionProgressCard(progress: progress, isConnecting: isConnecting, palette: palette, metal: metal)
+            }
+
+            if let prompt = viewModel.relayProPrompt {
+                relayRequiresProCard(prompt: prompt, palette: palette, metal: metal)
+            }
 
             if savedDevices.isEmpty {
                 emptyDeviceDeckCard(palette: palette, metal: metal, enabled: !isConnecting)
@@ -361,23 +399,246 @@ public struct PairingView: View {
         isConnecting: Bool
     ) -> some View {
         let probe = viewModel.probeResults[entry.id]
-        let status = probe.map { $0.online ? $0.label : l10n.t("lobby.offline") } ?? l10n.t("lobby.status_unknown")
+        let cloudHost = findCloudHost(for: entry)
+        let isFrozen = cloudHost?.isFrozenOverQuota == true
+        let status: String = {
+            if isFrozen { return l10n.t("hosts.frozen_badge") }
+            return probe.map { $0.online ? $0.label : l10n.t("lobby.offline") } ?? l10n.t("lobby.status_unknown")
+        }()
         return DeviceDeckCard(
             name: entry.displayAlias,
             subtitle: savedDeviceSubtitle(entry),
             status: status,
-            online: probe?.online == true,
+            online: !isFrozen && probe?.online == true,
+            frozenOverQuota: isFrozen,
             connecting: isConnecting && viewModel.connectionSource == entry.id,
             canConnect: !isConnecting,
-            error: connectionError(source: entry.id),
+            error: viewModel.relayProPrompt == nil ? connectionError(source: entry.id) : nil,
             favorite: entry.favorite,
             isDark: palette.isDark,
             metal: metal,
-            onConnect: { viewModel.connectToDeviceBookEntry(entry) },
+            onConnect: {
+                if isFrozen, let hostID = cloudHost?.hostID, !hostID.isEmpty {
+                    viewModel.activateCloudHost(hostID: hostID)
+                } else {
+                    viewModel.connectToDeviceBookEntry(entry)
+                }
+            },
             onCancel: { viewModel.disconnect() },
             onOptions: { editingDevice = entry }
         )
         .id(entry.id)
+    }
+
+    private func findCloudHost(for entry: DeviceBookEntry) -> MobileCloudDeviceItem? {
+        let codeDigits = entry.deviceCode.filter(\.isNumber)
+        let ep = entry.resolvedEndpointId
+        let hostID = entry.resolvedCloudHostId
+        return viewModel.cloudAccount.syncedDevices.first { dev in
+            (!hostID.isEmpty && dev.hostID == hostID) ||
+                (!ep.isEmpty && dev.endpointID.caseInsensitiveCompare(ep) == .orderedSame) ||
+                (codeDigits.count == 9 && dev.deviceCode.filter(\.isNumber) == codeDigits) ||
+                (!dev.deviceID.isEmpty && entry.remoteDeviceId == dev.deviceID) ||
+                (!dev.hostID.isEmpty && entry.remoteDeviceId == dev.hostID) ||
+                (dev.endpointID.count == 64 && entry.target.caseInsensitiveCompare(dev.endpointID) == .orderedSame)
+        }
+    }
+
+    private func natTypeLabel(_ nat: String) -> String {
+        switch nat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "open", "direct", "public": return l10n.t("conn.nat_open")
+        case "cone", "easy": return l10n.t("conn.nat_cone")
+        case "symmetric", "hard": return l10n.t("conn.nat_symmetric")
+        default: return l10n.t("conn.nat_unknown")
+        }
+    }
+
+    private func connectionProgressCard(
+        progress: ConnectionProgressState,
+        isConnecting: Bool,
+        palette: DingPinMobilePalette,
+        metal: BrushedReelTokens.Palette
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l10n.t("conn.progress_title"))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                    if !progress.targetLabel.isEmpty {
+                        Text(progress.targetLabel)
+                            .font(.caption)
+                            .foregroundStyle(palette.muted)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                Button(l10n.t(isConnecting ? "btn.cancel" : "btn.close")) {
+                    if isConnecting { viewModel.disconnect() } else { viewModel.dismissRelayProPrompt() }
+                }
+                .font(.caption.weight(.medium))
+            }
+
+            if !progress.localNat.isEmpty || !progress.remoteNat.isEmpty {
+                Text("\(natTypeLabel(progress.localNat))  ↔  \(natTypeLabel(progress.remoteNat))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(palette.muted)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(palette.recessed, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+
+            connectionStageRow(title: l10n.t("conn.step_resolve"), state: progress.resolve, palette: palette, metal: metal)
+            connectionStageRow(title: l10n.t("conn.step_lan"), state: progress.lan, palette: palette, metal: metal)
+            connectionStageRow(title: l10n.t("conn.step_p2p"), state: progress.p2p, palette: palette, metal: metal)
+            connectionStageRow(title: l10n.t("conn.step_relay"), state: progress.relay, palette: palette, metal: metal)
+        }
+        .padding(14)
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(palette.border, lineWidth: 0.9)
+        )
+    }
+
+    private func connectionStageRow(
+        title: String,
+        state: ConnectionStageState,
+        palette: DingPinMobilePalette,
+        metal: BrushedReelTokens.Palette
+    ) -> some View {
+        let stateText: String = {
+            switch state {
+            case .pending: return l10n.t("conn.state_pending")
+            case .active: return l10n.t("conn.state_active")
+            case .success: return l10n.t("conn.state_ok")
+            case .skipped: return l10n.t("conn.state_skipped")
+            case .failed: return l10n.t("conn.state_failed")
+            case .requiresPro: return l10n.t("conn.state_requires_pro")
+            }
+        }()
+        let tint: Color = {
+            switch state {
+            case .active: return palette.azure
+            case .success: return palette.emerald
+            case .requiresPro: return .orange
+            case .failed: return palette.vermilion
+            case .pending, .skipped: return metal.secondary
+            }
+        }()
+        return HStack(spacing: 8) {
+            Group {
+                switch state {
+                case .active:
+                    ProgressView().controlSize(.mini).tint(palette.azure)
+                case .success:
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(tint)
+                case .requiresPro:
+                    Image(systemName: "lock.fill").foregroundStyle(tint)
+                case .failed:
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(tint)
+                case .skipped:
+                    Image(systemName: "forward.end.fill").foregroundStyle(tint)
+                case .pending:
+                    Image(systemName: "circle").foregroundStyle(tint)
+                }
+            }
+            .font(.system(size: 13))
+            .frame(width: 16, height: 16)
+
+            Text(title)
+                .font(.system(size: 13, weight: (state == .active || state == .requiresPro) ? .medium : .regular))
+                .foregroundStyle((state == .pending || state == .skipped) ? palette.muted : palette.ink)
+            Spacer()
+            Text(stateText)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(tint)
+        }
+    }
+
+    /// App Store-compliant relay guidance: explains NAT block and desktop Pro sync without external payment links.
+    private func relayRequiresProCard(
+        prompt: RelayProPromptState,
+        palette: DingPinMobilePalette,
+        metal: BrushedReelTokens.Palette
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "bolt.shield.fill")
+                    .foregroundStyle(.orange)
+                Text(l10n.t("conn.relay_requires_pro_title"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                Spacer()
+                Button {
+                    viewModel.dismissRelayProPrompt()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.muted)
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if !prompt.localNat.isEmpty || !prompt.remoteNat.isEmpty {
+                Text("\(natTypeLabel(prompt.localNat)) ↔ \(natTypeLabel(prompt.remoteNat))")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.orange)
+            }
+
+            Text(l10n.t("conn.ios_upgrade_desktop_hint"))
+                .font(.caption)
+                .foregroundStyle(palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Button {
+                    let target = viewModel.savedDevices.first { $0.id == prompt.deviceID }
+                    viewModel.dismissRelayProPrompt()
+                    if let target {
+                        editingDevice = target
+                    } else {
+                        manualMode = .tailscale
+                        showAddDeviceSheet = true
+                    }
+                } label: {
+                    Text(l10n.t("conn.switch_tailscale"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.isDark ? metal.strip : metal.readout)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(palette.isDark ? metal.ink : metal.strip, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Task {
+                        await viewModel.cloudAccount.refreshAll()
+                        if viewModel.cloudAccount.isPro {
+                            viewModel.dismissRelayProPrompt()
+                        }
+                    }
+                } label: {
+                    Text(l10n.t("btn.refresh"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.ink)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .background(palette.recessed, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(palette.border, lineWidth: 0.8)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.6), lineWidth: 1)
+        )
     }
 
     // MARK: - Nearby Wi-Fi Discovery
@@ -396,6 +657,7 @@ public struct PairingView: View {
             VStack(alignment: .leading, spacing: 12) {
                 sectionHeaderBar(
                     title: l10n.t("lobby.nearby_devices"),
+                    badgeText: l10n.t("lobby.nearby_unlimited_hint"),
                     metal: metal,
                     canRefresh: false,
                     refreshing: false,
@@ -418,7 +680,7 @@ public struct PairingView: View {
                         isDark: palette.isDark,
                         metal: metal,
                         onConnect: {
-                            viewModel.connectToDiscoveredPeer(peer, pin: pinInput.trimmingCharacters(in: .whitespacesAndNewlines))
+                            viewModel.connectToDiscoveredPeer(peer, pin: "")
                         },
                         onCancel: viewModel.disconnect,
                         onOptions: nil
@@ -456,19 +718,30 @@ public struct PairingView: View {
 
     private func sectionHeaderBar(
         title: String,
+        badgeText: String? = nil,
         metal: BrushedReelTokens.Palette,
         canRefresh: Bool,
         refreshing: Bool,
         onRefresh: (() -> Void)?
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(title)
                     .font(.system(size: 13, weight: .medium))
                     .tracking(0.4)
                     .foregroundStyle(metal.label)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
+                if let badgeText, !badgeText.isEmpty {
+                    Text(badgeText)
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(metal.ink)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(metal.ink.opacity(0.08), in: Capsule())
+                        .overlay(Capsule().strokeBorder(metal.engraveDark, lineWidth: 0.6))
+                }
                 if let onRefresh {
                     Button(action: onRefresh) {
                         Group {
@@ -763,7 +1036,10 @@ public struct PairingView: View {
         }
         if entry.deviceCode.count == 9 {
             let digits = Array(entry.deviceCode)
-            return "\(String(digits[0..<3])) \(String(digits[3..<6])) \(String(digits[6..<9]))"
+            let formatted = "\(String(digits[0..<3])) \(String(digits[3..<6])) \(String(digits[6..<9]))"
+            let passwordless = entry.savedPin.isEmpty &&
+                (!entry.resolvedCloudHostId.isEmpty || !entry.resolvedEndpointId.isEmpty || !entry.remoteDeviceId.isEmpty)
+            return passwordless ? "\(formatted) · 免扫码直连" : formatted
         }
         let target = entry.displayTarget
         if !target.isEmpty && target != entry.displayAlias {
@@ -779,9 +1055,120 @@ public struct PairingView: View {
     }
 
     private func isPeerInDeviceBook(_ peer: DiscoveredPeerModel, savedDevices: [DeviceBookEntry]) -> Bool {
-        savedDevices.contains { entry in
-            (!peer.device_id.isEmpty && entry.remoteDeviceId == peer.device_id) ||
-                ((peer.device_code?.count ?? 0) == 9 && entry.deviceCode == peer.device_code)
+        let peerCode = (peer.device_code ?? "").filter(\.isNumber)
+        let peerEp = (peer.endpoint_id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return savedDevices.contains { entry in
+            (peerEp.count == 64 && (entry.resolvedEndpointId.caseInsensitiveCompare(peerEp) == .orderedSame ||
+                entry.target.caseInsensitiveCompare(peerEp) == .orderedSame)) ||
+                (peerCode.count == 9 && entry.deviceCode == peerCode) ||
+                (!peer.device_id.isEmpty && entry.remoteDeviceId == peer.device_id)
+        }
+    }
+}
+
+private struct ScanBindQuotaConflictSheet: View {
+    let pending: MobileSessionViewModel.PendingScanBindConflict
+    let isPro: Bool
+    let palette: DingPinMobilePalette
+    let onReplace: (String) -> Void
+    let onTempConnect: () -> Void
+    let onDismiss: () -> Void
+
+    @State private var selectedHostID: String = ""
+
+    var body: some View {
+        let l10n = L10nStore.shared
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(l10n.f("hosts.scan_quota_full_body", "\(pending.conflict.maxBoundHosts)"))
+                    .font(.subheadline)
+                    .foregroundStyle(palette.muted)
+
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(pending.conflict.activeHosts) { host in
+                            let selected = selectedHostID == host.hostID
+                            let digits = host.deviceCode.filter(\.isNumber)
+                            let codeFmt: String = {
+                                guard digits.count == 9 else { return "" }
+                                let chars = Array(digits)
+                                return "\(String(chars[0..<3])) \(String(chars[3..<6])) \(String(chars[6..<9]))"
+                            }()
+                            Button {
+                                selectedHostID = host.hostID
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "desktopcomputer")
+                                        .foregroundStyle(selected ? palette.azure : palette.muted)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(host.displayName)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(palette.ink)
+                                        if !codeFmt.isEmpty {
+                                            Text(codeFmt)
+                                                .font(.caption)
+                                                .foregroundStyle(palette.muted)
+                                        }
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(selected ? palette.azureSoft : palette.recessed, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(selected ? palette.azure : palette.border, lineWidth: selected ? 1.2 : 0.7)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if !isPro {
+                    Text(l10n.t("hosts.scan_upgrade_pro_ios"))
+                        .font(.caption)
+                        .foregroundStyle(palette.muted)
+                }
+
+                VStack(spacing: 8) {
+                    Button {
+                        onReplace(selectedHostID)
+                    } label: {
+                        Text(l10n.t("hosts.scan_replace_action"))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(selectedHostID.isEmpty ? palette.muted : palette.azure, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(selectedHostID.isEmpty)
+
+                    Button {
+                        onTempConnect()
+                    } label: {
+                        Text(l10n.t("hosts.scan_temp_connect"))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.ink)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .background(palette.recessed, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(18)
+            .navigationTitle(l10n.f("hosts.scan_quota_full_title", "\(pending.conflict.activeCount)", "\(pending.conflict.maxBoundHosts)"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(l10n.t("btn.cancel")) { onDismiss() }
+                }
+            }
+            .onAppear {
+                if selectedHostID.isEmpty {
+                    selectedHostID = pending.conflict.activeHosts.first?.hostID ?? ""
+                }
+            }
         }
     }
 }
@@ -799,6 +1186,7 @@ private struct DeviceDeckCard: View {
     let subtitle: String?
     let status: String
     let online: Bool
+    var frozenOverQuota: Bool = false
     let connecting: Bool
     let canConnect: Bool
     let error: String?
@@ -922,12 +1310,12 @@ private struct DeviceDeckCard: View {
                             .lineLimit(1)
                     } else {
                         Circle()
-                            .strokeBorder(metal.secondary, lineWidth: 1.3)
+                            .strokeBorder(frozenOverQuota ? Color.orange : metal.secondary, lineWidth: 1.3)
                             .frame(width: 7, height: 7)
                             .accessibilityHidden(true)
                         Text(status)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(metal.secondary)
+                            .font(.system(size: 12.5, weight: frozenOverQuota ? .medium : .regular))
+                            .foregroundStyle(frozenOverQuota ? Color.orange : metal.secondary)
                             .lineLimit(1)
                     }
                 }
@@ -965,19 +1353,21 @@ private struct DeviceDeckCard: View {
     private var machinedConnectKey: some View {
         let keyBg: Color = {
             if connecting { return metal.ink.opacity(0.08) }
+            if frozenOverQuota { return metal.ink.opacity(0.12) }
             if online { return isDark ? metal.ink : metal.strip }
             return metal.ink.opacity(0.07)
         }()
         let keyInk: Color = {
             if connecting { return metal.ink }
+            if frozenOverQuota { return metal.ink }
             if online { return isDark ? metal.strip : metal.readout }
             return metal.label
         }()
 
         return HStack(spacing: 4) {
-            Text(l10n.t(connecting ? "btn.cancel" : "btn.connect"))
+            Text(l10n.t(connecting ? "btn.cancel" : (frozenOverQuota ? "hosts.activate_btn" : "btn.connect")))
                 .font(.system(size: 12.5, weight: .medium))
-            if online && !connecting {
+            if online && !connecting && !frozenOverQuota {
                 Image(systemName: "arrow.right")
                     .font(.system(size: 11, weight: .semibold))
             }
@@ -987,7 +1377,7 @@ private struct DeviceDeckCard: View {
         .frame(minHeight: 34)
         .background(keyBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay {
-            if !online || connecting {
+            if !online || connecting || frozenOverQuota {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(metal.engraveDark, lineWidth: 1)
             }
@@ -1004,7 +1394,19 @@ private struct SavedDeviceOptionsView: View {
     @State private var mode: ConnectionMode
     @State private var address: String
     @State private var confirmRemove = false
+    @State private var confirmUnbind = false
     private let l10n = L10nStore.shared
+
+    private var matchedCloudHost: MobileCloudDeviceItem? {
+        let entry = viewModel.savedDevices.first { $0.id == initialEntry.id } ?? initialEntry
+        let codeDigits = entry.deviceCode.filter(\.isNumber)
+        return viewModel.cloudAccount.syncedDevices.first { dev in
+            (!dev.deviceID.isEmpty && entry.remoteDeviceId == dev.deviceID) ||
+                (!dev.hostID.isEmpty && entry.remoteDeviceId == dev.hostID) ||
+                (codeDigits.count == 9 && dev.deviceCode.filter(\.isNumber) == codeDigits) ||
+                (dev.endpointID.count == 64 && entry.target.caseInsensitiveCompare(dev.endpointID) == .orderedSame)
+        }
+    }
 
     init(viewModel: MobileSessionViewModel, entry: DeviceBookEntry) {
         self.viewModel = viewModel
@@ -1050,7 +1452,11 @@ private struct SavedDeviceOptionsView: View {
                     Button(l10n.t(entry.favorite ? "lobby.unfavorite" : "lobby.favorite")) {
                         viewModel.toggleSavedDeviceFavorite(id: entry.id)
                     }
-                    Button(l10n.t("btn.delete"), role: .destructive) { confirmRemove = true }
+                    if let host = matchedCloudHost, !host.hostID.isEmpty {
+                        Button(l10n.t("hosts.unbind_btn"), role: .destructive) { confirmUnbind = true }
+                    } else {
+                        Button(l10n.t("btn.delete"), role: .destructive) { confirmRemove = true }
+                    }
                 }
             }
             .scrollContentBackground(.hidden)
@@ -1068,6 +1474,17 @@ private struct SavedDeviceOptionsView: View {
                     }
                     .disabled(mode == entry.connectionMode && cleanAddress == entry.tailscaleAddress)
                 }
+            }
+            .alert(l10n.t("hosts.unbind_confirm_title"), isPresented: $confirmUnbind) {
+                Button(l10n.t("hosts.unbind_btn"), role: .destructive) {
+                    if let hostID = matchedCloudHost?.hostID, !hostID.isEmpty {
+                        viewModel.unbindCloudHost(hostID: hostID, localEntryID: entry.id)
+                    }
+                    dismiss()
+                }
+                Button(l10n.t("btn.cancel"), role: .cancel) {}
+            } message: {
+                Text("\(entry.displayAlias)\n\n\(l10n.t("hosts.unbind_confirm_body"))")
             }
             .alert(l10n.t("lobby.remove_confirm"), isPresented: $confirmRemove) {
                 Button(l10n.t("btn.delete"), role: .destructive) {

@@ -1,7 +1,10 @@
+import asyncio
 import hmac
+import ipaddress
 import json
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -11,7 +14,7 @@ from typing import Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -284,6 +287,284 @@ def set_store_for_tests(store: CoordStore) -> None:
     _store = store
 
 
+PUNCH_OFFER_TTL_SEC = 15.0
+PUNCH_MAX_PENDING_PER_HOST = 8
+PUNCH_MAX_TOTAL_OFFERS = 4096
+PUNCH_MAX_CANDIDATES = 16
+PUNCH_POLL_MAX_WAIT_MS = 20_000
+PUNCH_ANSWER_MAX_WAIT_MS = 5_000
+PUNCH_OFFER_IP_LIMIT = 45
+PUNCH_OFFER_TARGET_LIMIT = 30
+PUNCH_POLL_IP_LIMIT = 120
+PUNCH_HOST_RECENT_POLL_SEC = 25.0
+VALID_NAT_TYPES = {"cone", "symmetric", "open_internet", "unknown"}
+
+
+class PunchRendezvousStore:
+    """Pure in-memory Ed25519-authenticated P2P hole-punch signaling store (zero media relay)."""
+
+    def __init__(self, offer_ttl_sec: float = PUNCH_OFFER_TTL_SEC) -> None:
+        self.offer_ttl_sec = offer_ttl_sec
+        self._offers: dict[str, dict[str, Any]] = {}
+        self._host_queues: dict[str, deque[str]] = defaultdict(deque)
+        self._answers: dict[str, dict[str, Any]] = {}
+        self._poll_waiters: dict[str, list[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = defaultdict(list)
+        self._answer_waiters: dict[str, list[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = defaultdict(list)
+        self._host_last_poll: dict[str, float] = {}
+        self._offer_ip_buckets: dict[str, deque[float]] = defaultdict(deque)
+        self._offer_target_buckets: dict[str, deque[float]] = defaultdict(deque)
+        self._poll_ip_buckets: dict[str, deque[float]] = defaultdict(deque)
+
+    @staticmethod
+    def _prune_deque(dq: deque[float], cutoff: float) -> None:
+        while dq and dq[0] < cutoff:
+            dq.popleft()
+
+    @staticmethod
+    def _check_bucket(buckets: dict[str, deque[float]], key: str, limit: int, now: float) -> bool:
+        cutoff = now - MISS_WINDOW_SEC
+        if len(buckets) > 4096:
+            stale = [k for k, v in buckets.items() if not v or v[-1] < cutoff]
+            for k in stale:
+                del buckets[k]
+        dq = buckets[key]
+        while dq and dq[0] < cutoff:
+            dq.popleft()
+        if len(dq) >= limit:
+            return True
+        dq.append(now)
+        return False
+
+    def check_offer_rate_limit(self, ip: str, target_ep: str, now_mono: float | None = None) -> bool:
+        now = time.monotonic() if now_mono is None else now_mono
+        if self._check_bucket(self._offer_ip_buckets, ip, PUNCH_OFFER_IP_LIMIT, now):
+            return True
+        if self._check_bucket(self._offer_target_buckets, target_ep, PUNCH_OFFER_TARGET_LIMIT, now):
+            return True
+        return False
+
+    def check_poll_rate_limit(self, ip: str, now_mono: float | None = None) -> bool:
+        now = time.monotonic() if now_mono is None else now_mono
+        return self._check_bucket(self._poll_ip_buckets, ip, PUNCH_POLL_IP_LIMIT, now)
+
+    @staticmethod
+    def _notify_waiters(waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]]) -> None:
+        for loop, ev in list(waiters):
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(ev.set)
+
+    def prune_expired(self, now_mono: float | None = None) -> None:
+        now = time.monotonic() if now_mono is None else now_mono
+        expired_ids = [oid for oid, item in self._offers.items() if item["expires_mono"] <= now]
+        for oid in expired_ids:
+            item = self._offers.pop(oid, None)
+            self._answers.pop(oid, None)
+            if item is not None:
+                q = self._host_queues.get(item["target_endpoint_id"])
+                if q is not None:
+                    try:
+                        q.remove(oid)
+                    except ValueError:
+                        pass
+                    if not q:
+                        self._host_queues.pop(item["target_endpoint_id"], None)
+        if len(self._host_last_poll) > 4096:
+            stale_hosts = [
+                ep for ep, ts in self._host_last_poll.items()
+                if (now - ts) > PUNCH_HOST_RECENT_POLL_SEC * 4
+            ]
+            for ep in stale_hosts:
+                self._host_last_poll.pop(ep, None)
+
+    def is_host_listening(self, target_ep: str, now_mono: float | None = None) -> bool:
+        now = time.monotonic() if now_mono is None else now_mono
+        if self._poll_waiters.get(target_ep):
+            return True
+        last = self._host_last_poll.get(target_ep)
+        return last is not None and (now - last) <= PUNCH_HOST_RECENT_POLL_SEC
+
+    def create_offer(
+        self,
+        *,
+        target_endpoint_id: str,
+        client_endpoint_id: str,
+        client_device_id: str,
+        stage: int,
+        nonce: str,
+        nat_type: str,
+        candidates: list[str],
+        now_mono: float | None = None,
+    ) -> tuple[str, bool]:
+        now = time.monotonic() if now_mono is None else now_mono
+        self.prune_expired(now)
+        if len(self._offers) >= PUNCH_MAX_TOTAL_OFFERS:
+            oldest_id = min(self._offers, key=lambda oid: self._offers[oid]["created_mono"])
+            old = self._offers.pop(oldest_id, None)
+            self._answers.pop(oldest_id, None)
+            if old is not None:
+                q_old = self._host_queues.get(old["target_endpoint_id"])
+                if q_old is not None:
+                    try:
+                        q_old.remove(oldest_id)
+                    except ValueError:
+                        pass
+
+        offer_id = secrets.token_hex(12)
+        record = {
+            "offer_id": offer_id,
+            "target_endpoint_id": target_endpoint_id,
+            "client_endpoint_id": client_endpoint_id,
+            "client_device_id": client_device_id,
+            "stage": stage,
+            "nonce": nonce,
+            "nat_type": nat_type,
+            "candidates": candidates,
+            "created_mono": now,
+            "expires_mono": now + self.offer_ttl_sec,
+            "created_at_ms": _now_ms(),
+        }
+        q = self._host_queues[target_endpoint_id]
+        while len(q) >= PUNCH_MAX_PENDING_PER_HOST:
+            dropped = q.popleft()
+            self._offers.pop(dropped, None)
+            self._answers.pop(dropped, None)
+        self._offers[offer_id] = record
+        q.append(offer_id)
+        self._notify_waiters(self._poll_waiters.get(target_endpoint_id, []))
+        return offer_id, self.is_host_listening(target_endpoint_id, now)
+
+    def _pop_host_offers(self, endpoint_id: str, now_mono: float | None = None) -> list[dict[str, Any]]:
+        now = time.monotonic() if now_mono is None else now_mono
+        self.prune_expired(now)
+        q = self._host_queues.get(endpoint_id)
+        if not q:
+            return []
+        out: list[dict[str, Any]] = []
+        while q:
+            oid = q.popleft()
+            item = self._offers.get(oid)
+            if item is not None and item["expires_mono"] > now:
+                out.append(
+                    {
+                        "offer_id": item["offer_id"],
+                        "client_endpoint_id": item["client_endpoint_id"],
+                        "client_device_id": item["client_device_id"],
+                        "stage": item["stage"],
+                        "nonce": item["nonce"],
+                        "nat_type": item["nat_type"],
+                        "candidates": list(item["candidates"]),
+                        "created_at_ms": item["created_at_ms"],
+                    }
+                )
+        self._host_queues.pop(endpoint_id, None)
+        return out
+
+    async def poll_offers(self, endpoint_id: str, wait_ms: int) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        self._host_last_poll[endpoint_id] = now
+        immediate = self._pop_host_offers(endpoint_id, now)
+        if immediate or wait_ms <= 0:
+            return immediate
+
+        loop = asyncio.get_running_loop()
+        ev = asyncio.Event()
+        entry = (loop, ev)
+        waiters = self._poll_waiters[endpoint_id]
+        waiters.append(entry)
+        try:
+            try:
+                await asyncio.wait_for(ev.wait(), timeout=wait_ms / 1000.0)
+            except asyncio.TimeoutError:
+                pass
+            self._host_last_poll[endpoint_id] = time.monotonic()
+            return self._pop_host_offers(endpoint_id)
+        finally:
+            try:
+                waiters.remove(entry)
+            except ValueError:
+                pass
+            if not waiters:
+                self._poll_waiters.pop(endpoint_id, None)
+
+    def submit_answer(
+        self,
+        *,
+        offer_id: str,
+        host_endpoint_id: str,
+        stage: int,
+        nat_type: str,
+        cert_fingerprint: str,
+        candidates: list[str],
+        start_delay_ms: int,
+        now_mono: float | None = None,
+    ) -> dict[str, Any]:
+        now = time.monotonic() if now_mono is None else now_mono
+        self.prune_expired(now)
+        offer = self._offers.get(offer_id)
+        if offer is None:
+            raise HTTPException(status_code=404, detail="punch offer not found or expired")
+        if offer["target_endpoint_id"] != host_endpoint_id:
+            raise HTTPException(status_code=403, detail="host_endpoint_id mismatch")
+        if int(offer["stage"]) != int(stage):
+            raise HTTPException(status_code=400, detail="stage mismatch")
+        answer = {
+            "offer_id": offer_id,
+            "host_endpoint_id": host_endpoint_id,
+            "stage": stage,
+            "nat_type": nat_type,
+            "cert_fingerprint": cert_fingerprint,
+            "candidates": candidates,
+            "start_delay_ms": start_delay_ms,
+            "answered_at_ms": _now_ms(),
+        }
+        self._answers[offer_id] = answer
+        self._notify_waiters(self._answer_waiters.get(offer_id, []))
+        return answer
+
+    async def wait_answer(self, offer_id: str, client_endpoint_id: str, wait_ms: int) -> dict[str, Any] | None:
+        self.prune_expired()
+        offer = self._offers.get(offer_id)
+        if offer is None:
+            raise HTTPException(status_code=404, detail="punch offer not found or expired")
+        if offer["client_endpoint_id"] != client_endpoint_id:
+            raise HTTPException(status_code=403, detail="client_endpoint_id mismatch")
+
+        existing = self._answers.get(offer_id)
+        if existing is not None or wait_ms <= 0:
+            return existing
+
+        loop = asyncio.get_running_loop()
+        ev = asyncio.Event()
+        entry = (loop, ev)
+        waiters = self._answer_waiters[offer_id]
+        waiters.append(entry)
+        try:
+            try:
+                await asyncio.wait_for(ev.wait(), timeout=wait_ms / 1000.0)
+            except asyncio.TimeoutError:
+                pass
+            return self._answers.get(offer_id)
+        finally:
+            try:
+                waiters.remove(entry)
+            except ValueError:
+                pass
+            if not waiters:
+                self._answer_waiters.pop(offer_id, None)
+
+
+_punch_store = PunchRendezvousStore()
+
+
+def get_punch_store() -> PunchRendezvousStore:
+    return _punch_store
+
+
+def set_punch_store_for_tests(store: PunchRendezvousStore) -> None:
+    global _punch_store
+    _punch_store = store
+
+
 app.include_router(push.router(push.get_push_store, get_store))
 
 
@@ -368,6 +649,73 @@ class BatchProbeQueryItem(BaseModel):
 
 class CoordResolveBatchReq(BaseModel):
     queries: list[BatchProbeQueryItem] = Field(default_factory=list)
+
+
+class PunchOfferReq(BaseModel):
+    target_endpoint_id: str
+    client_endpoint_id: str
+    client_device_id: str = ""
+    stage: int = 1
+    nonce: str
+    nat_type: str = "unknown"
+    candidates: list[str] = Field(default_factory=list)
+    timestamp_ms: int
+    signature_hex: str
+
+
+class PunchAnswerReq(BaseModel):
+    offer_id: str
+    host_endpoint_id: str
+    stage: int = 1
+    nat_type: str = "unknown"
+    cert_fingerprint: str = ""
+    candidates: list[str] = Field(default_factory=list)
+    start_delay_ms: int = 40
+    timestamp_ms: int
+    signature_hex: str
+
+
+def _verify_ed25519_sig(pubkey_hex: str, signature_hex: str, msg: bytes) -> None:
+    if not _is_hex_len(pubkey_hex, 64) or not _is_hex_len(signature_hex, 128):
+        raise HTTPException(status_code=400, detail="invalid key or signature format")
+    try:
+        vk = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pubkey_hex))
+        vk.verify(bytes.fromhex(signature_hex), msg)
+    except (InvalidSignature, ValueError):
+        raise HTTPException(status_code=401, detail="invalid signature")
+
+
+def _normalize_punch_candidates(raw_list: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_list[:PUNCH_MAX_CANDIDATES]:
+        s = (raw or "").strip()
+        if not s or len(s) > 80 or "," in s or any(ch.isspace() for ch in s):
+            raise HTTPException(status_code=400, detail="invalid candidate address")
+        if s.startswith("["):
+            if "]:" not in s:
+                raise HTTPException(status_code=400, detail="invalid ipv6 candidate")
+            host_part, port_part = s[1:].rsplit("]:", 1)
+        else:
+            if ":" not in s:
+                raise HTTPException(status_code=400, detail="invalid ipv4 candidate")
+            host_part, port_part = s.rsplit(":", 1)
+        try:
+            ip = ipaddress.ip_address(host_part)
+            port = int(port_part)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid candidate ip or port")
+        if port < 1 or port > 65535 or ip.is_unspecified or ip.is_multicast:
+            raise HTTPException(status_code=400, detail="invalid candidate port or address")
+        if s not in seen:
+            seen.add(s)
+            cleaned.append(s)
+    return cleaned
+
+
+def _normalize_nat_type(raw: str) -> str:
+    val = (raw or "").strip().lower()
+    return val if val in VALID_NAT_TYPES else "unknown"
 
 
 @app.get("/health")
@@ -562,3 +910,167 @@ def resolve_batch(req: CoordResolveBatchReq, request: Request) -> JSONResponse:
             )
 
     return JSONResponse({"items": items}, status_code=200)
+
+
+@app.post("/v1/punch/offer")
+async def punch_offer(req: PunchOfferReq, request: Request) -> JSONResponse:
+    now_ms = _now_ms()
+    if abs(now_ms - int(req.timestamp_ms)) > MAX_CLOCK_SKEW_MS:
+        raise HTTPException(status_code=400, detail="stale timestamp")
+
+    target_ep = req.target_endpoint_id.strip().lower()
+    client_ep = req.client_endpoint_id.strip().lower()
+    sig_hex = req.signature_hex.strip().lower()
+    nonce = req.nonce.strip().lower()
+    stage = int(req.stage)
+    nat_type = _normalize_nat_type(req.nat_type)
+
+    if not _is_hex_len(target_ep, 64) or not _is_hex_len(client_ep, 64):
+        raise HTTPException(status_code=400, detail="invalid endpoint_id")
+    if stage not in (1, 2):
+        raise HTTPException(status_code=400, detail="invalid punch stage")
+    if len(nonce) < 16 or len(nonce) > 64 or not _is_hex_len(nonce, len(nonce)):
+        raise HTTPException(status_code=400, detail="invalid nonce")
+
+    candidates = _normalize_punch_candidates(req.candidates)
+    if not candidates:
+        raise HTTPException(status_code=400, detail="candidates required")
+
+    msg = (
+        f"openuu-punch-offer-v1:{target_ep}:{client_ep}:{stage}:{nonce}:{nat_type}:"
+        f"{int(req.timestamp_ms)}:{','.join(candidates)}"
+    ).encode("utf-8")
+    _verify_ed25519_sig(client_ep, sig_hex, msg)
+
+    pstore = get_punch_store()
+    ip = _client_ip(request)
+    if pstore.check_offer_rate_limit(ip, target_ep):
+        return JSONResponse({"ok": False, "error": "rate_limited"}, status_code=429)
+
+    offer_id, host_listening = pstore.create_offer(
+        target_endpoint_id=target_ep,
+        client_endpoint_id=client_ep,
+        client_device_id=req.client_device_id.strip()[:128],
+        stage=stage,
+        nonce=nonce,
+        nat_type=nat_type,
+        candidates=candidates,
+    )
+    return JSONResponse(
+        {
+            "ok": True,
+            "offer_id": offer_id,
+            "host_listening": host_listening,
+            "ttl_sec": int(pstore.offer_ttl_sec),
+        },
+        status_code=200,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/v1/punch/poll/{raw_endpoint_id}")
+async def punch_poll(
+    raw_endpoint_id: str,
+    request: Request,
+    ts: int = Query(...),
+    sig: str = Query(...),
+    wait_ms: int = Query(default=15_000),
+) -> JSONResponse:
+    now_ms = _now_ms()
+    if abs(now_ms - int(ts)) > MAX_CLOCK_SKEW_MS:
+        raise HTTPException(status_code=400, detail="stale timestamp")
+
+    ep = (raw_endpoint_id or "").strip().lower()
+    sig_hex = (sig or "").strip().lower()
+    if not _is_hex_len(ep, 64):
+        raise HTTPException(status_code=400, detail="invalid endpoint_id")
+
+    msg = f"openuu-punch-poll-v1:{ep}:{int(ts)}".encode("utf-8")
+    _verify_ed25519_sig(ep, sig_hex, msg)
+
+    pstore = get_punch_store()
+    ip = _client_ip(request)
+    if pstore.check_poll_rate_limit(ip):
+        return JSONResponse({"ok": False, "error": "rate_limited", "offers": []}, status_code=429)
+
+    clamped_wait = max(0, min(int(wait_ms), PUNCH_POLL_MAX_WAIT_MS))
+    offers = await pstore.poll_offers(ep, clamped_wait)
+    return JSONResponse(
+        {"ok": True, "offers": offers},
+        status_code=200,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/v1/punch/answer")
+async def punch_answer(req: PunchAnswerReq) -> JSONResponse:
+    now_ms = _now_ms()
+    if abs(now_ms - int(req.timestamp_ms)) > MAX_CLOCK_SKEW_MS:
+        raise HTTPException(status_code=400, detail="stale timestamp")
+
+    offer_id = req.offer_id.strip().lower()
+    host_ep = req.host_endpoint_id.strip().lower()
+    sig_hex = req.signature_hex.strip().lower()
+    stage = int(req.stage)
+    nat_type = _normalize_nat_type(req.nat_type)
+    cert_fp = req.cert_fingerprint.strip().lower()
+    start_delay_ms = max(0, min(int(req.start_delay_ms), 500))
+
+    if not _is_hex_len(offer_id, 24) or not _is_hex_len(host_ep, 64):
+        raise HTTPException(status_code=400, detail="invalid offer_id or host_endpoint_id")
+    if stage not in (1, 2):
+        raise HTTPException(status_code=400, detail="invalid punch stage")
+    if cert_fp and (len(cert_fp) > 128 or any(ch not in "0123456789abcdef:" for ch in cert_fp)):
+        raise HTTPException(status_code=400, detail="invalid cert_fingerprint")
+
+    candidates = _normalize_punch_candidates(req.candidates)
+    if not candidates:
+        raise HTTPException(status_code=400, detail="candidates required")
+
+    msg = (
+        f"openuu-punch-answer-v1:{offer_id}:{host_ep}:{stage}:{nat_type}:{cert_fp}:"
+        f"{start_delay_ms}:{int(req.timestamp_ms)}:{','.join(candidates)}"
+    ).encode("utf-8")
+    _verify_ed25519_sig(host_ep, sig_hex, msg)
+
+    pstore = get_punch_store()
+    pstore.submit_answer(
+        offer_id=offer_id,
+        host_endpoint_id=host_ep,
+        stage=stage,
+        nat_type=nat_type,
+        cert_fingerprint=cert_fp,
+        candidates=candidates,
+        start_delay_ms=start_delay_ms,
+    )
+    return JSONResponse({"ok": True, "offer_id": offer_id}, status_code=200, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/v1/punch/answer/{raw_offer_id}")
+async def punch_wait_answer(
+    raw_offer_id: str,
+    client: str = Query(...),
+    ts: int = Query(...),
+    sig: str = Query(...),
+    wait_ms: int = Query(default=4_000),
+) -> JSONResponse:
+    now_ms = _now_ms()
+    if abs(now_ms - int(ts)) > MAX_CLOCK_SKEW_MS:
+        raise HTTPException(status_code=400, detail="stale timestamp")
+
+    offer_id = (raw_offer_id or "").strip().lower()
+    client_ep = (client or "").strip().lower()
+    sig_hex = (sig or "").strip().lower()
+    if not _is_hex_len(offer_id, 24) or not _is_hex_len(client_ep, 64):
+        raise HTTPException(status_code=400, detail="invalid offer_id or client")
+
+    msg = f"openuu-punch-wait-v1:{offer_id}:{client_ep}:{int(ts)}".encode("utf-8")
+    _verify_ed25519_sig(client_ep, sig_hex, msg)
+
+    clamped_wait = max(0, min(int(wait_ms), PUNCH_ANSWER_MAX_WAIT_MS))
+    answer = await get_punch_store().wait_answer(offer_id, client_ep, clamped_wait)
+    return JSONResponse(
+        {"ok": True, "found": answer is not None, "answer": answer},
+        status_code=200,
+        headers={"Cache-Control": "no-store"},
+    )

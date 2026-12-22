@@ -606,6 +606,56 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeGetManagedWanConfigJson(JNIEnv *e
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeGetCloudConfigJson(JNIEnv *env, jclass /*clazz*/) {
+    char *raw = openuu_get_cloud_config_json();
+    if (!raw) return utf8_to_jstring(env, "{}");
+    jstring result = utf8_to_jstring(env, raw);
+    openuu_free_string(raw);
+    return result;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeCloudHttpRequestJson(
+    JNIEnv *env,
+    jclass /*clazz*/,
+    jstring request_json
+) {
+    std::string req = jstring_to_utf8(env, request_json);
+    char *raw = openuu_cloud_http_request_json(req.c_str());
+    if (!raw) return utf8_to_jstring(env, "{\"status\":0,\"body\":\"\",\"error\":\"native call failed\"}");
+    jstring result = utf8_to_jstring(env, raw);
+    openuu_free_string(raw);
+    return result;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeVerifyEd25519B64(
+    JNIEnv *env,
+    jclass /*clazz*/,
+    jstring pubkey_b64,
+    jstring payload_b64,
+    jstring sig_b64
+) {
+    std::string pk = jstring_to_utf8(env, pubkey_b64);
+    std::string payload = jstring_to_utf8(env, payload_b64);
+    std::string sig = jstring_to_utf8(env, sig_b64);
+    return openuu_verify_ed25519_b64(pk.c_str(), payload.c_str(), sig.c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSetRuntimeRelayAuthJson(
+    JNIEnv *env,
+    jclass /*clazz*/,
+    jlong handle,
+    jstring relay_json
+) {
+    auto entry = lookup_entry(static_cast<uint64_t>(handle));
+    if (!entry || !entry->rt) return -1;
+    std::string json_s = jstring_to_utf8(env, relay_json);
+    return openuu_set_runtime_relay_auth_json(entry->rt, json_s.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_ren_onekb_openuu_OpenUUNativeBridge_nativeGetNetworkOverrideJson(JNIEnv *env, jclass /*clazz*/, jstring directory) {
     std::string path = jstring_to_utf8(env, directory);
     char *raw = openuu_get_network_override_json(path.c_str());

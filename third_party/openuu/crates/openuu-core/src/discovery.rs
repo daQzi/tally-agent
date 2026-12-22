@@ -229,6 +229,12 @@ impl DiscoveryService {
             .unwrap_or_default()
     }
 
+    pub fn clear_peers(&self) {
+        if let Ok(mut state) = self.browser.lock() {
+            state.peers.clear();
+        }
+    }
+
     pub fn find_peer_by_code_or_id(&self, query: &str) -> Option<DiscoveredPeer> {
         let norm_code = normalize_device_code(query);
         self.browser.lock().ok().and_then(|state| {

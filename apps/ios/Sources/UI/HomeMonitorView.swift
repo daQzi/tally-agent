@@ -8,13 +8,13 @@ public struct HomeMonitorView: View {
     private let l10n = L10nStore.shared
 
     private enum WorkbenchTab: Hashable {
-        case watch
-        case apps
-        case devices
-        case settings
+        case agent
+        case remote
+        case listen
+        case mine
     }
 
-    @State private var selectedTab: WorkbenchTab = .watch
+    @State private var selectedTab: WorkbenchTab = .agent
     @State private var searchQuery: String = ""
     @State private var appsSearchQuery: String = ""
     @State private var pickerSearch: String = ""
@@ -29,20 +29,23 @@ public struct HomeMonitorView: View {
 
     public var body: some View {
         let palette = DingPinMobilePalette.palette(for: colorScheme)
-        let unreadTotal = InboxRow.unread(viewModel.watchedPins, rules: viewModel.watchRules).count
+        let hasAgentAttention = viewModel.agentHookSessions.contains(where: \.needsAttention)
+        let hasLiveQA = viewModel.liveQATeleprompter?.active == true
 
         Group {
             switch selectedTab {
-            case .watch:
-                watchTabContent(palette: palette)
+            case .agent:
+                MobileAgentFeedView(viewModel: viewModel) {
+                    showDisconnectConfirm = true
+                }
+                .transition(.opacity)
+            case .remote:
+                remoteControlHubContent(palette: palette)
                     .transition(.opacity)
-            case .apps:
-                appsTabContent(palette: palette)
+            case .listen:
+                MobileListenAssistantView(viewModel: viewModel)
                     .transition(.opacity)
-            case .devices:
-                deviceTabContent(palette: palette)
-                    .transition(.opacity)
-            case .settings:
+            case .mine:
                 MobileSettingsView(viewModel: viewModel, isConnected: true)
                     .transition(.opacity)
             }
@@ -57,7 +60,7 @@ public struct HomeMonitorView: View {
             .ignoresSafeArea()
         }
         .safeAreaInset(edge: .bottom) {
-            bottomWorkbenchTabBar(palette: palette, hasAlertBadge: unreadTotal > 0)
+            bottomWorkbenchTabBar(palette: palette, hasAgentBadge: hasAgentAttention, hasListenBadge: hasLiveQA)
         }
         .alert(item: $switchHost) { device in
             Alert(title: Text(l10n.t("workspace.switch_host") + " · " + device.displayAlias),
@@ -183,6 +186,137 @@ public struct HomeMonitorView: View {
                     .padding(.bottom, 12)
                 }
             }
+            .refreshable { viewModel.requestSnapshot(); viewModel.requestHostAppLibrary() }
+        }
+    }
+
+    // MARK: - Tab 2: Remote Control ("远控" = Apps + Host Controls)
+
+    private func remoteControlHubContent(palette: DingPinMobilePalette) -> some View {
+        VStack(spacing: 0) {
+            workbenchHostTopBar(palette: palette, showAddWindow: false)
+
+            if viewModel.hostScreenLocked {
+                hostLockedBanner(palette: palette)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    viewModel.openFullDesktopFallback()
+                } label: {
+                    Label(l10n.t("device.full_desktop"), systemImage: "display")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.ctaInk)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 38)
+                        .background(palette.azure, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    viewModel.togglePrivacyCurtain(!viewModel.privacyCurtainEnabled, lockOnExit: viewModel.privacyLockOnExit)
+                } label: {
+                    Label(viewModel.privacyCurtainEnabled ? "防窥开启中" : "隐私防窥", systemImage: viewModel.privacyCurtainEnabled ? "eye.slash.fill" : "eye.slash")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(viewModel.privacyCurtainEnabled ? palette.emerald : palette.ink)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 38)
+                        .background(viewModel.privacyCurtainEnabled ? palette.emeraldSoft : palette.recessed, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    viewModel.wakeHostDisplay()
+                } label: {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.azure)
+                        .frame(width: 40, height: 38)
+                        .background(palette.azureSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(l10n.t("home.wake_host"))
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 2)
+
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(palette.azure)
+                    TextField(l10n.t("home.search_host_windows"), text: $appsSearchQuery)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.ink)
+                    if !appsSearchQuery.isEmpty {
+                        Button { appsSearchQuery = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(palette.muted)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: BrushedReelTokens.searchHeight)
+                .background(ReelPlate())
+
+                Button {
+                    viewModel.requestSnapshot()
+                    viewModel.requestHostAppLibrary()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(palette.azure)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(l10n.t("btn.refresh"))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+
+            ScrollView {
+                let apps = allComputerApps
+                let watchedBundles = Set(viewModel.watchedPins.map { $0.bundleID.lowercased() })
+                if apps.isEmpty {
+                    emptyAppsState(palette: palette)
+                        .padding(.top, 14)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        let running = apps.filter { $0.is_installed_only != true }
+                        if !running.isEmpty {
+                            Text(l10n.t("workspace.running"))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.muted)
+                                .padding(.horizontal, 4)
+                            VStack(spacing: 0) {
+                                ForEach(Array(running.enumerated()), id: \.element.id) { idx, app in
+                                    if idx > 0 { Divider().padding(.leading, 56) }
+                                    appRow(app, palette, isWatched: watchedBundles.contains(app.bundle_id.lowercased()))
+                                }
+                            }
+                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border, lineWidth: 0.8))
+                        }
+                        let installed = apps.filter { $0.is_installed_only == true }
+                        if !installed.isEmpty {
+                            DisclosureGroup(l10n.t("workspace.installed"), isExpanded: $showInstalled) {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(installed.enumerated()), id: \.element.id) { idx, app in
+                                        if idx > 0 { Divider().padding(.leading, 56) }
+                                        appRow(app, palette, isWatched: watchedBundles.contains(app.bundle_id.lowercased()))
+                                    }
+                                }
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border, lineWidth: 0.8))
+                            }
+                            .padding(.vertical, 6)
+                        }
+                    }.padding(12)
+                }
+            }
+            .onChange(of: appsSearchQuery) { _, text in showInstalled = !text.isEmpty }
             .refreshable { viewModel.requestSnapshot(); viewModel.requestHostAppLibrary() }
         }
     }
@@ -642,7 +776,7 @@ public struct HomeMonitorView: View {
                     .foregroundStyle(palette.muted)
                     .padding(.horizontal, 16)
                 Button {
-                    selectedTab = .apps
+                    selectedTab = .remote
                 } label: {
                     Text(l10n.t("wb.tab_pins"))
                         .font(.caption.weight(.semibold))
@@ -1017,42 +1151,42 @@ public struct HomeMonitorView: View {
         }
     }
 
-    // MARK: - Bottom 4-Tab Bar (关注 / 应用 / 设备 / 设置)
+    // MARK: - Bottom 4-Tab Bar (Agent / 远控 / 听助 / 我的)
 
-    private func bottomWorkbenchTabBar(palette: DingPinMobilePalette, hasAlertBadge: Bool) -> some View {
-        VStack(spacing: 0) {
-            Rectangle().fill(palette.border).frame(height: 0.5)
-            HStack(spacing: 4) {
-                tabPill(
-                    tab: .watch,
-                    title: l10n.t("workspace.focus"),
-                    showDot: hasAlertBadge,
-                    palette: palette
-                )
-                tabPill(
-                    tab: .apps,
-                    title: l10n.t("wb.tab_pins"),
-                    showDot: false,
-                    palette: palette
-                )
-                tabPill(
-                    tab: .devices,
-                    title: l10n.t("wb.tab_devices"),
-                    showDot: false,
-                    palette: palette
-                )
-                tabPill(
-                    tab: .settings,
-                    title: l10n.t("wb.tab_settings", default: "设置"),
-                    showDot: viewModel.hasSilentUpdateBadge,
-                    palette: palette
-                )
-            }
-            .padding(.horizontal, 8)
-            .padding(.top, 6)
-            .padding(.bottom, 4)
+    private func bottomWorkbenchTabBar(palette: DingPinMobilePalette, hasAgentBadge: Bool, hasListenBadge: Bool) -> some View {
+        HStack(spacing: 4) {
+            tabPill(
+                tab: .agent,
+                title: l10n.t("mobile.tab.agent", default: "Agent"),
+                showDot: hasAgentBadge,
+                palette: palette
+            )
+            tabPill(
+                tab: .remote,
+                title: l10n.t("mobile.tab.remote", default: "远控"),
+                showDot: false,
+                palette: palette
+            )
+            tabPill(
+                tab: .listen,
+                title: l10n.t("mobile.tab.listen", default: "听助"),
+                showDot: hasListenBadge,
+                palette: palette
+            )
+            tabPill(
+                tab: .mine,
+                title: l10n.t("mobile.tab.mine", default: "我的"),
+                showDot: viewModel.hasSilentUpdateBadge,
+                palette: palette
+            )
         }
-        .background(palette.dockGlass.ignoresSafeArea(edges: .bottom))
+        .padding(6)
+        .frame(height: 64)
+        .background(palette.surface, in: Capsule())
+        .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.6))
+        .shadow(color: .black.opacity(palette.isDark ? 0.24 : 0.06), radius: 22, y: 8)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
     }
 
     private func tabPill(
@@ -1064,10 +1198,10 @@ public struct HomeMonitorView: View {
         let active = selectedTab == tab
         let iconName: String
         switch tab {
-        case .watch: iconName = active ? "eye.fill" : "bell.badge"
-        case .apps: iconName = "square.grid.2x2.fill"
-        case .devices: iconName = "desktopcomputer"
-        case .settings: iconName = "gearshape"
+        case .agent: iconName = "terminal"
+        case .remote: iconName = "desktopcomputer"
+        case .listen: iconName = "waveform"
+        case .mine: iconName = "person.crop.circle"
         }
         return Button {
             selectedTab = tab
@@ -1075,22 +1209,19 @@ public struct HomeMonitorView: View {
             VStack(spacing: 3) {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: iconName)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(active ? palette.azure : palette.muted)
-                        .frame(width: 48, height: 30)
-                        .background(active ? palette.azureSoft : .clear, in: Capsule())
+                        .font(.system(size: 16, weight: active ? .semibold : .regular))
                     if showDot {
-                        Circle().fill(palette.vermilion).frame(width: 7, height: 7).offset(x: -7, y: 3)
+                        Circle().fill(palette.vermilion).frame(width: 6, height: 6).offset(x: 6, y: -2)
                     }
                 }
                 Text(title)
-                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? palette.azure : palette.muted)
+                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 46)
-            .contentShape(Rectangle())
+            .foregroundStyle(active ? palette.ink : palette.muted)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(active ? palette.recessed : .clear, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -1238,13 +1369,18 @@ struct WorkbenchTitle: View {
     let palette: DingPinMobilePalette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                .foregroundStyle(palette.ink).padding(.horizontal, 20).padding(.vertical, 10)
-                .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-                .background(palette.canvas)
-            Rectangle().fill(palette.border).frame(height: 0.5)
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .font(.system(size: 32, weight: .medium, design: .serif))
+                .tracking(-0.6)
+                .accessibilityAddTraits(.isHeader)
+                .foregroundStyle(palette.ink)
+            Spacer()
         }
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, -BrushedReelTokens.pageMargin)
     }
 }

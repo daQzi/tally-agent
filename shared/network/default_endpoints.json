@@ -2,5 +2,7 @@
   "coord_url": "https://61.184.23.186",
   "relay_url": "https://61.184.23.186",
   "relay_auth_token": "",
+  "cloud_url": "https://61.184.23.186",
+  "cloud_entitlement_pubkey": "",
   "direct_domains": []
 }

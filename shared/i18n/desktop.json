@@ -1786,5 +1786,41 @@
     "fr": "Afficher sur le bureau",
     "pt-BR": "Ver na área de trabalho",
     "ru": "На рабочем столе"
+  },
+  "nav.agent_companion": {
+    "en": "Agent Companion",
+    "zh-Hans": "Agent 伴侣",
+    "zh-Hant": "Agent 伴侶",
+    "ja": "Agent コンパニオン",
+    "ko": "Agent 컴패니언",
+    "de": "Agent-Begleiter",
+    "es": "Asistente Agent",
+    "fr": "Compagnon Agent",
+    "pt-BR": "Companheiro Agent",
+    "ru": "Агент-компаньон"
+  },
+  "nav.meeting_and_qa": {
+    "en": "Summary & Live Q&A",
+    "zh-Hans": "会议与解答",
+    "zh-Hant": "會議與解答",
+    "ja": "要約とリアルタイム回答",
+    "ko": "요약 및 실시간 답변",
+    "de": "Zusammenfassung & Live-Q&A",
+    "es": "Resumen y Q&A en vivo",
+    "fr": "Résumé et Q&R en direct",
+    "pt-BR": "Resumo e Q&A ao vivo",
+    "ru": "Итоги и ответы"
+  },
+  "nav.knowledge_skills": {
+    "en": "Knowledge & Skills",
+    "zh-Hans": "知识与技能",
+    "zh-Hant": "知識與技能",
+    "ja": "ナレッジとスキル",
+    "ko": "지식 및 스킬",
+    "de": "Wissen & Skills",
+    "es": "Conocimiento y Skills",
+    "fr": "Connaissances & Skills",
+    "pt-BR": "Conhecimento e Skills",
+    "ru": "Знания и навыки"
   }
 }

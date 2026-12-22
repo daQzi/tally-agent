@@ -90,8 +90,8 @@ public final class SharedWindowStreamHub: @unchecked Sendable {
             config.scalesToFit = true
             config.preservesAspectRatio = true
             config.showsCursor = showsCursor
-            // A low-rate preview needs fewer IOSurfaces. A fast subscriber restores the full queue.
-            config.queueDepth = fps <= 5 ? 3 : 6
+            // Keep ScreenCaptureKit queue depth minimal (2 surfaces) to avoid 6-frame (~100ms) capture buffering.
+            config.queueDepth = 2
             config.ignoreShadowsSingleWindow = ignoreShadows
             config.ignoreGlobalClipSingleWindow = true
             if #available(macOS 14.0, *) {

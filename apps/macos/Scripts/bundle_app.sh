@@ -88,18 +88,8 @@ if [[ "$CONFIG" == "debug" && "$LOCAL_TALLY" -eq 1 ]]; then
   fi
 fi
 
-PI_DIR="$PROJECT_DIR/../../shared/pi"
-PI_TARGET="darwin-$(node -p 'process.arch')"
-if [[ "$UNIVERSAL" -eq 1 ]]; then PI_TARGET="darwin-universal"; fi
-PI_OUT="$PI_DIR/dist/$PI_TARGET"
-if [[ ! -x "$PI_DIR/node_modules/.bin/esbuild" || "$PI_DIR/package-lock.json" -nt "$PI_DIR/node_modules/.package-lock.json" ]]; then
-  npm ci --prefix "$PI_DIR" --ignore-scripts --prefer-offline --no-audit --no-fund --fetch-timeout=600000
-fi
-node "$PI_DIR/build.mjs" "$PI_TARGET"
-mkdir -p "$RESOURCES_DIR/Pi"
-cp "$PI_OUT/agent.mjs" "$PI_OUT/codex-hooks.mjs" "$PI_OUT/NOTICE.txt" "$PI_OUT/NODE-LICENSE.txt" "$RESOURCES_DIR/Pi/"
-cp "$PI_OUT/node" "$MACOS_DIR/TallyPi"
-chmod +x "$MACOS_DIR/TallyPi"
+# TallyPi (116 MB embedded Node.js runtime) is no longer bundled on macOS;
+# AI streaming and Codex hook review now run natively in Swift.
 
 cp "$BIN_PATH" "$MACOS_DIR/Tally"
 chmod +x "$MACOS_DIR/Tally"
@@ -197,13 +187,6 @@ sign_nested_component() {
 }
 
 sign_nested_component "$MACOS_DIR/tally-hook"
-
-# Only the isolated JS engine needs JIT, never the screen capture host.
-case "$SIGN_IDENTITY" in
-  "Developer ID Application"*|"Apple Development"*|"Mac Developer"*|"3rd Party Mac Developer"*)
-    codesign --force --options runtime --entitlements "$PROJECT_DIR/Resources/TallyPi.entitlements" --sign "$SIGN_IDENTITY" --timestamp "$MACOS_DIR/TallyPi" ;;
-  *) sign_nested_component "$MACOS_DIR/TallyPi" ;;
-esac
 
 if [[ -d "$FRAMEWORKS_DIR/Sparkle.framework" ]]; then
   # Sign Sparkle 2 helpers strictly inside-out so XPC/Updater/Autoupdate retain valid signatures.

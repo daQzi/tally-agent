@@ -10,6 +10,7 @@
 		3B5BDCA94432E0ACC5CE9648 /* Sources/App/DingPinMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BF227D67BAEEE503269AEAE /* Sources/App/DingPinMobileApp.swift */; };
 		C27C93D06291460DB0DDD065 /* Sources/Core/AppUpdateService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46165A8A6E25CD463C8CE754 /* Sources/Core/AppUpdateService.swift */; };
 		92B27F87D72371FABC14ACD6 /* Sources/Core/BrushedReelTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3085390667FF722D4F3DD48D /* Sources/Core/BrushedReelTokens.swift */; };
+		2E883CC8C388CA720DE3FB76 /* Sources/Core/CloudAccountStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE656E92EBEF17753ABA50F4 /* Sources/Core/CloudAccountStore.swift */; };
 		01338EFDBF6504BB8EEBD602 /* Sources/Core/DeviceBookStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F52574CA70BB42F52082E32 /* Sources/Core/DeviceBookStore.swift */; };
 		F22CEE9FE1BC5293C0680AD0 /* Sources/Core/DingPinLinkModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BCA1089020EF06A6C07E4A4 /* Sources/Core/DingPinLinkModels.swift */; };
 		C9EFB53D179B3C3B4CD5CAEA /* Sources/Core/DingPinMobileTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD48BF301951F4786F825195 /* Sources/Core/DingPinMobileTheme.swift */; };
@@ -26,14 +27,14 @@
 		59B99E8E59AD43515D32EE25 /* Sources/UI/HomeMonitorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FA6346FAC3F5CA3B426D792 /* Sources/UI/HomeMonitorView.swift */; };
 		E079AC4A9265F4F09E9DD129 /* Sources/UI/LaunchIntroOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6646AF064433365D55B1E95F /* Sources/UI/LaunchIntroOverlayView.swift */; };
 		3DDF7F35EBC82C0DDFA3B858 /* Sources/UI/LinkDiagnosticsSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02EFBB5672B423D2B1A3631 /* Sources/UI/LinkDiagnosticsSheetView.swift */; };
+		4B1BE390E144E93687313403 /* Sources/UI/MobileAgentFeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29776B92B6127A77CD015357 /* Sources/UI/MobileAgentFeedView.swift */; };
+		B70F61C55FE0FC7A0764780C /* Sources/UI/MobileListenAssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1DC94027FD9E5C13B63605D /* Sources/UI/MobileListenAssistantView.swift */; };
+		660C44FE37D39FE6ABB9C08E /* Sources/UI/MobileLoginGateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 909B1D7BF26B8F78D9C00012 /* Sources/UI/MobileLoginGateView.swift */; };
 		247725A66C3D5AE6E386BF83 /* Sources/UI/MobileSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0097ADBD44D434E83CC1E60A /* Sources/UI/MobileSettingsView.swift */; };
-		0DDE4751A98BF38CB4E0AB57 /* Sources/UI/MobileStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2506B93831E9A7169D41617F /* Sources/UI/MobileStudio.swift */; };
 		2821394D0C48D741533761C4 /* Sources/UI/Motion/BrushedReelSurfaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 154BE12A2C9EA76F338615FA /* Sources/UI/Motion/BrushedReelSurfaces.swift */; };
 		C0B9D042927C7FD110CB412E /* Sources/UI/Motion/LaunchCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = E977A9A8C5202EFA04EC3514 /* Sources/UI/Motion/LaunchCamera.swift */; };
 		05921B75004F5B93761BA175 /* Sources/UI/Motion/MagneticIslandMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A05AF7DFD6197ABA3F724940 /* Sources/UI/Motion/MagneticIslandMotion.swift */; };
-		DAF3B438BE518E857DBE605E /* Sources/UI/Motion/MagneticWindowIsland.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9478307459BC93199B7FBC08 /* Sources/UI/Motion/MagneticWindowIsland.swift */; };
 		AF291EBCCA172FE5A2DDFAE4 /* Sources/UI/PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D31751039AD6A28112E03CB /* Sources/UI/PairingView.swift */; };
-		481B02E113F6CDF19B5E02D3 /* Sources/UI/PinDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7266CEC78FF48C57F985AD1 /* Sources/UI/PinDetailView.swift */; };
 		07D91DFED8F320E3C31EC447 /* Sources/UI/QRScannerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F344FA4850649F34A75A362D /* Sources/UI/QRScannerSheet.swift */; };
 		ABA1202664506228D7A7C4BB /* Sources/UI/RemoteKeyboardStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8CC9A0B82444FC48BE38FE1 /* Sources/UI/RemoteKeyboardStrip.swift */; };
 		C109BD22E4D9C5C992A4BE45 /* Sources/UI/RemoteViewportProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B20921AD89A35748A7185AE /* Sources/UI/RemoteViewportProjection.swift */; };
@@ -50,6 +51,7 @@
 		54157FB527528BAB7DCC36E2 /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4328CF09B3DFC6A3AFE12EDF /* CoreMedia.framework */; };
 		D8E8CB5D04BC208A196F327B /* AudioToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7E6FA297C2630C17A21DF13C /* AudioToolbox.framework */; };
 		54EE4C8E0A5E9A758342B5E7 /* Network.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FCED35A4DE8898D78844AF0F /* Network.framework */; };
+		E94126BABB3A463293390039 /* Speech.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AE259A5E14D006908AE4B5F8 /* Speech.framework */; };
 		E23C3B3D06BAA12D8962DD48 /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 00E3B37B3547A36E3B0E15EC /* UserNotifications.framework */; };
 		2A845117B90B18A3AB0C3CE5 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 41342BE9E256248B664CFC12 /* Security.framework */; };
 		849C7998A9A84C8C1185C13D /* SystemConfiguration.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 651E6F55C42463C62C16A0F5 /* SystemConfiguration.framework */; };
@@ -73,6 +75,7 @@
 		9BF227D67BAEEE503269AEAE /* DingPinMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DingPinMobileApp.swift"; path = "Sources/App/DingPinMobileApp.swift"; sourceTree = "<group>"; };
 		46165A8A6E25CD463C8CE754 /* AppUpdateService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppUpdateService.swift"; path = "Sources/Core/AppUpdateService.swift"; sourceTree = "<group>"; };
 		3085390667FF722D4F3DD48D /* BrushedReelTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrushedReelTokens.swift"; path = "Sources/Core/BrushedReelTokens.swift"; sourceTree = "<group>"; };
+		CE656E92EBEF17753ABA50F4 /* CloudAccountStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CloudAccountStore.swift"; path = "Sources/Core/CloudAccountStore.swift"; sourceTree = "<group>"; };
 		5F52574CA70BB42F52082E32 /* DeviceBookStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeviceBookStore.swift"; path = "Sources/Core/DeviceBookStore.swift"; sourceTree = "<group>"; };
 		6BCA1089020EF06A6C07E4A4 /* DingPinLinkModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DingPinLinkModels.swift"; path = "Sources/Core/DingPinLinkModels.swift"; sourceTree = "<group>"; };
 		BD48BF301951F4786F825195 /* DingPinMobileTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DingPinMobileTheme.swift"; path = "Sources/Core/DingPinMobileTheme.swift"; sourceTree = "<group>"; };
@@ -89,14 +92,14 @@
 		5FA6346FAC3F5CA3B426D792 /* HomeMonitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HomeMonitorView.swift"; path = "Sources/UI/HomeMonitorView.swift"; sourceTree = "<group>"; };
 		6646AF064433365D55B1E95F /* LaunchIntroOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LaunchIntroOverlayView.swift"; path = "Sources/UI/LaunchIntroOverlayView.swift"; sourceTree = "<group>"; };
 		A02EFBB5672B423D2B1A3631 /* LinkDiagnosticsSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LinkDiagnosticsSheetView.swift"; path = "Sources/UI/LinkDiagnosticsSheetView.swift"; sourceTree = "<group>"; };
+		29776B92B6127A77CD015357 /* MobileAgentFeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MobileAgentFeedView.swift"; path = "Sources/UI/MobileAgentFeedView.swift"; sourceTree = "<group>"; };
+		C1DC94027FD9E5C13B63605D /* MobileListenAssistantView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MobileListenAssistantView.swift"; path = "Sources/UI/MobileListenAssistantView.swift"; sourceTree = "<group>"; };
+		909B1D7BF26B8F78D9C00012 /* MobileLoginGateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MobileLoginGateView.swift"; path = "Sources/UI/MobileLoginGateView.swift"; sourceTree = "<group>"; };
 		0097ADBD44D434E83CC1E60A /* MobileSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MobileSettingsView.swift"; path = "Sources/UI/MobileSettingsView.swift"; sourceTree = "<group>"; };
-		2506B93831E9A7169D41617F /* MobileStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MobileStudio.swift"; path = "Sources/UI/MobileStudio.swift"; sourceTree = "<group>"; };
 		154BE12A2C9EA76F338615FA /* BrushedReelSurfaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrushedReelSurfaces.swift"; path = "Sources/UI/Motion/BrushedReelSurfaces.swift"; sourceTree = "<group>"; };
 		E977A9A8C5202EFA04EC3514 /* LaunchCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LaunchCamera.swift"; path = "Sources/UI/Motion/LaunchCamera.swift"; sourceTree = "<group>"; };
 		A05AF7DFD6197ABA3F724940 /* MagneticIslandMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MagneticIslandMotion.swift"; path = "Sources/UI/Motion/MagneticIslandMotion.swift"; sourceTree = "<group>"; };
-		9478307459BC93199B7FBC08 /* MagneticWindowIsland.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MagneticWindowIsland.swift"; path = "Sources/UI/Motion/MagneticWindowIsland.swift"; sourceTree = "<group>"; };
 		3D31751039AD6A28112E03CB /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PairingView.swift"; path = "Sources/UI/PairingView.swift"; sourceTree = "<group>"; };
-		D7266CEC78FF48C57F985AD1 /* PinDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PinDetailView.swift"; path = "Sources/UI/PinDetailView.swift"; sourceTree = "<group>"; };
 		F344FA4850649F34A75A362D /* QRScannerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "QRScannerSheet.swift"; path = "Sources/UI/QRScannerSheet.swift"; sourceTree = "<group>"; };
 		F8CC9A0B82444FC48BE38FE1 /* RemoteKeyboardStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteKeyboardStrip.swift"; path = "Sources/UI/RemoteKeyboardStrip.swift"; sourceTree = "<group>"; };
 		7B20921AD89A35748A7185AE /* RemoteViewportProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteViewportProjection.swift"; path = "Sources/UI/RemoteViewportProjection.swift"; sourceTree = "<group>"; };
@@ -132,6 +135,7 @@
 		4328CF09B3DFC6A3AFE12EDF /* CoreMedia.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMedia.framework; path = System/Library/Frameworks/CoreMedia.framework; sourceTree = SDKROOT; };
 		7E6FA297C2630C17A21DF13C /* AudioToolbox.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AudioToolbox.framework; path = System/Library/Frameworks/AudioToolbox.framework; sourceTree = SDKROOT; };
 		FCED35A4DE8898D78844AF0F /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
+		AE259A5E14D006908AE4B5F8 /* Speech.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Speech.framework; path = System/Library/Frameworks/Speech.framework; sourceTree = SDKROOT; };
 		00E3B37B3547A36E3B0E15EC /* UserNotifications.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
 		41342BE9E256248B664CFC12 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		651E6F55C42463C62C16A0F5 /* SystemConfiguration.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SystemConfiguration.framework; path = System/Library/Frameworks/SystemConfiguration.framework; sourceTree = SDKROOT; };
@@ -148,6 +152,7 @@
 				54157FB527528BAB7DCC36E2 /* CoreMedia.framework in Frameworks */,
 				D8E8CB5D04BC208A196F327B /* AudioToolbox.framework in Frameworks */,
 				54EE4C8E0A5E9A758342B5E7 /* Network.framework in Frameworks */,
+				E94126BABB3A463293390039 /* Speech.framework in Frameworks */,
 				E23C3B3D06BAA12D8962DD48 /* UserNotifications.framework in Frameworks */,
 				2A845117B90B18A3AB0C3CE5 /* Security.framework in Frameworks */,
 				849C7998A9A84C8C1185C13D /* SystemConfiguration.framework in Frameworks */,
@@ -173,6 +178,7 @@
 				9BF227D67BAEEE503269AEAE /* Sources/App/DingPinMobileApp.swift */,
 				46165A8A6E25CD463C8CE754 /* Sources/Core/AppUpdateService.swift */,
 				3085390667FF722D4F3DD48D /* Sources/Core/BrushedReelTokens.swift */,
+				CE656E92EBEF17753ABA50F4 /* Sources/Core/CloudAccountStore.swift */,
 				5F52574CA70BB42F52082E32 /* Sources/Core/DeviceBookStore.swift */,
 				6BCA1089020EF06A6C07E4A4 /* Sources/Core/DingPinLinkModels.swift */,
 				BD48BF301951F4786F825195 /* Sources/Core/DingPinMobileTheme.swift */,
@@ -189,14 +195,14 @@
 				5FA6346FAC3F5CA3B426D792 /* Sources/UI/HomeMonitorView.swift */,
 				6646AF064433365D55B1E95F /* Sources/UI/LaunchIntroOverlayView.swift */,
 				A02EFBB5672B423D2B1A3631 /* Sources/UI/LinkDiagnosticsSheetView.swift */,
+				29776B92B6127A77CD015357 /* Sources/UI/MobileAgentFeedView.swift */,
+				C1DC94027FD9E5C13B63605D /* Sources/UI/MobileListenAssistantView.swift */,
+				909B1D7BF26B8F78D9C00012 /* Sources/UI/MobileLoginGateView.swift */,
 				0097ADBD44D434E83CC1E60A /* Sources/UI/MobileSettingsView.swift */,
-				2506B93831E9A7169D41617F /* Sources/UI/MobileStudio.swift */,
 				154BE12A2C9EA76F338615FA /* Sources/UI/Motion/BrushedReelSurfaces.swift */,
 				E977A9A8C5202EFA04EC3514 /* Sources/UI/Motion/LaunchCamera.swift */,
 				A05AF7DFD6197ABA3F724940 /* Sources/UI/Motion/MagneticIslandMotion.swift */,
-				9478307459BC93199B7FBC08 /* Sources/UI/Motion/MagneticWindowIsland.swift */,
 				3D31751039AD6A28112E03CB /* Sources/UI/PairingView.swift */,
-				D7266CEC78FF48C57F985AD1 /* Sources/UI/PinDetailView.swift */,
 				F344FA4850649F34A75A362D /* Sources/UI/QRScannerSheet.swift */,
 				F8CC9A0B82444FC48BE38FE1 /* Sources/UI/RemoteKeyboardStrip.swift */,
 				7B20921AD89A35748A7185AE /* Sources/UI/RemoteViewportProjection.swift */,
@@ -228,6 +234,7 @@
 				4328CF09B3DFC6A3AFE12EDF /* CoreMedia.framework */,
 				7E6FA297C2630C17A21DF13C /* AudioToolbox.framework */,
 				FCED35A4DE8898D78844AF0F /* Network.framework */,
+				AE259A5E14D006908AE4B5F8 /* Speech.framework */,
 				00E3B37B3547A36E3B0E15EC /* UserNotifications.framework */,
 				41342BE9E256248B664CFC12 /* Security.framework */,
 				651E6F55C42463C62C16A0F5 /* SystemConfiguration.framework */,
@@ -322,6 +329,7 @@
 				3B5BDCA94432E0ACC5CE9648 /* Sources/App/DingPinMobileApp.swift in Sources */,
 				C27C93D06291460DB0DDD065 /* Sources/Core/AppUpdateService.swift in Sources */,
 				92B27F87D72371FABC14ACD6 /* Sources/Core/BrushedReelTokens.swift in Sources */,
+				2E883CC8C388CA720DE3FB76 /* Sources/Core/CloudAccountStore.swift in Sources */,
 				01338EFDBF6504BB8EEBD602 /* Sources/Core/DeviceBookStore.swift in Sources */,
 				F22CEE9FE1BC5293C0680AD0 /* Sources/Core/DingPinLinkModels.swift in Sources */,
 				C9EFB53D179B3C3B4CD5CAEA /* Sources/Core/DingPinMobileTheme.swift in Sources */,
@@ -338,14 +346,14 @@
 				59B99E8E59AD43515D32EE25 /* Sources/UI/HomeMonitorView.swift in Sources */,
 				E079AC4A9265F4F09E9DD129 /* Sources/UI/LaunchIntroOverlayView.swift in Sources */,
 				3DDF7F35EBC82C0DDFA3B858 /* Sources/UI/LinkDiagnosticsSheetView.swift in Sources */,
+				4B1BE390E144E93687313403 /* Sources/UI/MobileAgentFeedView.swift in Sources */,
+				B70F61C55FE0FC7A0764780C /* Sources/UI/MobileListenAssistantView.swift in Sources */,
+				660C44FE37D39FE6ABB9C08E /* Sources/UI/MobileLoginGateView.swift in Sources */,
 				247725A66C3D5AE6E386BF83 /* Sources/UI/MobileSettingsView.swift in Sources */,
-				0DDE4751A98BF38CB4E0AB57 /* Sources/UI/MobileStudio.swift in Sources */,
 				2821394D0C48D741533761C4 /* Sources/UI/Motion/BrushedReelSurfaces.swift in Sources */,
 				C0B9D042927C7FD110CB412E /* Sources/UI/Motion/LaunchCamera.swift in Sources */,
 				05921B75004F5B93761BA175 /* Sources/UI/Motion/MagneticIslandMotion.swift in Sources */,
-				DAF3B438BE518E857DBE605E /* Sources/UI/Motion/MagneticWindowIsland.swift in Sources */,
 				AF291EBCCA172FE5A2DDFAE4 /* Sources/UI/PairingView.swift in Sources */,
-				481B02E113F6CDF19B5E02D3 /* Sources/UI/PinDetailView.swift in Sources */,
 				07D91DFED8F320E3C31EC447 /* Sources/UI/QRScannerSheet.swift in Sources */,
 				ABA1202664506228D7A7C4BB /* Sources/UI/RemoteKeyboardStrip.swift in Sources */,
 				C109BD22E4D9C5C992A4BE45 /* Sources/UI/RemoteViewportProjection.swift in Sources */,
@@ -431,13 +439,13 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CURRENT_PROJECT_VERSION = 10002;
+				CURRENT_PROJECT_VERSION = 10500;
 				FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Frameworks");
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-				MARKETING_VERSION = "1.0.2";
+				MARKETING_VERSION = "1.5.0";
 				OTHER_LDFLAGS = ("$(inherited)", "-lresolv");
 				PRODUCT_BUNDLE_IDENTIFIER = app.tally.ios;
 				PRODUCT_NAME = Tally;
@@ -453,13 +461,13 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CURRENT_PROJECT_VERSION = 10002;
+				CURRENT_PROJECT_VERSION = 10500;
 				FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Frameworks");
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-				MARKETING_VERSION = "1.0.2";
+				MARKETING_VERSION = "1.5.0";
 				OTHER_LDFLAGS = ("$(inherited)", "-lresolv");
 				PRODUCT_BUNDLE_IDENTIFIER = app.tally.ios;
 				PRODUCT_NAME = Tally;

@@ -8,7 +8,11 @@ internal object BrushedReelTokens {
         val plateTop: Color,
         val plateBottom: Color,
         val plateMid: Color,
+        val surface: Color,
+        val bubble: Color,
+        val well: Color,
         val engraveDark: Color,
+        val hairlineSoft: Color,
         val engraveLight: Color,
         val strip: Color,
         val stripRaised: Color,
@@ -23,87 +27,113 @@ internal object BrushedReelTokens {
         val signal: Color,
         val knobLow: Color,
         val sleeve: Color,
+        val chipButter: Color,
+        val chipButterInk: Color,
+        val chipSage: Color,
+        val chipSageInk: Color,
+        val chipMist: Color,
+        val chipMistInk: Color,
     )
 
     val light = Palette(
-        plateTop = Color(0xFFF6F8FB),
-        plateBottom = Color(0xFFEDF1F6),
-        plateMid = Color(0xFFF4F6F9),
-        engraveDark = Color(0xFFDCE2EC),
+        plateTop = Color(0xFFF7F5F0),
+        plateBottom = Color(0xFFEFEDE8),
+        plateMid = Color(0xFFF7F5F0),
+        surface = Color(0xFFFFFFFF),
+        bubble = Color(0xFFECEAE5),
+        well = Color(0xFFEFEDE8),
+        engraveDark = Color(0xFFDAD7D0),
+        hairlineSoft = Color(0xFFE6E3DD),
         engraveLight = Color(0xFFFFFFFF),
-        strip = Color(0xFF111827),
-        stripRaised = Color(0xFF1F2937),
-        stripDim = Color(0xFF334155),
-        readout = Color(0xFFF8FAFC),
-        readoutDim = Color(0xFF94A3B8),
-        ink = Color(0xFF0F172A),
-        label = Color(0xFF475569),
-        secondary = Color(0xFF64748B),
-        tertiary = Color(0xFF94A3B8),
-        ledOff = Color(0xFF334155),
-        signal = Color(0xFFEF4444),
-        knobLow = Color(0xFFE2E8F0),
-        sleeve = Color(0xFFCBD5E1),
+        strip = Color(0xFF161513),
+        stripRaised = Color(0xFF211F1C),
+        stripDim = Color(0xFF3A3733),
+        readout = Color(0xFFF4F2ED),
+        readoutDim = Color(0xFF9D9992),
+        ink = Color(0xFF111111),
+        label = Color(0xFF2B2A27),
+        secondary = Color(0xFF6E6C67),
+        tertiary = Color(0xFFA3A09A),
+        ledOff = Color(0xFF3A3733),
+        signal = Color(0xFFD9714E),
+        knobLow = Color(0xFFEFEDE8),
+        sleeve = Color(0xFFCFCBC3),
+        chipButter = Color(0xFFF6E1A8),
+        chipButterInk = Color(0xFF7A5A12),
+        chipSage = Color(0xFFDCE5D4),
+        chipSageInk = Color(0xFF3F5A38),
+        chipMist = Color(0xFFE1E2EC),
+        chipMistInk = Color(0xFF454A6B),
     )
 
     val dark = Palette(
-        plateTop = Color(0xFF111620),
-        plateBottom = Color(0xFF090C11),
-        plateMid = Color(0xFF0D1117),
-        engraveDark = Color(0xFF242C3B),
-        engraveLight = Color(0xFF1B2230),
-        strip = Color(0xFF0B0F17),
-        stripRaised = Color(0xFF161B26),
-        stripDim = Color(0xFF252E3F),
-        readout = Color(0xFFF8FAFC),
-        readoutDim = Color(0xFF8B97AD),
-        ink = Color(0xFFF1F5F9),
-        label = Color(0xFF94A3B8),
-        secondary = Color(0xFF7B879B),
-        tertiary = Color(0xFF556175),
-        ledOff = Color(0xFF232B3A),
-        signal = Color(0xFFF87171),
-        knobLow = Color(0xFF1E2534),
-        sleeve = Color(0xFF334155),
+        plateTop = Color(0xFF161513),
+        plateBottom = Color(0xFF2E2C29),
+        plateMid = Color(0xFF161513),
+        surface = Color(0xFF211F1C),
+        bubble = Color(0xFF2B2926),
+        well = Color(0xFF2E2C29),
+        engraveDark = Color(0xFF3A3733),
+        hairlineSoft = Color(0xFF302D2A),
+        engraveLight = Color(0xFF2B2926),
+        strip = Color(0xFF100F0E),
+        stripRaised = Color(0xFF211F1C),
+        stripDim = Color(0xFF3A3733),
+        readout = Color(0xFFF4F2ED),
+        readoutDim = Color(0xFF9D9992),
+        ink = Color(0xFFF4F2ED),
+        label = Color(0xFFE2DFD8),
+        secondary = Color(0xFF9D9992),
+        tertiary = Color(0xFF6C6964),
+        ledOff = Color(0xFF3A3733),
+        signal = Color(0xFFD9714E),
+        knobLow = Color(0xFF2E2C29),
+        sleeve = Color(0xFF4A4640),
+        chipButter = Color(0xFF4A3E1E),
+        chipButterInk = Color(0xFFF1D58A),
+        chipSage = Color(0xFF2F3A2B),
+        chipSageInk = Color(0xFFBFD3B5),
+        chipMist = Color(0xFF2E3040),
+        chipMistInk = Color(0xFFC5C8E0),
     )
 
-    const val margin = 22
-    const val stripPadding = 22
+    const val margin = 20
+    const val stripPadding = 20
     const val knob = 44
-    const val knobGap = 30
-    const val rowHeight = 68
-    const val sectionGap = 28
+    const val knobGap = 24
+    const val rowHeight = 64
+    const val sectionGap = 26
     const val hairline = 1
-    const val rowGap = 10
-    const val rowPadding = 14
-    const val cardPadding = 16
+    const val rowGap = 12
+    const val rowPadding = 16
+    const val cardPadding = 20
     const val searchHeight = 44
     const val chipHeight = 44
-    const val dockHeight = 72
-    const val timecodeHeroSize = 64
-    const val timecodeSize = 34
-    const val pageTitleSize = 30
+    const val dockHeight = 64
+    const val timecodeHeroSize = 52
+    const val timecodeSize = 32
+    const val pageTitleSize = 34
     const val rowTitleSize = 18
-    const val bodySize = 16
+    const val bodySize = 15
     const val stripLabelSize = 13
-    const val engravedLabelSize = 12
-    const val chipDigitsSize = 13
-    const val microSize = 10
-    const val engravedWordmarkSize = 44
+    const val engravedLabelSize = 13
+    const val chipDigitsSize = 12
+    const val microSize = 11
+    const val engravedWordmarkSize = 36
     const val chipRadius = 6
-    const val plateRadius = 12
+    const val plateRadius = 20
     const val stripRadius = 0
-    const val cardRadius = 14
-    const val panelRadius = 14
-    const val dockRadius = 0
-    const val pageMargin = 22
+    const val cardRadius = 24
+    const val panelRadius = 22
+    const val dockRadius = 32
+    const val pageMargin = 20
     const val promptSize = 18
-    const val userSize = 16
-    const val replySize = 16
-    const val listSize = 16
+    const val userSize = 15
+    const val replySize = 15
+    const val listSize = 15
     const val compactSize = 44
     const val touchSize = 44
-    const val pressScale = 0.99f
+    const val pressScale = 0.98f
     const val idleWidth = 152
     const val activeWidth = 184
     const val capsuleHeight = 36
@@ -111,7 +141,7 @@ internal object BrushedReelTokens {
     const val workbenchHeight = 554
     const val expandedHeight = 680
     const val snapDistance = 48
-    const val screenMs = 140
+    const val screenMs = 180
     const val rackCollapseDelayMs = 600
     const val launchMs = 2200
     const val launchFadeMs = 250

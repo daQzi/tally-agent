@@ -42,6 +42,8 @@ public final class MobileSessionViewModel {
         }
     }
     public var showsPairingPinPrompt = false
+    public var connectionProgress: ConnectionProgressState?
+    public var relayProPrompt: RelayProPromptState?
     public var hostName: String = ""
     public var linkQuality = LinkQualityState()
     public var discoveredPeers: [DiscoveredPeerModel] = []
@@ -62,31 +64,16 @@ public final class MobileSessionViewModel {
     private var hevcFailedThisSession = false
     public var watchedPins: [CompanionPinSummary] = []
     var follows: [FollowStatus]?
-    @ObservationIgnored private var studioDrafts: [String: StudioDraft] = [:]
     var studio: StudioState? {
         didSet {
             guard let studio, let prev = oldValue else {
                 studioTarget = nil
-                studioDrafts.removeAll()
                 return
             }
             if prev.nonce != studio.nonce {
                 studioSerial = 0
-                for draft in studioDrafts.values {
-                    draft.pending = ""
-                    draft.serial = 0
-                    draft.failed = false
-                }
-            } else {
-                for draft in studioDrafts.values { draft.update(studio) }
             }
         }
-    }
-    func studioDraft(_ initial: String) -> StudioDraft {
-        if let draft = studioDrafts[initial] { return draft }
-        let draft = StudioDraft()
-        studioDrafts[initial] = draft
-        return draft
     }
     var studioTarget: StudioTarget?
     var supportsChat: Bool { false }
@@ -105,51 +92,6 @@ public final class MobileSessionViewModel {
         if let app = item.resolve(remoteApps) { studioTarget = nil; openHostApp(app, windowID: item.window) }
         else if item.pid == nil, let pin = watchedPins.first(where: item.matches) { studioTarget = nil; openWatchedPinRemote(pin) }
         else { requestHostAppLibrary(); showToast(L10nStore.shared.t("remote.window_unavailable")) }
-    }
-
-    func sendStudio(_ item: StudioTarget, model: String, bot: String = "") {
-        let draft = studioDraft(item.key)
-        let message = StudioMessage(draft.text)
-        guard let state = studio, state.status == "trusted", !state.busy, studioTarget == item, supportsChat,
-              draft.pending.isEmpty, !message.text.isEmpty || !bot.isEmpty else { return }
-        let known = watchedPins.first(where: item.matches)
-        var fields = ["bundle": item.bundle, "window": String(item.window)]
-        if let pid = item.pid { fields["pid"] = String(pid) }
-        draft.failed = false
-        draft.pending = bot.isEmpty ? draft.text : L10nStore.shared.t("btn.start") + " Bot"
-        if bot.isEmpty { draft.text = "" }
-        draft.serial = Int.max
-        let action = !bot.isEmpty ? "start" : (message.watch || message.text == L10nStore.shared.t(item.reminder)) ? "watch" : "ask"
-        func fail() {
-            if bot.isEmpty && draft.text.isEmpty { draft.text = draft.pending }
-            draft.pending = ""; draft.failed = true
-        }
-        if known == nil {
-            guard item.resolve(remoteApps) != nil else { fail(); return }
-            studioCommand("attach", fields)
-        }
-        Task {
-            for _ in 0..<60 {
-                guard let latest = studio, state.nonce == latest.nonce, latest.status == "trusted", studioTarget == item, supportsChat else { fail(); return }
-                if let target = watchedPins.first(where: item.matches), let window = latest.windows.first(where: { $0.id == target.id }) {
-                    guard (known == nil || target.id == known?.id), window.active,
-                          window.run == (state.windows.first(where: { $0.id == known?.id })?.run ?? "") else { fail(); return }
-                    fields["pin"] = window.id; fields["run"] = window.run
-                    fields["text"] = bot.isEmpty ? message.text : ""; fields["keyword"] = message.keyword
-                    if message.text == L10nStore.shared.t("desk.done") { fields["action"] = "completed" }
-                    fields["model"] = model; fields["skill"] = draft.skill; fields["id"] = bot
-                    let serial = studioSerial + 1
-                    draft.serial = serial
-                    studioCommand(action, fields)
-                    try? await Task.sleep(for: .seconds(10))
-                    if draft.serial == serial && !draft.pending.isEmpty && (studio?.serial ?? 0) < serial { fail() }
-                    return
-                }
-                if known != nil || latest.serial > state.serial && latest.result == "failed" { break }
-                try? await Task.sleep(for: .milliseconds(150))
-            }
-            fail()
-        }
     }
 
     private let enrollment = StudioEnrollment(defaults: .standard)
@@ -181,7 +123,10 @@ public final class MobileSessionViewModel {
     public var hostScreenLocked: Bool = false
     public var keepAwakeActive: Bool = false
 
-    // Listen Copilot State
+    // Listen Copilot & Dual-Line Cloud State
+    public let cloudAccount = CloudAccountStore()
+    public var agentHookSessions: [MobileAgentHookSession] = []
+    public var liveQATeleprompter: MobileLiveQATeleprompterEvent?
     public var listenSessions: [RemoteListenSessionSummary] = []
     public var activeListenPinId: String?
     public var listenMeta: [String: DingPinListenMeta] = [:]
@@ -221,9 +166,18 @@ public final class MobileSessionViewModel {
     public var fullDesktopViewMode: FullDesktopViewMode = .autoLandscape
     public var virtualDisplayEnabled: Bool = true
     public var streamQualityPreset: StreamQualityPreset = .stable
+    public var highRefreshEnabled: Bool = false
     public var stickyModifiers: UInt32 = 0
-    public var audioEnabled: Bool = true
+    public var audioEnabled: Bool = false
     public var muteHostSpeakers: Bool = false
+
+    public struct PendingScanBindConflict: Identifiable, Equatable {
+        public let id = UUID()
+        public let bindingCode: String
+        public let scannedEntry: DeviceBookEntry
+        public let conflict: MobileBindHostQuotaConflict
+    }
+    public var pendingScanBindConflict: PendingScanBindConflict?
 
     // Alerts & Toast
     public var toastMessage: String?
@@ -268,6 +222,7 @@ public final class MobileSessionViewModel {
 
     private static let directOnlyPrefKey = "dingpin.wan.direct_only"
     private static let qualityPrefKey = "dingpin.stream.quality"
+    private static let highRefreshPrefKey = "dingpin.stream.high_refresh"
     private static func touchModePrefKey(for windowID: UInt32) -> String {
         windowID == DingPinLinkConstants.fullDesktopWindowID ? "dingpin.touch.mode" : "dingpin.touch.mode.window"
     }
@@ -348,6 +303,7 @@ public final class MobileSessionViewModel {
         self.streamQualityPreset = StreamQualityPreset(
             rawValue: UserDefaults.standard.string(forKey: Self.qualityPrefKey) ?? ""
         ) ?? .stable
+        self.highRefreshEnabled = UserDefaults.standard.bool(forKey: Self.highRefreshPrefKey)
         self.touchMode = Self.savedTouchMode(for: 0)
         self.remoteBezelMode = RemoteBezelMode(
             rawValue: UserDefaults.standard.string(forKey: Self.bezelModePrefKey) ?? ""
@@ -384,7 +340,11 @@ public final class MobileSessionViewModel {
             didSetUpSession = true
             setupMediaCallbacks()
             setupBridge()
+            setupCloudCallbacks()
             requestNotificationPermissionIfNeeded()
+        }
+        if cloudAccount.isCloudEnabled && cloudAccount.isLoggedIn {
+            cloudAccount.bootstrap()
         }
         if let target = pendingWatchTarget, !connectionPhase.isConnected && !connectionPhase.isConnecting {
             openWatchNotification(target)
@@ -651,8 +611,16 @@ public final class MobileSessionViewModel {
     }
 
     public func connectFromScannedQR(_ raw: String, fromScanner: Bool = false) {
-        guard !connectionPhase.isConnected, !connectionPhase.isConnecting else { return }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if handleCloudLoginQRIfNeeded(trimmed) {
+            return
+        }
+        let bindingCode = URLComponents(string: trimmed)?
+            .queryItems?
+            .first(where: { $0.name == "bc" })?
+            .value?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !connectionPhase.isConnected, !connectionPhase.isConnecting else { return }
         guard let parsed = DingPinPairUri.parse(trimmed) else {
             if trimmed.hasPrefix("openuu://") {
                 connectSmart(target: trimmed, pin: "")
@@ -669,12 +637,12 @@ public final class MobileSessionViewModel {
             showToast(L10nStore.shared.t("pair.scan_prompt"))
             return
         }
+        let parsedEndpoint = DeviceBookEntry.isHexEndpointId(target) ? target.lowercased() : ""
         let known = savedDevices.first {
-            let compatibleIdentity = parsed.deviceID.isEmpty || $0.remoteDeviceId.isEmpty
-            return (!parsed.deviceID.isEmpty && $0.remoteDeviceId == parsed.deviceID) ||
-                (compatibleIdentity && code.count == 9 && $0.deviceCode == code) ||
-                (compatibleIdentity && code.isEmpty && !tailnet.isEmpty &&
-                    $0.tailscaleAddress == tailnet && parsed.port == $0.port)
+            (!parsedEndpoint.isEmpty && $0.resolvedEndpointId.caseInsensitiveCompare(parsedEndpoint) == .orderedSame) ||
+                (code.count == 9 && $0.deviceCode == code) ||
+                (!parsed.deviceID.isEmpty && $0.remoteDeviceId == parsed.deviceID) ||
+                (code.isEmpty && !tailnet.isEmpty && $0.tailscaleAddress == tailnet && parsed.port == $0.port)
         }
         var entry = known ?? DeviceBookEntry(alias: parsed.name, target: target)
         let directLAN = !target.isEmpty && target == parsed.lanIp && code.isEmpty && tailnet.isEmpty
@@ -686,20 +654,97 @@ public final class MobileSessionViewModel {
         if !parsed.pin.isEmpty { entry.savedPin = parsed.pin }
         if !parsed.deviceID.isEmpty { entry.remoteDeviceId = parsed.deviceID }
         if code.count == 9 { entry.deviceCode = code }
+        if !parsedEndpoint.isEmpty { entry.endpointId = parsedEndpoint }
         entry.dingPinAvailable = !target.isEmpty
         entry.tailscaleAddress = tailnet
         entry.lanAddress = entry.dingPinAvailable && !ConnectionMode.isTailscaleAddress(parsed.lanIp) ? parsed.lanIp : nil
         if !parsed.certFingerprint.isEmpty { entry.certFingerprint = parsed.certFingerprint }
         connectionPhase = .idle
-        // Commit rescanned addresses only in recordSuccessfulConnection. A URL
-        // opened outside the scanner must still show the confirmation sheet.
         connectionSource = "scan"
+
+        let canAutoReconnect: Bool = {
+            guard fromScanner, let known,
+                  let trusted = bridge?.getIdentitySnapshot()?.trusted_peers.first(where: { $0.device_id == parsed.deviceID })
+            else { return false }
+            return parsed.canReconnectFromScanner(savedID: known.remoteDeviceId, trustedFingerprint: trusted.cert_fingerprint)
+        }()
+
+        if !bindingCode.isEmpty && cloudAccount.isLoggedIn {
+            let capturedEntry = entry
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let result = await self.cloudAccount.bindHostWithCode(
+                    bindingCode,
+                    displayName: parsed.name.isEmpty ? nil : parsed.name
+                )
+                switch result {
+                case .bound:
+                    self.scannedPairing = capturedEntry
+                    if canAutoReconnect {
+                        self.beginConnection(capturedEntry, source: "scan")
+                    }
+                case .quotaExceeded(let conflict):
+                    self.scannedPairing = nil
+                    self.pendingScanBindConflict = PendingScanBindConflict(
+                        bindingCode: bindingCode,
+                        scannedEntry: capturedEntry,
+                        conflict: conflict
+                    )
+                case .failed(let message):
+                    self.showToast(message)
+                    self.scannedPairing = capturedEntry
+                }
+            }
+            return
+        }
         scannedPairing = entry
-        if fromScanner, let known,
-           let trusted = bridge?.getIdentitySnapshot()?.trusted_peers.first(where: { $0.device_id == parsed.deviceID }),
-           parsed.canReconnectFromScanner(savedID: known.remoteDeviceId, trustedFingerprint: trusted.cert_fingerprint) {
+        if canAutoReconnect {
             beginConnection(entry, source: "scan")
         }
+    }
+
+    public func confirmReplaceAndBindScannedHost(replaceHostID: String) {
+        guard let pending = pendingScanBindConflict, !replaceHostID.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.cloudAccount.bindHostWithCode(
+                pending.bindingCode,
+                displayName: pending.scannedEntry.alias.isEmpty ? nil : pending.scannedEntry.alias,
+                replaceHostID: replaceHostID
+            )
+            switch result {
+            case .bound:
+                self.pendingScanBindConflict = nil
+                var targetEntry = self.savedDevices.first {
+                    (!pending.scannedEntry.resolvedEndpointId.isEmpty &&
+                        $0.resolvedEndpointId.caseInsensitiveCompare(pending.scannedEntry.resolvedEndpointId) == .orderedSame) ||
+                    (pending.scannedEntry.deviceCode.count == 9 && $0.deviceCode == pending.scannedEntry.deviceCode)
+                } ?? pending.scannedEntry
+                if targetEntry.savedPin.isEmpty { targetEntry.savedPin = pending.scannedEntry.savedPin }
+                if (targetEntry.lanAddress ?? "").isEmpty { targetEntry.lanAddress = pending.scannedEntry.lanAddress }
+                self.scannedPairing = targetEntry
+                self.beginConnection(targetEntry, source: "scan")
+            case .quotaExceeded(let conflict):
+                self.pendingScanBindConflict = PendingScanBindConflict(
+                    bindingCode: pending.bindingCode,
+                    scannedEntry: pending.scannedEntry,
+                    conflict: conflict
+                )
+            case .failed(let message):
+                self.showToast(message)
+            }
+        }
+    }
+
+    public func continueScannedAsTemporary() {
+        guard let pending = pendingScanBindConflict else { return }
+        pendingScanBindConflict = nil
+        scannedPairing = pending.scannedEntry
+        beginConnection(pending.scannedEntry, source: "scan")
+    }
+
+    public func dismissScanBindConflict() {
+        pendingScanBindConflict = nil
     }
 
     public func dismissScannedPairing() {
@@ -724,16 +769,19 @@ public final class MobileSessionViewModel {
     public func connectToDiscoveredPeer(_ peer: DiscoveredPeerModel, pin: String) {
         let lan = peer.addresses.first { !ConnectionMode.isTailscaleAddress($0) } ?? ""
         let code = peer.device_code ?? ""
+        let ep = (peer.endpoint_id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if let existing = savedDevices.first(where: {
-            $0.remoteDeviceId == peer.device_id ||
-                ($0.remoteDeviceId.isEmpty && !code.isEmpty && $0.deviceCode == code)
+            (ep.count == 64 && $0.resolvedEndpointId.caseInsensitiveCompare(ep) == .orderedSame) ||
+                (code.count == 9 && $0.deviceCode == code) ||
+                (!peer.device_id.isEmpty && $0.remoteDeviceId == peer.device_id)
         }) {
             connectToDeviceBookEntry(existing)
             return
         }
         let target = code.count == 9 ? code : (!lan.isEmpty ? lan : peer.endpoint_id ?? peer.device_id)
         var entry = DeviceBookEntry(alias: peer.device_name, target: target, port: Int(peer.port),
-                                    savedPin: pin, remoteDeviceId: peer.device_id, deviceCode: code)
+                                    savedPin: pin, remoteDeviceId: peer.device_id, deviceCode: code,
+                                    endpointId: ep.count == 64 ? ep.lowercased() : nil)
         entry.lanAddress = lan
         beginConnection(entry, source: "nearby:\(peer.device_id)")
     }
@@ -785,9 +833,35 @@ public final class MobileSessionViewModel {
             connectionPhase = .error(l10n.t("lobby.otp_placeholder"))
             return
         }
+        connectionProgress = ConnectionProgressState(targetLabel: entry.displayAlias)
+        relayProPrompt = nil
         connectionPhase = .connecting
-        if bridge?.connect(entry) != true {
-            connectionPhase = .error(l10n.t("pair.connection_failed"))
+        finishNearbyDiscovery()
+        let shouldUseCloudSession = cloudAccount.isLoggedIn && (entry.connectionMode == .dingpin || entry.savedPin.isEmpty)
+        if shouldUseCloudSession {
+            let allowRelay = (entry.connectionMode == .dingpin && !directOnlyNoRelay)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let cloudAuth = await self.cloudAccount.prepareCloudSessionForConnect(
+                    targetEndpointOrCode: entry.target,
+                    remoteDeviceID: entry.remoteDeviceId,
+                    allowRelay: allowRelay,
+                    cloudHostID: entry.resolvedCloudHostId,
+                    endpointID: entry.resolvedEndpointId
+                )
+                guard case .connecting = self.connectionPhase, self.pendingConnection?.id == entry.id else { return }
+                var connectEntry = entry
+                if connectEntry.savedPin.isEmpty && !cloudAuth.grantToken.isEmpty {
+                    connectEntry.savedPin = cloudAuth.grantToken
+                }
+                if self.bridge?.connect(connectEntry) != true {
+                    self.connectionPhase = .error(l10n.t("pair.connection_failed"))
+                }
+            }
+        } else {
+            if bridge?.connect(entry) != true {
+                connectionPhase = .error(l10n.t("pair.connection_failed"))
+            }
         }
     }
 
@@ -798,6 +872,42 @@ public final class MobileSessionViewModel {
         beginConnection(entry, source: connectionSource)
     }
 
+    public func dismissRelayProPrompt() {
+        relayProPrompt = nil
+        if !connectionPhase.isConnecting {
+            connectionProgress = nil
+        }
+    }
+
+    public func unbindCloudHost(hostID: String, localEntryID: String? = nil) {
+        guard !hostID.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let ok = await self.cloudAccount.unbindHost(hostID: hostID)
+            if ok {
+                if let localEntryID, !localEntryID.isEmpty {
+                    self.removeSavedDevice(id: localEntryID)
+                }
+                self.showToast(L10nStore.shared.t("hosts.unbind_btn") + " ✓")
+            } else {
+                self.showToast(self.cloudAccount.errorMessage ?? L10nStore.shared.t("lobby.remove_failed"))
+            }
+        }
+    }
+
+    public func activateCloudHost(hostID: String) {
+        guard !hostID.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let ok = await self.cloudAccount.activateHost(hostID: hostID)
+            if ok {
+                self.showToast(L10nStore.shared.t("hosts.activate_btn") + " ✓")
+            } else {
+                self.showToast(self.cloudAccount.errorMessage ?? L10nStore.shared.t("pair.connection_failed"))
+            }
+        }
+    }
+
     public func disconnect() {
         endConnection(retrying: false)
     }
@@ -805,12 +915,15 @@ public final class MobileSessionViewModel {
     private func endConnection(retrying: Bool) {
         didAttemptAutoReconnectOnLaunch = true
         showsPairingPinPrompt = false
+        connectionProgress = nil
+        relayProPrompt = nil
         pendingConnection = nil
         let wasConnected = connectionPhase.isConnected
         snapshotPollTask?.cancel()
         snapshotPollTask = nil
         releasePointer()
         bridge?.disconnect()
+        cloudAccount.stopRelayLease()
         audioPlayer.stop()
         layoutWait?.cancel()
         videoStage = .waiting
@@ -845,6 +958,8 @@ public final class MobileSessionViewModel {
         workspaceSkills.removeAll()
         listenSessions = []
         listenMeta = [:]
+        agentHookSessions = []
+        liveQATeleprompter = nil
         windowTopology = []
         clearPendingWindowSelection()
         pendingDeepLinkPinID = nil
@@ -1076,6 +1191,91 @@ public final class MobileSessionViewModel {
 
     public func requestSnapshot() {
         sendExt("watch_request_snapshot", payload: [:])
+    }
+
+    public func requestAgentHooksFeed() {
+        sendExt("request_agent_hooks_feed", payload: [:])
+    }
+
+    public func sendAgentVoiceReply(sessionID: String, agent: String, text: String, submit: Bool = true) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        sendExt("agent_voice_reply", payload: [
+            "session_id": sessionID,
+            "agent": agent,
+            "text": clean,
+            "submit": submit,
+            "source": "voice_draft"
+        ])
+        showToast("已发送到电脑端 Agent")
+    }
+
+    public func triggerLiveQAAction(_ actionKind: String) {
+        sendExt("live_qa_trigger", payload: ["actionKind": actionKind])
+    }
+
+    public func openAgentSessionRemote(_ session: MobileAgentHookSession) {
+        let needles = [session.agent, session.agentName, session.projectName]
+            .map { $0.lowercased() }
+            .filter { !$0.isEmpty }
+        if let app = remoteApps.first(where: { app in
+            let hay = "\(app.name) \(app.bundle_id)".lowercased()
+            return needles.contains(where: { hay.contains($0) })
+        }) {
+            openHostApp(app)
+            return
+        }
+        openFullDesktopFallback()
+    }
+
+    @discardableResult
+    public func handleCloudLoginQRIfNeeded(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ticket: String?
+        if trimmed.lowercased().hasPrefix("tally-login://") {
+            let suffix = String(trimmed.dropFirst("tally-login://".count))
+            ticket = suffix.components(separatedBy: CharacterSet(charactersIn: "/?")).first(where: { !$0.isEmpty })
+        } else if let comps = URLComponents(string: trimmed),
+                  comps.scheme?.lowercased() == "tally",
+                  comps.host?.lowercased() == "login",
+                  let q = comps.queryItems?.first(where: { $0.name == "ticket" })?.value,
+                  !q.isEmpty {
+            ticket = q
+        } else {
+            ticket = nil
+        }
+        guard let ticket, !ticket.isEmpty else { return false }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let ok = await self.cloudAccount.confirmQRLogin(ticket: ticket)
+            self.showToast(ok ? "已授权电脑端登录" : (self.cloudAccount.errorMessage ?? "扫码登录授权失败"))
+        }
+        return true
+    }
+
+    private func setupCloudCallbacks() {
+        cloudAccount.deviceIdentityProvider = { [weak self] in
+            guard let snap = self?.bridge?.getIdentitySnapshot() else { return ("", "") }
+            return (snap.device_id, snap.endpoint_id)
+        }
+        cloudAccount.onDevicesSynced = { [weak self] devices in
+            guard let self else { return }
+            let result = self.bookStore.mergeCloudDevicesReconciled(
+                devices,
+                reconcileRemovals: self.cloudAccount.isCloudEnabled && self.cloudAccount.isLoggedIn
+            )
+            for peerID in result.removedPeerIDs {
+                _ = self.bridge?.removeTrustedPeer(deviceID: peerID)
+            }
+            self.savedDevices = result.entries
+            self.probeSavedDevicesOnline()
+        }
+        cloudAccount.onRelayTokenUpdated = { [weak self] token in
+            _ = self?.bridge?.setRuntimeRelayAuth(token)
+        }
+        if let cachedRelay = cloudAccount.relayToken {
+            _ = bridge?.setRuntimeRelayAuth(cachedRelay)
+        }
     }
 
     public func requestCandidates() {
@@ -1520,7 +1720,19 @@ public final class MobileSessionViewModel {
     }
 
     private func sendCurrentStreamQuality() {
-        bridge?.sendStreamQuality(preset: streamQualityPreset, link: linkQuality, disableHEVC: hevcFailedThisSession)
+        bridge?.sendStreamQuality(
+            preset: streamQualityPreset,
+            link: linkQuality,
+            disableHEVC: hevcFailedThisSession,
+            highRefreshEnabled: highRefreshEnabled
+        )
+    }
+
+    public func setHighRefreshEnabled(_ enabled: Bool) {
+        guard highRefreshEnabled != enabled else { return }
+        highRefreshEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.highRefreshPrefKey)
+        sendCurrentStreamQuality()
     }
 
     public func selectStreamQuality(_ preset: StreamQualityPreset) {
@@ -1974,7 +2186,10 @@ public final class MobileSessionViewModel {
     }
 
     private func handleStatusUpdate(_ raw: String) {
-        if raw.hasPrefix("connected to host:") {
+        if raw.hasPrefix("progress|") {
+            let base = connectionProgress ?? ConnectionProgressState(targetLabel: pendingConnection?.displayAlias ?? "")
+            connectionProgress = base.applyingProgressLine(raw)
+        } else if raw.hasPrefix("connected to host:") {
             guard connectionPhase.isConnecting else { return }
             let actualHost = raw.dropFirst("connected to host:".count)
                 .components(separatedBy: " (").first?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1982,6 +2197,8 @@ public final class MobileSessionViewModel {
                 .replacingOccurrences(of: "openuu", with: "Tally", options: .caseInsensitive)
             hostName = resolvedAlias
             hevcFailedThisSession = false
+            connectionProgress = nil
+            relayProPrompt = nil
             connectionPhase = .connected(resolvedAlias)
             sendCurrentStreamQuality()
             finishNearbyDiscovery()
@@ -1995,6 +2212,7 @@ public final class MobileSessionViewModel {
             virtualDisplayEnabled = UserDefaults.standard.object(forKey: displayPreferenceKey) as? Bool
                 ?? UserDefaults.standard.object(forKey: Self.virtualDisplayPrefKey) as? Bool ?? true
             requestSnapshot()
+            requestAgentHooksFeed()
             startSnapshotPolling()
         } else if raw.hasPrefix("disconnected") || raw.hasPrefix("closed") {
             if case .connected = connectionPhase {
@@ -2012,10 +2230,27 @@ public final class MobileSessionViewModel {
                     disconnect()
                 }
             } else if case .connecting = connectionPhase {
+                if relayProPrompt == nil { connectionProgress = nil }
                 connectionPhase = .error(L10nStore.shared.t("pair.connection_failed"))
             }
         } else if raw.hasPrefix("connect failed:") {
             guard connectionPhase.isConnecting else { return }
+            let rawReason = String(raw.dropFirst("connect failed:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let prompt = RelayProPromptState.parse(
+                fromFailureReason: rawReason,
+                deviceID: pendingConnection?.id ?? "",
+                targetLabel: pendingConnection?.displayAlias ?? ""
+            ) {
+                relayProPrompt = prompt
+                var nextProgress = connectionProgress ?? ConnectionProgressState(targetLabel: prompt.targetLabel)
+                nextProgress.relay = .requiresPro
+                if !prompt.localNat.isEmpty { nextProgress.localNat = prompt.localNat }
+                if !prompt.remoteNat.isEmpty { nextProgress.remoteNat = prompt.remoteNat }
+                connectionProgress = nextProgress
+                connectionPhase = .error(L10nStore.shared.t("conn.relay_requires_pro_title"))
+                return
+            }
+            connectionProgress = nil
             let lowered = raw.lowercased()
             let authRejected = raw.contains("设备代码不存在或访问密码错误")
                 || raw.contains(L10nStore.shared.t("home.error_bad_code_or_pin"))
@@ -2039,7 +2274,8 @@ public final class MobileSessionViewModel {
                     reasonKey = "pair.lan_failed"
                 } else { reasonKey = "pair.connection_failed" }
             }
-            if authRejected && !rateLimited && pendingConnection?.savedPin.isEmpty == true {
+            if authRejected && !rateLimited &&
+                (pendingConnection?.savedPin.isEmpty == true || connectionSource.hasPrefix("nearby:")) {
                 showsPairingPinPrompt = true
             }
             connectionPhase = .error(L10nStore.shared.t(reasonKey))
@@ -2057,7 +2293,8 @@ public final class MobileSessionViewModel {
                 remoteAddr: evt.remote_addr ?? "",
                 previous: previous
             )
-            if streamQualityPreset.resolve(for: previous) != streamQualityPreset.resolve(for: linkQuality) {
+            if streamQualityPreset.resolve(for: previous, highRefreshEnabled: highRefreshEnabled) !=
+                streamQualityPreset.resolve(for: linkQuality, highRefreshEnabled: highRefreshEnabled) {
                 sendCurrentStreamQuality()
             }
 
@@ -2285,6 +2522,17 @@ public final class MobileSessionViewModel {
                 listenMeta = ext.listenMeta
             }
 
+        case "agent_hooks_feed":
+            struct FeedEnvelope: Decodable { let sessions: [MobileAgentHookSession] }
+            if let feed = try? decoder.decode(FeedEnvelope.self, from: data) {
+                agentHookSessions = feed.sessions
+            }
+
+        case "live_qa_teleprompter":
+            if let event = try? decoder.decode(MobileLiveQATeleprompterEvent.self, from: data) {
+                liveQATeleprompter = event
+            }
+
         case "privacy_state":
             if let ext = try? decoder.decode(DingPinPrivacyStateExt.self, from: data) {
                 privacyCurtainEnabled = ext.privacyEnabled
@@ -2337,8 +2585,11 @@ public final class MobileSessionViewModel {
         snapshotPollTask = Task { @MainActor [weak self] in
             while let self, !Task.isCancelled, self.connectionPhase.isConnected {
                 try? await Task.sleep(for: .seconds(5))
-                if !Task.isCancelled && self.route != .pairing {
+                // Pause background snapshot/hook polling during active `.remote` video streaming
+                // so zero periodic control bursts compete with low-latency frame delivery.
+                if !Task.isCancelled && self.route == .home {
                     self.sendExt("watch_request_snapshot", payload: [:])
+                    self.sendExt("request_agent_hooks_feed", payload: [:])
                 }
             }
         }
@@ -2348,18 +2599,35 @@ public final class MobileSessionViewModel {
         guard var entry = pendingConnection else { return }
         let snapshot = bridge?.getIdentitySnapshot()
         entry.alias = alias
-        if let peerID = snapshot?.last_connected_peer, !peerID.isEmpty {
+        if let peerID = snapshot?.last_connected_peer, !peerID.isEmpty, !DeviceBookEntry.isCloudRecordId(peerID) {
             entry.remoteDeviceId = peerID
-            if let peer = snapshot?.trusted_peers.first(where: { $0.device_id == peerID }), !peer.device_code.isEmpty {
-                entry.deviceCode = peer.device_code
+            if let peer = snapshot?.trusted_peers.first(where: { $0.device_id == peerID }) {
+                if !peer.device_code.isEmpty { entry.deviceCode = peer.device_code }
+                if DeviceBookEntry.isHexEndpointId(peer.endpoint_id) {
+                    entry.endpointId = peer.endpoint_id.lowercased()
+                }
+                if !peer.cert_fingerprint.isEmpty { entry.certFingerprint = peer.cert_fingerprint }
             }
         }
         entry.lastConnectedMs = UInt64(Date().timeIntervalSince1970 * 1000)
         pendingConnection = entry
-        savedDevices = bookStore.upsert(entry)
-        bookStore.lastDeviceID = savedDevices.first {
-            $0.id == entry.id || (!entry.remoteDeviceId.isEmpty && $0.remoteDeviceId == entry.remoteDeviceId)
-        }?.id ?? ""
+
+        let isCloudManaged = cloudAccount.isCloudEnabled && cloudAccount.isLoggedIn
+        let existingBound = savedDevices.first { existing in
+            (!entry.id.isEmpty && existing.id == entry.id) ||
+                (!entry.resolvedCloudHostId.isEmpty && existing.resolvedCloudHostId == entry.resolvedCloudHostId) ||
+                (!entry.resolvedEndpointId.isEmpty && existing.resolvedEndpointId.caseInsensitiveCompare(entry.resolvedEndpointId) == .orderedSame) ||
+                (entry.deviceCode.count == 9 && existing.deviceCode == entry.deviceCode) ||
+                (!entry.remoteDeviceId.isEmpty && existing.remoteDeviceId == entry.remoteDeviceId)
+        }
+        if !isCloudManaged || existingBound != nil {
+            savedDevices = bookStore.upsert(entry)
+            bookStore.lastDeviceID = savedDevices.first {
+                $0.id == entry.id ||
+                    (!entry.remoteDeviceId.isEmpty && $0.remoteDeviceId == entry.remoteDeviceId) ||
+                    (!entry.resolvedEndpointId.isEmpty && $0.resolvedEndpointId.caseInsensitiveCompare(entry.resolvedEndpointId) == .orderedSame)
+            }?.id ?? ""
+        }
         if entry.connectionMode == .dingpin {
             bookStore.lastTarget = entry.target
             bookStore.lastPort = entry.port

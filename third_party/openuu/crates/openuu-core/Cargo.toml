@@ -8,6 +8,11 @@ license.workspace = true
 name = "openuu_core"
 crate-type = ["rlib", "staticlib"]
 
+[features]
+default = ["adb", "webrtc"]
+adb = ["dep:libadb"]
+webrtc = ["dep:str0m"]
+
 [dependencies]
 base64 = "0.22"
 bytes = "1"
@@ -15,7 +20,7 @@ dirs = "5"
 hex = "0.4"
 if-addrs = "0.13"
 iroh = "1"
-libadb = { version = "0.9", default-features = false, features = ["tokio", "keys", "tls", "pairing"] }
+libadb = { version = "0.9", default-features = false, features = ["tokio", "keys", "tls", "pairing"], optional = true }
 mdns-sd = "0.11"
 noq-proto = { version = "1.5", default-features = false }
 prost = "0.13"
@@ -30,7 +35,7 @@ serde_json = "1"
 semver = "1"
 sha2 = "0.10"
 socket2 = "0.5"
-str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"], optional = true }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }

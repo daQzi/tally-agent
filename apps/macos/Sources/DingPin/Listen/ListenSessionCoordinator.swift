@@ -45,6 +45,8 @@ public final class ListenSessionCoordinator {
     public var exportFeedback: String?
     public var onAICallCompleted: (@MainActor () -> Void)?
     public var onListeningStateChanged: (@MainActor (Bool) -> Void)?
+    public var cloudManagedAIConfigProvider: (@MainActor () -> (baseURL: String, apiKey: String)?)?
+    public var onTeleprompterEvent: (@MainActor (LiveQATeleprompterEvent) -> Void)?
     var canBeginListening: (@MainActor () -> Bool)?
     var onFinalBotUtterance: (@MainActor (TranscriptEntry) -> Void)?
     var onBotAudioDrained: (@MainActor () -> Void)?
@@ -274,11 +276,19 @@ public final class ListenSessionCoordinator {
         }
 
         statusBanner = "正在初始化音轨与语音引擎..."
-        let sttKey = resolvedSTTAPIKey()
-        let localONNXReady = config.sttEngine == .localONNX && LocalONNXModelManager.isModelReady(modelID: config.localONNXModelId)
-        let needsAppleSpeech = config.sttEngine == .appleNative
-            || (config.sttEngine == .openAICompatibleSTT && sttKey.isEmpty)
-            || (config.sttEngine == .localONNX && !localONNXReady)
+        var effectiveSTTConfig = config
+        var sttKey = resolvedSTTAPIKey()
+        if config.sttEngine == .openAICompatibleSTT,
+           config.useTallyCloudManagedSTT,
+           let managed = cloudManagedAIConfigProvider?(),
+           !managed.apiKey.isEmpty {
+            effectiveSTTConfig.sttBaseURL = managed.baseURL
+            sttKey = managed.apiKey
+        }
+        let localONNXReady = effectiveSTTConfig.sttEngine == .localONNX && LocalONNXModelManager.isModelReady(modelID: effectiveSTTConfig.localONNXModelId)
+        let needsAppleSpeech = effectiveSTTConfig.sttEngine == .appleNative
+            || (effectiveSTTConfig.sttEngine == .openAICompatibleSTT && sttKey.isEmpty)
+            || (effectiveSTTConfig.sttEngine == .localONNX && !localONNXReady)
         if needsAppleSpeech {
             let speechGranted = await permissionManager.requestSpeechRecognitionAccess()
             guard !isClosed, !cancelledStart else { isStarting = false; return }
@@ -332,7 +342,7 @@ public final class ListenSessionCoordinator {
             }
             guard !isClosed, !cancelledStart else { throw CancellationError() }
             try await speechService.start(
-                config: config,
+                config: effectiveSTTConfig,
                 apiKey: sttKey,
                 enableMicrophone: effectiveMic,
                 contextualStrings: customDictionaryTerms
@@ -1549,10 +1559,20 @@ public final class ListenSessionCoordinator {
         )
         let recent = Array(merged.suffix(30))
         let ocrCaptureBuffer = persistSummaryOnFinish || !screenEnabled ? nil : captureController?.snapshotLatestPixelBuffer()
-        let configuredKey = cfg.resolvedOpenAIAPIKey()
-        let apiKey = configuredKey.isEmpty
-            ? keychainStore.readActiveOpenAISecret(presetID: cfg.aiProviderPresetID)
-            : configuredKey
+        var effectiveCfg = cfg
+        var apiKey: String
+        if cfg.preferredProvider == .openAICompatible,
+           cfg.useTallyCloudManagedAI,
+           let managed = cloudManagedAIConfigProvider?(),
+           !managed.apiKey.isEmpty {
+            effectiveCfg.openAIBaseURL = managed.baseURL
+            apiKey = managed.apiKey
+        } else {
+            let configuredKey = cfg.resolvedOpenAIAPIKey()
+            apiKey = configuredKey.isEmpty
+                ? keychainStore.readActiveOpenAISecret(presetID: cfg.aiProviderPresetID)
+                : configuredKey
+        }
         let length = answerLength
         let strictMode = seminarStrictMode
         let brief = preBriefNotes
@@ -1668,7 +1688,7 @@ public final class ListenSessionCoordinator {
                             self.cards[idx].contextSummary = "正在整理第 \(part)/\(count) 段"
                         }
                         var note = ""
-                        for try await delta in self.reasoningRouter.streamAnswer(prompt: prompt, config: cfg, apiKey: apiKey) {
+                        for try await delta in self.reasoningRouter.streamAnswer(prompt: prompt, config: effectiveCfg, apiKey: apiKey) {
                             try Task.checkCancellation()
                             note += delta
                         }
@@ -1749,37 +1769,54 @@ public final class ListenSessionCoordinator {
                 let isFastLaneMode = !persistSummaryOnFinish && !useDeepBrainCLI && (
                     mode.id.lowercased().contains("interview")
                     || mode.name.contains("面试")
-                    || cfg.preferredAgentLane == AgentExecutionLane.fast.rawValue
+                    || mode.name.contains("实时解答")
+                    || effectiveCfg.preferredAgentLane == AgentExecutionLane.fast.rawValue
                 )
                 try Task.checkCancellation()
                 let stream: AsyncThrowingStream<String, Error>
                 if useDeepBrainCLI {
-                    stream = self.reasoningRouter.streamDeepBrainCodebase(prompt: fused, config: cfg)
+                    stream = self.reasoningRouter.streamDeepBrainCodebase(prompt: fused, config: effectiveCfg)
                 } else if isFastLaneMode {
                     stream = self.reasoningRouter.streamFastAgentTurn(
                         prompt: fused,
-                        config: cfg,
+                        config: effectiveCfg,
                         apiKey: apiKey,
                         attachedImageJPEG: resolvedImageJPEG
                     )
                 } else {
                     stream = self.reasoningRouter.streamAnswer(
                         prompt: fused,
-                        config: cfg,
+                        config: effectiveCfg,
                         apiKey: apiKey,
                         attachedImageJPEG: resolvedImageJPEG
                     )
                 }
 
+                var lastTeleprompterEmitAt = Date.distantPast
+                let shouldEmitTeleprompter = effectiveCfg.syncLiveQAToMobile
+                let teleprompterMode = (mode.id == "interview" || mode.name.contains("实时解答")) ? "live_qa" : "summary"
+
                 for try await delta in stream {
                     try Task.checkCancellation()
                     accumulated.append(delta)
-                    let parsed = cfg.renderMermaidDiagrams || forceMermaidDiagram
+                    let parsed = effectiveCfg.renderMermaidDiagrams || forceMermaidDiagram
                         ? ContextFusionBuilder.extractMermaidBlock(from: accumulated)
                         : (cleanMarkdown: accumulated, mermaidCode: nil)
                     if let idx = self.cards.firstIndex(where: { $0.id == cardID }) {
                         self.cards[idx].markdownAnswer = parsed.cleanMarkdown
                         self.cards[idx].mermaidBlock = parsed.mermaidCode
+                    }
+                    if shouldEmitTeleprompter, Date().timeIntervalSince(lastTeleprompterEmitAt) >= 0.18 {
+                        lastTeleprompterEmitAt = Date()
+                        self.onTeleprompterEvent?(LiveQATeleprompterEvent(
+                            mode: teleprompterMode,
+                            active: self.isListening,
+                            question: questionSummary,
+                            answerMarkdown: parsed.cleanMarkdown,
+                            isStreaming: true,
+                            citedSources: fused.citedSourceTitles,
+                            elapsedSeconds: Int(self.accumulatedElapsedBeforePause)
+                        ))
                     }
                 }
                 try Task.checkCancellation()
@@ -1787,13 +1824,24 @@ public final class ListenSessionCoordinator {
                     throw ListenSessionSummary.SummaryError.empty
                 }
                 if let idx = self.cards.firstIndex(where: { $0.id == cardID }) {
-                    let parsed = cfg.renderMermaidDiagrams || forceMermaidDiagram
+                    let parsed = effectiveCfg.renderMermaidDiagrams || forceMermaidDiagram
                         ? ContextFusionBuilder.extractMermaidBlock(from: accumulated)
                         : (cleanMarkdown: accumulated, mermaidCode: nil)
                     self.cards[idx].markdownAnswer = parsed.cleanMarkdown
                     self.cards[idx].mermaidBlock = parsed.mermaidCode
                     self.cards[idx].isStreaming = false
                     self.onAICallCompleted?()
+                    if shouldEmitTeleprompter {
+                        self.onTeleprompterEvent?(LiveQATeleprompterEvent(
+                            mode: teleprompterMode,
+                            active: self.isListening,
+                            question: questionSummary,
+                            answerMarkdown: parsed.cleanMarkdown,
+                            isStreaming: false,
+                            citedSources: fused.citedSourceTitles,
+                            elapsedSeconds: Int(self.accumulatedElapsedBeforePause)
+                        ))
+                    }
 
                     if persistSummaryOnFinish || self.cards.last?.id == cardID {
                         let summaryRecord = MeetingSessionRecord(

@@ -91,6 +91,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var lastTrackedSize: CGSize = .zero
     private var isFloatingPopover: Bool = false
     private var remoteEncodingPaused = false
+    private var pausedMirror = false
+    private var activeEncoderGenerationMirror: UInt64 = 0
     private var latestPausedSample: CMSampleBuffer?
     typealias BudgetProvider = @Sendable (UInt32) -> (shouldDefer: Bool, maxKbps: Int)
     typealias EncodedFrameHandler = @Sendable (
@@ -107,6 +109,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var deferredSample: CMSampleBuffer?
     private var deferredFlush: DispatchWorkItem?
     private var relayProfile = RelayRTTProfile.resolve(0)
+    private var entitlementRelayCap: EntitlementRelayCap?
     private var directRTT: DirectRTTProfile?
     private var directProfile: DirectRTTProfile { directRTT ?? .resolve(linkRTTMs) }
     private var rateControl = CaptureRateControl(isRelay: false)
@@ -117,12 +120,19 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var encoderGeneration: UInt64 = 0
     private var activeEncoderRequestedHEVC: Bool = false
     private var wantsHEVC: Bool {
-        !clientQuality.hevcUnsupported && !isFloatingPopover && (
-            networkTier.prefersHEVC ||
-            clientQuality.preferHEVC ||
-            clientQuality.mode == .smooth ||
-            clientQuality.mode == .low
-        )
+        if clientQuality.hevcUnsupported || isFloatingPopover { return false }
+        switch networkTier {
+        case .lan:
+            // Prefer H.264 Low-Latency on LAN unless user explicitly picked bandwidth-saving low/smooth mode.
+            return clientQuality.mode == .smooth || clientQuality.mode == .low
+        case .tailscale, .wanDirect:
+            if linkRTTMs > 0 && linkRTTMs < 40 && clientQuality.mode != .smooth && clientQuality.mode != .low {
+                return false
+            }
+            return true
+        case .wanRelay:
+            return true
+        }
     }
     private var coalesceKeyframes: Bool {
         networkTier == .wanRelay || ((networkTier == .wanDirect || networkTier == .tailscale) && !isFloatingPopover)
@@ -188,12 +198,14 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             if dynamicResolutionEnabled {
                 switch networkTier {
                 case .lan:
-                    targetMaxPx = 3200.0
+                    targetMaxPx = 2560.0
                 case .tailscale, .wanDirect:
-                    let congestionCap = congestionLevel >= 2 ? 1280 : (congestionLevel == 1 ? 1600 : 2560)
+                    // Bitrate-first smooth backpressure: only drop resolution on sustained congestion (>= 2)
+                    // to avoid rebuilding VTCompressionSession on transient single-packet jitter.
+                    let congestionCap = congestionLevel >= 2 ? 1280 : 2560
                     targetMaxPx = CGFloat(min(directProfile.maxLongEdge, congestionCap))
                 case .wanRelay:
-                    // Sweet spot for desktop text clarity + 5G relay stability:
+                    // Sweet spot for desktop text clarity + Pro relay stability:
                     // 1080p (1920px) normally, 1600px on congestion/high RTT, 1280px only on severe congestion.
                     let congestionCap = congestionLevel >= 2 ? 1280 : (congestionLevel == 1 ? 1600 : 1920)
                     targetMaxPx = CGFloat(min(relayProfile.maxLongEdge, congestionCap))
@@ -247,18 +259,25 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func effectiveTargetFPS(baseFPS: Int, encodedPixels: Int) -> Int {
-        if clientQuality.mode == .stable { return baseFPS }
-
         var tierCap: Int
         switch networkTier {
         case .lan:
-            tierCap = congestionLevel > 0 ? min(baseFPS, 45) : baseFPS
+            tierCap = congestionLevel > 0 ? min(baseFPS, 60) : baseFPS
         case .tailscale, .wanDirect:
-            let cap = congestionLevel >= 1 ? 30 : directProfile.maxFPS
+            let highRefreshAllowed = linkRTTMs > 0 && linkRTTMs < 20 && congestionLevel == 0 && baseFPS > 60
+            let directCap = highRefreshAllowed ? min(baseFPS, 90) : directProfile.maxFPS
+            let cap = congestionLevel >= 2 ? min(directCap, 30) : (congestionLevel == 1 ? min(directCap, 45) : directCap)
             tierCap = min(cap, baseFPS)
         case .wanRelay:
-            let congestionCap = congestionLevel >= 2 ? 18 : (congestionLevel == 1 ? 20 : 24)
+            let congestionCap = congestionLevel >= 2
+                ? min(relayProfile.maxFPS, 20)
+                : (congestionLevel == 1 ? min(relayProfile.maxFPS, 30) : relayProfile.maxFPS)
             tierCap = min(relayProfile.maxFPS, congestionCap, baseFPS)
+        }
+
+        if clientQuality.mode == .stable {
+            // Respect network/entitlement ceilings on WAN/Relay while allowing full 60-120fps on LAN/fast P2P.
+            return max(15, tierCap)
         }
 
         if clientQuality.mode == .auto, congestionLevel >= 2 {
@@ -338,7 +357,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         Self.applyCanonicalSRGBStreamConfig(config, isBGRA: useBGRA)
         config.showsCursor = false
-        config.queueDepth = 6
+        config.queueDepth = 3
         config.scalesToFit = true
         if #available(macOS 14.0, *) {
             // Always force `.best` so ScreenCaptureKit samples from the crisp 2x Retina backing store instead of
@@ -511,7 +530,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         Self.applyCanonicalSRGBStreamConfig(config, isBGRA: false)
         config.showsCursor = false
-        config.queueDepth = 6
+        config.queueDepth = 3
         config.scalesToFit = true
         if #available(macOS 14.0, *) {
             config.captureResolution = .best
@@ -641,6 +660,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         captureQueue.async { [weak self] in
             guard let self, self.remoteEncodingPaused != paused else { return }
             self.remoteEncodingPaused = paused
+            self.lifecycleLock.withLock { self.pausedMirror = paused }
             if paused {
                 self.idleRefineWorkItem?.cancel()
                 self.latestPausedSample = self.takeDeferredSample()
@@ -658,12 +678,23 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func resetRateControl() {
-        relayProfile = RelayRTTProfile.resolve(linkRTTMs)
+        relayProfile = RelayRTTProfile.resolve(linkRTTMs).applying(cap: entitlementRelayCap)
         if (networkTier == .wanDirect || networkTier == .tailscale) && directRTT == nil {
             directRTT = DirectRTTProfile.resolve(linkRTTMs)
         }
         rateControl = CaptureRateControl(isRelay: networkTier == .wanRelay && !isFloatingPopover)
         scheduleRateUpdate()
+    }
+
+    func setEntitlementRelayCap(_ cap: EntitlementRelayCap?) {
+        captureQueue.async { [weak self] in
+            guard let self, self.entitlementRelayCap != cap else { return }
+            self.entitlementRelayCap = cap
+            if self.networkTier == .wanRelay {
+                self.relayProfile = RelayRTTProfile.resolve(self.linkRTTMs, previous: self.relayProfile).applying(cap: cap)
+                self.reconcileLiveStreamParameters()
+            }
+        }
     }
 
     private func scheduleRateUpdate() {
@@ -715,7 +746,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
 
             if tier == .wanRelay {
-                let profile = RelayRTTProfile.resolve(rttMs, previous: self.relayProfile)
+                let profile = RelayRTTProfile.resolve(rttMs, previous: self.relayProfile).applying(cap: self.entitlementRelayCap)
                 guard profile != self.relayProfile else { return }
                 self.relayProfile = profile
             } else if tier == .wanDirect || tier == .tailscale {
@@ -791,10 +822,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
     private func applyDynamicBitrateProperties(session: VTCompressionSession, width: Int32, height: Int32, fps: Int) {
         let targetBitrate = computeTargetBitrate(width: width, height: height, fps: fps)
-        let peakBytesPerSec = max(60_000, Int(Double(targetBitrate) / 8.0 * 1.6))
+        // Tighten peak burst multiplier on WAN Relay (1.25x vs 1.5x) so large IDRs do not bloat relay buffers.
+        let burstMultiplier = networkTier == .wanRelay ? 1.25 : 1.5
+        let peakBytesPerSec = max(60_000, Int(Double(targetBitrate) / 8.0 * burstMultiplier))
         let dataRateLimits = [peakBytesPerSec as CFNumber, 1 as CFNumber] as CFArray
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (fps * 60) as CFNumber)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: max(600, fps * 3600) as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: targetBitrate as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits)
     }
@@ -809,18 +842,22 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let bitrateFPS = (clientQuality.mode == .locked && !isFloatingPopover && networkTier != .lan)
             ? max(fps, min(currentFPS, tierFPSCap))
             : fps
-        let fpsFactor = 0.25 + 0.75 * (Double(max(20, min(60, bitrateFPS))) / 60.0)
+        let clampedFPS = Double(max(20, min(120, bitrateFPS)))
+        let fpsFactor = clampedFPS <= 60.0
+            ? (0.25 + 0.75 * (clampedFPS / 60.0))
+            : (1.0 + 0.35 * ((clampedFPS - 60.0) / 60.0))
         var bps: Int
         switch networkTier {
         case .lan:
             let base60 = min(16_000_000, max(6_000_000, Int(Double(pixels) * 4.2)))
-            bps = max(4_000_000, Int(Double(base60) * fpsFactor))
+            bps = max(4_000_000, min(22_000_000, Int(Double(base60) * fpsFactor)))
         case .tailscale, .wanDirect:
-            let base45 = min(8_500_000, max(2_600_000, Int(Double(pixels) * 2.8)))
-            bps = max(1_800_000, Int(Double(base45) * fpsFactor))
+            let base45 = min(9_500_000, max(2_800_000, Int(Double(pixels) * 2.9)))
+            bps = max(1_800_000, min(12_000_000, Int(Double(base45) * fpsFactor)))
         case .wanRelay:
-            let base30 = min(3_400_000, max(1_200_000, Int(Double(pixels) * 1.55)))
-            bps = max(1_200_000, min(3_400_000, base30))
+            let relayCeiling = max(1_200_000, relayProfile.maxAutoBitrate)
+            let baseRelay = min(relayCeiling, max(1_400_000, Int(Double(pixels) * 1.9 * min(1.0, fpsFactor))))
+            bps = max(1_200_000, min(relayCeiling, baseRelay))
         }
 
         switch clientQuality.mode {
@@ -880,6 +917,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
     private func invalidateAllEncoders() {
         encoderGeneration &+= 1
+        let nextGen = encoderGeneration
+        lifecycleLock.withLock { activeEncoderGenerationMirror = nextGen }
         _ = takeDeferredSample()
         idleRefineWorkItem?.cancel()
         for session in encoderCache.values {
@@ -899,6 +938,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         frameProperties: CFDictionary?
     ) -> OSStatus {
         let generation = encoderGeneration
+        let winID = targetWindowID
+        let outW = encodedWidth
+        let outH = encodedHeight
         let status = VTCompressionSessionEncodeFrame(
             session,
             imageBuffer: imageBuffer,
@@ -908,13 +950,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             infoFlagsOut: nil
         ) { [weak self] status, _, sampleBuffer in
             guard status == noErr, let sampleBuffer, let self else { return }
-            let wrapped = SendableSampleBuffer(value: sampleBuffer)
-            self.captureQueue.async { [weak self] in
-                guard let self, self.encoderGeneration == generation,
-                      (self.stream != nil || self.sharedStreamToken != nil),
-                      !self.remoteEncodingPaused else { return }
-                self.handleEncodedSampleBuffer(wrapped.value)
+            let allowed = self.lifecycleLock.withLock {
+                self.activeEncoderGenerationMirror == generation && !self.pausedMirror && self.lifecycle.canPublish
             }
+            guard allowed else { return }
+            // Emit directly from VideoToolbox's high-priority callback thread (zero extra captureQueue hop).
+            self.handleEncodedSampleBuffer(sampleBuffer, windowID: winID, width: outW, height: outH)
         }
         if status == noErr, frameProperties != nil, coalesceKeyframes {
             keyframePolicy.submitted(at: ProcessInfo.processInfo.systemUptime)
@@ -1049,7 +1090,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
 
         var session: VTCompressionSession?
-        let encoderSpec: [CFString: Any] = [
+        let lowLatencySpec: [CFString: Any] = [
+            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
+            kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true
+        ]
+        let hardwareSpec: [CFString: Any] = [
             kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true
         ]
         let preferredCodec: CMVideoCodecType = wantHEVC ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
@@ -1060,13 +1105,28 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             width: width,
             height: height,
             codecType: preferredCodec,
-            encoderSpecification: encoderSpec as CFDictionary,
+            encoderSpecification: lowLatencySpec as CFDictionary,
             imageBufferAttributes: nil,
             compressedDataAllocator: nil,
             outputCallback: nil,
             refcon: nil,
             compressionSessionOut: &session
         )
+        if status != noErr || session == nil {
+            // Retry with hardware-only spec if LowLatencyRateControl is unsupported on this GPU/macOS build.
+            status = VTCompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                width: width,
+                height: height,
+                codecType: preferredCodec,
+                encoderSpecification: hardwareSpec as CFDictionary,
+                imageBufferAttributes: nil,
+                compressedDataAllocator: nil,
+                outputCallback: nil,
+                refcon: nil,
+                compressionSessionOut: &session
+            )
+        }
         if status != noErr || session == nil {
             // Graceful fallback to H.264 if HEVC or hardware encoder is unavailable
             usingHEVC = false
@@ -1101,7 +1161,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         } else {
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
         }
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 60.0 as CFNumber)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 86400.0 as CFNumber)
         applyDynamicBitrateProperties(session: session, width: width, height: height, fps: effFPS)
         VTCompressionSessionPrepareToEncodeFrames(session)
         let actualKey = "\(usingHEVC ? "hevc" : "h264")-\(width)x\(height)"
@@ -1142,7 +1202,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let pixels = Int(activeEncoderWidth) * Int(activeEncoderHeight)
         let target = effectiveTargetFPS(baseFPS: currentFPS, encodedPixels: pixels)
         let submitted = Int((Double(motion.submitted) / elapsed).rounded())
-        let accepted = Int((Double(motion.accepted) / elapsed).rounded())
+        let acceptedCount = lifecycleLock.withLock { () -> Int in
+            let v = motion.accepted
+            motion.accepted = 0
+            return v
+        }
+        let accepted = Int((Double(acceptedCount) / elapsed).rounded())
         OpenUULogger.shared.info("CAPTURE", "motion win=\(targetWindowID) mode=\(clientQuality.mode) link=\(networkTier.rawValue) rttMs=\(linkRTTMs) targetFPS=\(target) submitFPS=\(submitted) bridgeFPS=\(accepted) deferred=\(motion.deferred)")
         motion = MotionStats(start: now, lastSample: now)
     }
@@ -1184,7 +1249,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     self.encodeCapturedSampleBuffer(latest, ignoreIdleStatus: true)
                 }
                 deferredFlush = flush
-                captureQueue.asyncAfter(deadline: .now() + .milliseconds(120), execute: flush)
+                let delayMs = self.networkTier == .lan ? 25 : 45
+                captureQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: flush)
                 return
             }
         }
@@ -1273,9 +1339,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
         }
 
-        // Schedule a single post-motion low-QP refinement frame 200ms after screen motion stops so text
-        // snaps back to full Retina sharpness once fast scrolling/animation settles.
-        if !isFloatingPopover {
+        // Schedule a post-motion refinement IDR only on WAN/Relay (disabled on LAN where base bitrate is already crisp)
+        // with a wider 700ms settle delay so rapid interactions never trigger forced-IDR stutter.
+        if !isFloatingPopover && networkTier != .lan {
             idleRefineWorkItem?.cancel()
             let item = DispatchWorkItem { [weak self] in
                 guard let self,
@@ -1283,14 +1349,14 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                       let session = self.compressionSession,
                       let buf = self.lastEncodedPixelBuffer else { return }
                 let now = CFAbsoluteTimeGetCurrent()
-                guard now - self.lastIdleRefineAt >= 0.8 else { return }
+                guard now - self.lastIdleRefineAt >= 1.5 else { return }
                 self.lastIdleRefineAt = now
                 let baseSec = (self.lastEncodedPTS.isValid && self.lastEncodedPTS.timescale > 0)
                     ? self.lastEncodedPTS.seconds
                     : now
                 let nextPTS = CMTime(seconds: baseSec + 0.016, preferredTimescale: 1_000_000)
                 self.lastEncodedPTS = nextPTS
-                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: 0.90 as CFNumber)
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: 0.88 as CFNumber)
                 let props = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
                 self.encodeFrame(
                     session: session,
@@ -1301,7 +1367,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: 0.78 as CFNumber)
             }
             idleRefineWorkItem = item
-            captureQueue.asyncAfter(deadline: .now() + .milliseconds(200), execute: item)
+            captureQueue.asyncAfter(deadline: .now() + .milliseconds(700), execute: item)
+        } else {
+            idleRefineWorkItem?.cancel()
+            idleRefineWorkItem = nil
         }
     }
 
@@ -1529,7 +1598,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
     }
 
-    private func handleEncodedSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
+    private func handleEncodedSampleBuffer(
+        _ sampleBuffer: CMSampleBuffer,
+        windowID: UInt32,
+        width: UInt16,
+        height: UInt16
+    ) {
         guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
 
         var isKeyframe = false
@@ -1638,7 +1712,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let wireCodec: UInt8 = isHEVC ? 2 : 1
         let first = lifecycleLock.withLock {
             guard lifecycle.canPublish,
-                  onEncodedFrame?(wireCodec, flags, targetWindowID, ptsUS, encodedWidth, encodedHeight, payload) == true
+                  onEncodedFrame?(wireCodec, flags, windowID, ptsUS, width, height, payload) == true
             else { return false }
             motion.accepted += 1
             return lifecycle.markSent()

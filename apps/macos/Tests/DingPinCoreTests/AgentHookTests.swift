@@ -396,11 +396,11 @@ struct AgentHookTests {
         #expect(detail.contains("[REDACTED]"))
     }
 
-    @Test("Strict active-watch gating, completion-on & auto-install defaults are enforced")
+    @Test("Zero-watch auto-notify, completion-on & auto-install defaults are enforced")
     func strictGatingAndCompletionDefaults() throws {
         let cfg = AgentHookConfig()
         #expect(cfg.enabled == true)
-        #expect(cfg.autoWatchUnpinnedSessions == false)
+        #expect(cfg.autoWatchUnpinnedSessions == true)
         #expect(cfg.notifyOnCompletion == true)
         #expect(cfg.autoInstallDetectedAgents == true)
         #expect(cfg.disabledAgents.isEmpty)
@@ -412,7 +412,7 @@ struct AgentHookTests {
 
         let decodedState = try JSONDecoder().decode(PersistedAppState.self, from: Data("{}".utf8))
         #expect(decodedState.watchAlertsPaused == false)
-        #expect(decodedState.agentHookConfig.autoWatchUnpinnedSessions == false)
+        #expect(decodedState.agentHookConfig.autoWatchUnpinnedSessions == true)
         #expect(decodedState.agentHookConfig.notifyOnCompletion == true)
         #expect(decodedState.agentHookConfig.autoInstallDetectedAgents == true)
         #expect(decodedState.agentHookConfig.disabledAgents.isEmpty)
@@ -851,5 +851,76 @@ struct AgentHookTests {
 
         let exchange = BotExchange(question: "发生了什么？", response: "**已完成**", model: "codex")
         #expect(exchange.at <= Date())
+    }
+
+    @Test("AgentWindowTargetResolver skips headless helper ancestors, excludes Antigravity Manager, and resolves exact project windows")
+    func agentWindowTargetResolution() {
+        let apps: [AgentWindowTargetResolver.RunningAppCandidate] = [
+            .init(pid: 93848, bundleID: "", appName: "language_server", isRegularApp: false),
+            .init(pid: 54982, bundleID: "com.antigravity.manager", appName: "Antigravity Manager", isRegularApp: true),
+            .init(pid: 93773, bundleID: "com.google.antigravity", appName: "Antigravity", isRegularApp: true),
+            .init(pid: 11359, bundleID: "com.apple.Terminal", appName: "终端", isRegularApp: true),
+            .init(pid: 79851, bundleID: "com.openai.codex", appName: "ChatGPT", isRegularApp: true)
+        ]
+        let windows: [AgentWindowTargetResolver.WindowCandidate] = [
+            .init(pid: 54982, windowID: 10, title: "Antigravity Manager", bundleID: "com.antigravity.manager", appName: "Antigravity Manager"),
+            .init(pid: 93773, windowID: 21, title: "Antigravity — tally", bundleID: "com.google.antigravity", appName: "Antigravity"),
+            .init(pid: 93773, windowID: 22, title: "Antigravity — config", bundleID: "com.google.antigravity", appName: "Antigravity"),
+            .init(pid: 11359, windowID: 31, title: "zsh — backend-api", bundleID: "com.apple.Terminal", appName: "终端")
+        ]
+
+        // 1. Antigravity hook from dead /bin/sh -> language_server -> Antigravity.app picks PID 93773 and project window 22 ("config")
+        let agyResolved = AgentWindowTargetResolver.resolveTarget(
+            agent: .antigravity,
+            projectName: "config",
+            cwd: "/Users/dev/.gemini/config",
+            matchedPID: 99999,
+            ancestorPIDs: [99999, 93848, 93773],
+            matchedWindowID: nil,
+            runningApps: apps,
+            windows: windows
+        )
+        #expect(agyResolved == .init(pid: 93773, windowID: 22))
+
+        // 2. Even when all ancestor PIDs are detached/gone AND window title does not contain projectName,
+        // direct agent lookup picks Antigravity (93773), NEVER Antigravity Manager (54982).
+        let agyFallback = AgentWindowTargetResolver.resolveTarget(
+            agent: .antigravity,
+            projectName: "unknown-workspace",
+            cwd: "/tmp/unknown-workspace",
+            matchedPID: 88888,
+            ancestorPIDs: [88888],
+            matchedWindowID: nil,
+            runningApps: apps,
+            windows: windows
+        )
+        #expect(agyFallback?.pid == 93773)
+        #expect(agyFallback?.windowID == 21)
+
+        // 3. Detached CLI agent (Claude Code inside Terminal.app) resolves container window by projectName.
+        let cliResolved = AgentWindowTargetResolver.resolveTarget(
+            agent: .claudeCode,
+            projectName: "backend-api",
+            cwd: "/work/backend-api",
+            matchedPID: nil,
+            ancestorPIDs: [],
+            matchedWindowID: nil,
+            runningApps: apps,
+            windows: windows
+        )
+        #expect(cliResolved == .init(pid: 11359, windowID: 31))
+
+        // 4. Codex matches ChatGPT.app (com.openai.codex) even with zero windows listed in CGWindowList.
+        let codexResolved = AgentWindowTargetResolver.resolveTarget(
+            agent: .codex,
+            projectName: "tally",
+            cwd: "/work/tally",
+            matchedPID: nil,
+            ancestorPIDs: [],
+            matchedWindowID: nil,
+            runningApps: apps,
+            windows: windows
+        )
+        #expect(codexResolved == .init(pid: 79851, windowID: nil))
     }
 }

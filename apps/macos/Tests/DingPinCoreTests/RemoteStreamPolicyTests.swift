@@ -6,11 +6,13 @@ struct RemoteStreamPolicyTests {
     @Test("Explicit 60 fps requests respect the preset cap and preserve automatic defaults")
     func mobileCaptureTargets() {
         #expect(StreamQualityMode.high.targetFPS(requestedFPS: 60) == 60)
+        #expect(StreamQualityMode.high.targetFPS(requestedFPS: 120) == 120)
         #expect(StreamQualityMode.locked.targetFPS(requestedFPS: 60) == 60)
         #expect(StreamQualityMode.high.targetFPS(requestedFPS: 30) == 30)
         #expect(StreamQualityMode.locked.targetFPS(requestedFPS: 120) == 60)
-        #expect(StreamQualityMode.auto.targetFPS(requestedFPS: 0) == 45)
+        #expect(StreamQualityMode.auto.targetFPS(requestedFPS: 0) == 60)
         #expect(StreamQualityMode.auto.targetFPS(requestedFPS: 60) == 60)
+        #expect(StreamQualityMode.auto.targetFPS(requestedFPS: 90) == 90)
         #expect(StreamQualityMode.stable.targetFPS(requestedFPS: 60) == 60)
         #expect(StreamQualityMode.stable.targetFPS(requestedFPS: 30) == 30)
         #expect(StreamQualityMode.balanced.targetFPS(requestedFPS: 60) == 45)
@@ -36,56 +38,71 @@ struct RemoteStreamPolicyTests {
         #expect(inbox.take() == nil)
     }
 
-    @Test("Relay RTT profile keeps 12ms hysteresis around step boundaries")
+    @Test("Relay RTT profile unlocks Pro 45-60fps tiers and keeps 12ms hysteresis around step boundaries")
     func relayHysteresis() {
+        let fastPro = RelayRTTProfile.resolve(32)
+        #expect(fastPro.maxLongEdge == 1920)
+        #expect(fastPro.maxFPS == 60)
+        #expect(fastPro.maxAutoBitrate == 5_500_000)
+
+        let midPro = RelayRTTProfile.resolve(80)
+        #expect(midPro.maxFPS == 45)
+        #expect(midPro.maxAutoBitrate == 4_000_000)
+
         let initial = RelayRTTProfile.resolve(155)
         #expect(initial.maxLongEdge == 1920)
-        #expect(initial.maxFPS == 24)
-        #expect(initial.maxAutoBitrate == 3_200_000)
+        #expect(initial.maxFPS == 30)
+        #expect(initial.maxAutoBitrate == 2_600_000)
 
         let elevated = RelayRTTProfile.resolve(185, previous: initial)
         #expect(elevated.maxLongEdge == 1600)
-        #expect(elevated.maxFPS == 20)
+        #expect(elevated.maxFPS == 24)
         #expect(elevated.maxAutoBitrate == 1_800_000)
 
         // Small improvement inside the 12ms margin stays in the safer 180ms band
         let sticky = RelayRTTProfile.resolve(170, previous: elevated)
         #expect(sticky == elevated)
 
-        // Larger improvement below 180 - 12 = 168ms steps back to 160ms/1920
+        // Larger improvement below 180 - 12 = 168ms steps back to 110ms/1920/30fps
         let recovered = RelayRTTProfile.resolve(167, previous: elevated)
         #expect(recovered.maxLongEdge == 1920)
-        #expect(recovered.maxAutoBitrate == 1_800_000)
+        #expect(recovered.maxFPS == 30)
+        #expect(recovered.maxAutoBitrate == 2_600_000)
     }
 
-    @Test("Direct RTT profile keeps 12ms hysteresis around recovery thresholds")
+    @Test("Direct RTT profile unlocks 60fps on fast P2P and keeps 12ms hysteresis around recovery thresholds")
     func directHysteresis() {
+        let fast = DirectRTTProfile.resolve(28)
+        #expect(fast == .fast)
+        #expect(fast.maxLongEdge == 2560)
+        #expect(fast.maxFPS == 60)
+
         let slow = DirectRTTProfile.resolve(145)
         #expect(slow == .slow)
         #expect(slow.maxLongEdge == 1280)
-        #expect(slow.maxFPS == 30)
+        #expect(slow.maxFPS == 24)
 
         #expect(DirectRTTProfile.resolve(130, previous: slow) == .slow)
-        let relaxed = DirectRTTProfile.resolve(125, previous: slow)
+        let relaxed = DirectRTTProfile.resolve(120, previous: slow)
         #expect(relaxed == .reducedFPS)
         #expect(relaxed.maxLongEdge == 1600)
-        #expect(relaxed.maxFPS == 30)
+        #expect(relaxed.maxFPS == 35)
     }
 
-    @Test("CaptureRateControl decays congestion step-by-step and resets relay ramp on pressure")
+    @Test("CaptureRateControl decays congestion faster and ramps Pro relay quickly")
     func captureRateControl() {
         var relay = CaptureRateControl(isRelay: true)
         #expect(relay.ramp == .initial)
-        #expect(relay.nextDelayMs == 800)
+        #expect(relay.nextDelayMs == 400)
 
         relay.advance()
         #expect(relay.ramp == .intermediate)
-        #expect(relay.nextDelayMs == 1400)
+        #expect(relay.nextDelayMs == 700)
 
         relay.recordCongestion()
         #expect(relay.level == 1)
         #expect(relay.ramp == .initial)
-        #expect(relay.nextDelayMs == 10_000)
+        #expect(relay.nextDelayMs == 6_000)
 
         relay.recordCongestion()
         relay.recordCongestion()
@@ -98,7 +115,7 @@ struct RemoteStreamPolicyTests {
         #expect(relay.level == 1)
         relay.advance()
         #expect(relay.level == 0)
-        #expect(relay.nextDelayMs == 800)
+        #expect(relay.nextDelayMs == 400)
 
         relay.advance()
         relay.advance()
@@ -130,13 +147,14 @@ struct RemoteStreamPolicyTests {
         #expect(RemoteStreamPolicy.lockedOriginalFPS(baseFPS: 24, bitrateBps: 10_000, encodedPixels: pixels1080p) == 1)
     }
 
-    @Test("Stable FPS mode clamps target FPS and long edge across mobile sessions")
+    @Test("Stable FPS mode clamps target FPS (up to 120fps) and long edge across mobile sessions")
     func stableModePolicy() {
-        #expect(RemoteStreamPolicy.stableTargetFPS(requestedFPS: 0) == 30)
+        #expect(RemoteStreamPolicy.stableTargetFPS(requestedFPS: 0) == 60)
         #expect(RemoteStreamPolicy.stableTargetFPS(requestedFPS: 10) == 15)
         #expect(RemoteStreamPolicy.stableTargetFPS(requestedFPS: 30) == 30)
         #expect(RemoteStreamPolicy.stableTargetFPS(requestedFPS: 60) == 60)
-        #expect(RemoteStreamPolicy.stableTargetFPS(requestedFPS: 120) == 60)
+        #expect(RemoteStreamPolicy.stableTargetFPS(requestedFPS: 120) == 120)
+        #expect(RemoteStreamPolicy.stableTargetFPS(requestedFPS: 240) == 120)
 
         #expect(RemoteStreamPolicy.stableMaxLongEdge(requestedLongEdge: 0) == 1920)
         #expect(RemoteStreamPolicy.stableMaxLongEdge(requestedLongEdge: 320) == 640)

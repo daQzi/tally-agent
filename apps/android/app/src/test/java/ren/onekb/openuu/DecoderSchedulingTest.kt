@@ -122,7 +122,7 @@ class DecoderSchedulingTest {
         )
 
         drain.queued(ptsUs = 500L, keyframe = byteArrayOf(0, 0, 0, 1, 0x65))
-        assertEquals(5L, nextDelay)
+        assertEquals(2L, nextDelay)
 
         // Render completes before poll cancels cleanly
         drain.rendered(500L)
@@ -130,7 +130,7 @@ class DecoderSchedulingTest {
 
         // Persistent stall bumps at attempts 1 and 3 and requests keyframe once after attempt 6
         drain.queued(ptsUs = 1000L, keyframe = byteArrayOf(0, 0, 0, 1, 0x65))
-        val expectedDelays = listOf(8L, 14L, 28L, 60L, 120L, 120L)
+        val expectedDelays = listOf(4L, 8L, 16L, 40L, 90L, 120L)
         for (expected in expectedDelays) {
             drain.poll()
             assertEquals(expected, nextDelay)

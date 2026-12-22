@@ -8,6 +8,10 @@ import Security
 public final class KeychainSecretStore: Sendable {
     public static let defaultOpenAIAccount = LocalEncryptedSecretStore.defaultOpenAIAccount
     public static let defaultSTTAccount = LocalEncryptedSecretStore.defaultSTTAccount
+    public static let cloudAccessTokenAccount = LocalEncryptedSecretStore.cloudAccessTokenAccount
+    public static let cloudRefreshTokenAccount = LocalEncryptedSecretStore.cloudRefreshTokenAccount
+    public static let cloudEntitlementEnvelopeAccount = LocalEncryptedSecretStore.cloudEntitlementEnvelopeAccount
+    public static let cloudUserProfileAccount = LocalEncryptedSecretStore.cloudUserProfileAccount
 
     private let service: String
     private let legacyService: String?

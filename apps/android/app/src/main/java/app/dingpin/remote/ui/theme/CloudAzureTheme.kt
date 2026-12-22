@@ -87,71 +87,77 @@ data class DingPinColors(
     val ctaInk: Color
 )
 
-private fun cloudSlateLightColors(): DingPinColors = DingPinColors(
-    isDark = false,
-    canvas = Color(0xFFF4F6F9),
-    canvasBottom = Color(0xFFEDF1F6),
-    subtle = Color(0x0B0F172A),
-    surface = Color(0xFFFFFFFF),
-    elevated = Color(0xFFFFFFFF),
-    recessed = Color(0xFFEDF1F7),
-    capsuleBg = Color(0xFF111827),
-    capsuleInk = Color(0xFFF8FAFC),
-    capsuleMuted = Color(0xFF94A3B8),
-    capsuleBorder = Color(0x24FFFFFF),
-    border = Color(0xFFE2E8F0),
-    borderStrong = Color(0xFFCBD5E1),
-    ink = Color(0xFF0F172A),
-    muted = Color(0xFF64748B),
-    azure = Color(0xFF2563EB),
-    azureTop = Color(0xFF3B82F6),
-    azureSoft = Color(0x1A2563EB),
-    indigo = Color(0xFF4F46E5),
-    indigoSoft = Color(0x1A4F46E5),
-    emerald = Color(0xFF16A34A),
-    emeraldSoft = Color(0x1F16A34A),
-    vermilion = Color(0xFFDC2626),
-    vermilionSoft = Color(0x1ADC2626),
-    amber = Color(0xFFD97706),
-    amberSoft = Color(0x1FD97706),
-    dockGlass = Color(0xFFFFFFFF),
-    ctaStart = Color(0xFF2563EB),
-    ctaEnd = Color(0xFF1D4ED8),
-    ctaInk = Color(0xFFFFFFFF)
-)
+private fun cloudSlateLightColors(): DingPinColors {
+    val p = BrushedReelTokens.light
+    return DingPinColors(
+        isDark = false,
+        canvas = p.plateTop,                 // #F7F5F0 warm porcelain
+        canvasBottom = p.plateTop,
+        subtle = p.bubble,                   // #ECEAE5 assistant bubble
+        surface = p.surface,                 // #FFFFFF card surface
+        elevated = p.surface,
+        recessed = p.well,                   // #EFEDE8 selection well
+        capsuleBg = p.strip,                 // #161513 warm espresso
+        capsuleInk = p.readout,              // #F4F2ED
+        capsuleMuted = p.readoutDim,         // #9D9992
+        capsuleBorder = Color(0x24FFFFFF),
+        border = p.engraveDark,              // #DAD7D0 0.5pt hairline
+        borderStrong = p.sleeve,             // #CFCBC3 pill outline
+        ink = p.ink,                         // #111111
+        muted = p.secondary,                 // #6E6C67
+        azure = p.ink,                       // solid ink primary (no saturated Tailwind blue)
+        azureTop = p.ink,
+        azureSoft = p.well,                  // #EFEDE8 well fill
+        indigo = p.chipMistInk,              // #454A6B pastel mist
+        indigoSoft = p.chipMist,             // #E1E2EC
+        emerald = p.chipSageInk,             // #3F5A38 pastel sage
+        emeraldSoft = p.chipSage,            // #DCE5D4
+        vermilion = p.signal,                // #D9714E single terracotta dot
+        vermilionSoft = p.signal.copy(alpha = 0.12f),
+        amber = p.chipButterInk,             // #7A5A12 pastel butter
+        amberSoft = p.chipButter,            // #F6E1A8
+        dockGlass = p.surface,
+        ctaStart = p.ink,                    // #111111 solid black pill
+        ctaEnd = p.ink,
+        ctaInk = Color(0xFFFFFFFF)
+    )
+}
 
-private fun cloudSlateDarkColors(): DingPinColors = DingPinColors(
-    isDark = true,
-    canvas = Color(0xFF0D1117),
-    canvasBottom = Color(0xFF090C11),
-    subtle = Color(0x12F8FAFC),
-    surface = Color(0xFF161B26),
-    elevated = Color(0xFF1F2636),
-    recessed = Color(0xFF111620),
-    capsuleBg = Color(0xFF0B0F17),
-    capsuleInk = Color(0xFFF8FAFC),
-    capsuleMuted = Color(0xFF8B97AD),
-    capsuleBorder = Color(0x26FFFFFF),
-    border = Color(0xFF263042),
-    borderStrong = Color(0xFF364359),
-    ink = Color(0xFFF1F5F9),
-    muted = Color(0xFF94A3B8),
-    azure = Color(0xFF60A5FA),
-    azureTop = Color(0xFF93C5FD),
-    azureSoft = Color(0x263B82F6),
-    indigo = Color(0xFF818CF8),
-    indigoSoft = Color(0x266366F1),
-    emerald = Color(0xFF22C55E),
-    emeraldSoft = Color(0x2422C55E),
-    vermilion = Color(0xFFF87171),
-    vermilionSoft = Color(0x26EF4444),
-    amber = Color(0xFFF59E0B),
-    amberSoft = Color(0x26F59E0B),
-    dockGlass = Color(0xFF141923),
-    ctaStart = Color(0xFF2563EB),
-    ctaEnd = Color(0xFF1D4ED8),
-    ctaInk = Color(0xFFFFFFFF)
-)
+private fun cloudSlateDarkColors(): DingPinColors {
+    val p = BrushedReelTokens.dark
+    return DingPinColors(
+        isDark = true,
+        canvas = p.plateTop,                 // #161513 deep warm espresso
+        canvasBottom = p.plateTop,
+        subtle = p.bubble,                   // #2B2926
+        surface = p.surface,                 // #211F1C
+        elevated = p.bubble,                 // #2B2926
+        recessed = p.well,                   // #2E2C29
+        capsuleBg = p.strip,                 // #100F0E
+        capsuleInk = p.readout,              // #F4F2ED
+        capsuleMuted = p.readoutDim,         // #9D9992
+        capsuleBorder = Color(0x24FFFFFF),
+        border = p.engraveDark,              // #3A3733
+        borderStrong = p.sleeve,             // #4A4640
+        ink = p.ink,                         // #F4F2ED
+        muted = p.secondary,                 // #9D9992
+        azure = p.ink,                       // ivory primary in dark mode
+        azureTop = p.ink,
+        azureSoft = p.well,                  // #2E2C29 well fill
+        indigo = p.chipMistInk,              // #C5C8E0
+        indigoSoft = p.chipMist,             // #2E3040
+        emerald = p.chipSageInk,             // #BFD3B5
+        emeraldSoft = p.chipSage,            // #2F3A2B
+        vermilion = p.signal,                // #D9714E terracotta
+        vermilionSoft = p.signal.copy(alpha = 0.18f),
+        amber = p.chipButterInk,             // #F1D58A
+        amberSoft = p.chipButter,            // #4A3E1E
+        dockGlass = p.surface,
+        ctaStart = p.ink,                    // #F4F2ED solid ivory pill
+        ctaEnd = p.ink,
+        ctaInk = p.plateTop                  // #161513 dark ink on ivory pill
+    )
+}
 
 val CloudAzureLightColors = cloudSlateLightColors()
 val CloudAzureDarkColors = cloudSlateDarkColors()

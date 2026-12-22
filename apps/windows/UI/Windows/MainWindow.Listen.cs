@@ -66,5 +66,35 @@ public partial class MainWindow
         ListenDownload.ToolTip = SelectedModel.DownloadUrl;
         ListenImport.IsEnabled = !installing;
         ListenStatusSummary.Text = !string.IsNullOrEmpty(_installStatus) ? _installStatus : ready ? "模型已就绪。" : "请先下载或导入所选模型。";
+
+        if (ListenWorkspaceStatusText == null) return;
+        var snap = _listenEngine.Snapshot();
+        var busy = _listenEngine.Busy;
+        var listening = _listenEngine.IsListening;
+        var isLiveQa = string.Equals(_settings.Current.ListenMode, "interview", StringComparison.OrdinalIgnoreCase);
+
+        StartSummaryBtn.IsEnabled = !busy;
+        StartLiveQaBtn.IsEnabled = !busy;
+        StopListenWorkspaceBtn.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        AskLiveQaNowBtn.Visibility = listening ? Visibility.Visible : Visibility.Collapsed;
+
+        ListenWorkspaceStatusText.Text = busy
+            ? $"{(isLiveQa ? "实时解答中" : "会议总结录制中")} · {(_listenEngine.Status.Length > 0 ? _listenEngine.Status : "正在监听")}"
+            : (_listenEngine.Status.Length > 0 ? _listenEngine.Status : "尚未开启实时听会，点击上方卡片即可直接开始。");
+
+        var latestCard = snap.Cards.LastOrDefault();
+        if (latestCard != null)
+        {
+            var body = latestCard.IsStreaming ? "正在生成实时要点…" : latestCard.MarkdownAnswer;
+            ListenLivePreviewText.Text = $"{latestCard.QuestionSummary}\n\n{body}";
+        }
+        else if (snap.Entries.Count > 0)
+        {
+            ListenLivePreviewText.Text = string.Join("\n", snap.Entries.TakeLast(6).Select(ListenEngine.FormatEntry));
+        }
+        else if (!busy)
+        {
+            ListenLivePreviewText.Text = "开始「会议总结」或「实时解答」后，实时转写与 AI 解答要点将自动显示在这里。";
+        }
     }
 }

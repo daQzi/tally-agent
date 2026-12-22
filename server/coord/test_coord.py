@@ -59,7 +59,30 @@ def _asgi_request(
     headers: dict[str, str] | None = None,
     client_ip: str = "127.0.0.1",
 ) -> tuple[int, dict[str, str], dict | str]:
+    return asyncio.run(
+        _asgi_request_async(
+            method,
+            path,
+            json_body=json_body,
+            headers=headers,
+            client_ip=client_ip,
+        )
+    )
+
+
+async def _asgi_request_async(
+    method: str,
+    path: str,
+    *,
+    json_body: dict | None = None,
+    headers: dict[str, str] | None = None,
+    client_ip: str = "127.0.0.1",
+) -> tuple[int, dict[str, str], dict | str]:
     """Invoke FastAPI ASGI app directly with zero external HTTP test dependencies."""
+    if "?" in path:
+        clean_path, qs = path.split("?", 1)
+    else:
+        clean_path, qs = path, ""
     body_bytes = json.dumps(json_body).encode("utf-8") if json_body is not None else b""
     raw_headers: list[tuple[bytes, bytes]] = []
     if json_body is not None:
@@ -74,9 +97,9 @@ def _asgi_request(
         "http_version": "1.1",
         "method": method.upper(),
         "scheme": "https",
-        "path": path,
-        "raw_path": path.encode("ascii"),
-        "query_string": b"",
+        "path": clean_path,
+        "raw_path": clean_path.encode("ascii"),
+        "query_string": qs.encode("ascii"),
         "root_path": "",
         "headers": raw_headers,
         "client": (client_ip, 50000),
@@ -106,7 +129,7 @@ def _asgi_request(
         elif message["type"] == "http.response.body":
             chunks.append(message.get("body", b""))
 
-    asyncio.run(coord_app.app(scope, receive, send))
+    await coord_app.app(scope, receive, send)
     raw_out = b"".join(chunks).decode("utf-8", errors="replace")
     try:
         parsed: dict | str = json.loads(raw_out) if raw_out else {}
@@ -121,6 +144,8 @@ class CoordTests(unittest.TestCase):
         self.db_path = os.path.join(self.tmpdir.name, "coord.sqlite")
         self.store = coord_app.CoordStore(self.db_path, heartbeat_db_interval_ms=60_000)
         coord_app.set_store_for_tests(self.store)
+        self.punch_store = coord_app.PunchRendezvousStore(offer_ttl_sec=15.0)
+        coord_app.set_punch_store_for_tests(self.punch_store)
 
     def tearDown(self) -> None:
         self.store.close()
@@ -236,6 +261,175 @@ class CoordTests(unittest.TestCase):
                 client_ip=f"10.0.0.{idx + 1}",
             )
             statuses.append(st_bad)
+        self.assertIn(429, statuses)
+
+    def test_punch_offer_poll_answer_longpoll_wakeup_and_auth_checks(self) -> None:
+        host_priv = Ed25519PrivateKey.generate()
+        client_priv = Ed25519PrivateKey.generate()
+        other_priv = Ed25519PrivateKey.generate()
+        host_ep = host_priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        client_ep = client_priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        other_ep = other_priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+
+        def sign_offer(
+            priv: Ed25519PrivateKey,
+            *,
+            target: str,
+            client: str,
+            stage: int = 1,
+            nonce: str = "0123456789abcdef",
+            nat_type: str = "cone",
+            candidates: list[str] | None = None,
+            ts_ms: int | None = None,
+        ) -> dict:
+            cands = ["198.51.100.20:42000", "[2001:db8::20]:42001"] if candidates is None else candidates
+            ts = int(time.time() * 1000) if ts_ms is None else ts_ms
+            msg = f"openuu-punch-offer-v1:{target}:{client}:{stage}:{nonce}:{nat_type}:{ts}:{','.join(cands)}".encode()
+            return {
+                "target_endpoint_id": target,
+                "client_endpoint_id": client,
+                "client_device_id": "android-test",
+                "stage": stage,
+                "nonce": nonce,
+                "nat_type": nat_type,
+                "candidates": cands,
+                "timestamp_ms": ts,
+                "signature_hex": priv.sign(msg).hex(),
+            }
+
+        def sign_answer(
+            priv: Ed25519PrivateKey,
+            *,
+            offer_id: str,
+            host: str,
+            stage: int = 1,
+            nat_type: str = "cone",
+            cert_fp: str = "aa" * 32,
+            start_delay_ms: int = 40,
+            candidates: list[str] | None = None,
+            ts_ms: int | None = None,
+        ) -> dict:
+            cands = ["203.0.113.10:51000"] if candidates is None else candidates
+            ts = int(time.time() * 1000) if ts_ms is None else ts_ms
+            msg = (
+                f"openuu-punch-answer-v1:{offer_id}:{host}:{stage}:{nat_type}:{cert_fp}:"
+                f"{start_delay_ms}:{ts}:{','.join(cands)}"
+            ).encode()
+            return {
+                "offer_id": offer_id,
+                "host_endpoint_id": host,
+                "stage": stage,
+                "nat_type": nat_type,
+                "cert_fingerprint": cert_fp,
+                "candidates": cands,
+                "start_delay_ms": start_delay_ms,
+                "timestamp_ms": ts,
+                "signature_hex": priv.sign(msg).hex(),
+            }
+
+        # 1. Invalid offer signature -> 401
+        bad_offer = sign_offer(other_priv, target=host_ep, client=client_ep)
+        st_bad, _, _ = _asgi_request("POST", "/v1/punch/offer", json_body=bad_offer)
+        self.assertEqual(st_bad, 401)
+
+        # 2. Invalid candidate syntax -> 400
+        bad_cand = sign_offer(client_priv, target=host_ep, client=client_ep, candidates=["not-an-ip"])
+        st_cand, _, _ = _asgi_request("POST", "/v1/punch/offer", json_body=bad_cand)
+        self.assertEqual(st_cand, 400)
+
+        # 3. Invalid poll signature -> 401
+        ts_poll = int(time.time() * 1000)
+        bad_poll_sig = other_priv.sign(f"openuu-punch-poll-v1:{host_ep}:{ts_poll}".encode()).hex()
+        st_bad_poll, _, _ = _asgi_request("GET", f"/v1/punch/poll/{host_ep}?ts={ts_poll}&sig={bad_poll_sig}&wait_ms=10")
+        self.assertEqual(st_bad_poll, 401)
+
+        # 4. Concurrent long-poll wakeup: Host starts polling, Client posts offer, Host answers, Client wakes up
+        async def run_concurrent_rendezvous() -> None:
+            t0 = time.monotonic()
+            poll_ts = int(time.time() * 1000)
+            poll_sig = host_priv.sign(f"openuu-punch-poll-v1:{host_ep}:{poll_ts}".encode()).hex()
+            poll_task = asyncio.create_task(
+                _asgi_request_async("GET", f"/v1/punch/poll/{host_ep}?ts={poll_ts}&sig={poll_sig}&wait_ms=4000")
+            )
+            await asyncio.sleep(0.05)
+
+            offer_req = sign_offer(client_priv, target=host_ep, client=client_ep, stage=1)
+            st_off, _, body_off = await _asgi_request_async("POST", "/v1/punch/offer", json_body=offer_req)
+            self.assertEqual(st_off, 200)
+            self.assertTrue(body_off["ok"])
+            self.assertTrue(body_off["host_listening"])
+            offer_id = body_off["offer_id"]
+
+            st_poll, _, body_poll = await poll_task
+            self.assertEqual(st_poll, 200)
+            self.assertEqual(len(body_poll["offers"]), 1)
+            self.assertEqual(body_poll["offers"][0]["offer_id"], offer_id)
+            self.assertEqual(body_poll["offers"][0]["client_endpoint_id"], client_ep)
+            self.assertLess(time.monotonic() - t0, 1.5)
+
+            # Wrong host trying to answer -> 403
+            wrong_ans = sign_answer(other_priv, offer_id=offer_id, host=other_ep)
+            st_wrong_ans, _, _ = await _asgi_request_async("POST", "/v1/punch/answer", json_body=wrong_ans)
+            self.assertEqual(st_wrong_ans, 403)
+
+            # Wrong client trying to read answer -> 403
+            wait_ts = int(time.time() * 1000)
+            wrong_wait_sig = other_priv.sign(f"openuu-punch-wait-v1:{offer_id}:{other_ep}:{wait_ts}".encode()).hex()
+            st_wrong_wait, _, _ = await _asgi_request_async(
+                "GET", f"/v1/punch/answer/{offer_id}?client={other_ep}&ts={wait_ts}&sig={wrong_wait_sig}&wait_ms=10"
+            )
+            self.assertEqual(st_wrong_wait, 403)
+
+            # Client waits for answer while Host submits answer
+            wait_sig = client_priv.sign(f"openuu-punch-wait-v1:{offer_id}:{client_ep}:{wait_ts}".encode()).hex()
+            wait_task = asyncio.create_task(
+                _asgi_request_async(
+                    "GET", f"/v1/punch/answer/{offer_id}?client={client_ep}&ts={wait_ts}&sig={wait_sig}&wait_ms=3000"
+                )
+            )
+            await asyncio.sleep(0.05)
+
+            ans_req = sign_answer(host_priv, offer_id=offer_id, host=host_ep, cert_fp="bb" * 32)
+            st_ans, _, body_ans = await _asgi_request_async("POST", "/v1/punch/answer", json_body=ans_req)
+            self.assertEqual(st_ans, 200)
+            self.assertTrue(body_ans["ok"])
+
+            st_wait, _, body_wait = await wait_task
+            self.assertEqual(st_wait, 200)
+            self.assertTrue(body_wait["found"])
+            self.assertEqual(body_wait["answer"]["host_endpoint_id"], host_ep)
+            self.assertEqual(body_wait["answer"]["cert_fingerprint"], "bb" * 32)
+            self.assertEqual(body_wait["answer"]["candidates"], ["203.0.113.10:51000"])
+
+        asyncio.run(run_concurrent_rendezvous())
+
+        # 5. TTL expiry returns 404
+        short_store = coord_app.PunchRendezvousStore(offer_ttl_sec=0.05)
+        coord_app.set_punch_store_for_tests(short_store)
+        st_short, _, body_short = _asgi_request(
+            "POST", "/v1/punch/offer", json_body=sign_offer(client_priv, target=host_ep, client=client_ep)
+        )
+        self.assertEqual(st_short, 200)
+        time.sleep(0.08)
+        ts_exp = int(time.time() * 1000)
+        exp_sig = client_priv.sign(
+            f"openuu-punch-wait-v1:{body_short['offer_id']}:{client_ep}:{ts_exp}".encode()
+        ).hex()
+        st_exp, _, _ = _asgi_request(
+            "GET", f"/v1/punch/answer/{body_short['offer_id']}?client={client_ep}&ts={ts_exp}&sig={exp_sig}&wait_ms=0"
+        )
+        self.assertEqual(st_exp, 404)
+
+        # 6. Rate limiting trips 429 on target burst
+        rl_store = coord_app.PunchRendezvousStore(offer_ttl_sec=15.0)
+        coord_app.set_punch_store_for_tests(rl_store)
+        statuses = []
+        for idx in range(coord_app.PUNCH_OFFER_TARGET_LIMIT + 3):
+            offer = sign_offer(client_priv, target=host_ep, client=client_ep, nonce=f"{idx + 1:016x}")
+            st_rl, _, _ = _asgi_request(
+                "POST", "/v1/punch/offer", json_body=offer, client_ip=f"10.1.0.{(idx % 200) + 1}"
+            )
+            statuses.append(st_rl)
         self.assertIn(429, statuses)
 
 

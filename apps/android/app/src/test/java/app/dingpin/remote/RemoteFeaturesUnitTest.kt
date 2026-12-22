@@ -234,6 +234,43 @@ class RemoteFeaturesUnitTest {
         assertTrue(remoteTunCopy.contains("utun5 (198.18.0.1)"))
         val remoteTunPrompt = LinkDiagnosisEvaluator.buildProxyAiPrompt(remoteTunEval, remoteTunRelay)
         assertTrue(remoteTunPrompt.contains("macos"))
+
+        // Degraded LAN (42ms RTT, 36ms jitter, 15.4 Mbps) must NOT receive a false GOOD rating
+        val degradedLan = LinkDiagReport(
+            ok = true,
+            linkMode = "lan",
+            transportProtocol = "QUIC LAN (IPv4 UDP)",
+            remoteAddr = "192.168.110.208:39481",
+            rttMinMs = 16,
+            rttAvgMs = 42,
+            rttMaxMs = 88,
+            jitterMs = 36,
+            lossPercent = 0.0,
+            downlinkMbps = 15.4,
+            hostScreenPermOk = true,
+            hostInputPermOk = true
+        )
+        val degradedLanEval = LinkDiagnosisEvaluator.evaluate(degradedLan)
+        assertEquals(DiagHealthLevel.CRITICAL, degradedLanEval.overallLevel)
+
+        // Moderate LAN (22ms RTT, 8ms jitter, 20 Mbps) -> WARNING
+        val moderateLan = degradedLan.copy(rttMinMs = 15, rttAvgMs = 22, rttMaxMs = 32, jitterMs = 8, downlinkMbps = 20.0)
+        assertEquals(DiagHealthLevel.WARNING, LinkDiagnosisEvaluator.evaluate(moderateLan).overallLevel)
+
+        // Strict direct P2P warning when RTT > 50ms or bw < 12 Mbps
+        val slowP2p = LinkDiagReport(
+            ok = true,
+            linkMode = "wan_direct",
+            rttMinMs = 55,
+            rttAvgMs = 68,
+            rttMaxMs = 82,
+            jitterMs = 12,
+            lossPercent = 0.0,
+            downlinkMbps = 8.5,
+            hostScreenPermOk = true,
+            hostInputPermOk = true
+        )
+        assertEquals(DiagHealthLevel.WARNING, LinkDiagnosisEvaluator.evaluate(slowP2p).overallLevel)
     }
 
     @Test
@@ -373,39 +410,52 @@ class RemoteFeaturesUnitTest {
         assertEquals(60, autoLan.maxFps)
         assertEquals(0, autoLan.maxLongEdge)
         assertEquals(0, autoLan.maxBitrateKbps)
-        assertTrue(autoLan.preferHevc)
+        assertFalse(autoLan.preferHevc)
+
+        val autoLanHighRefresh = StreamQualityPreset.AUTO.resolveForLink(
+            ControlEvent.LinkQuality("lan", 5, ""),
+            highRefreshEnabled = true
+        )
+        assertEquals(120, autoLanHighRefresh.maxFps)
 
         val autoRelay = StreamQualityPreset.AUTO.resolveForLink(ControlEvent.LinkQuality("wan_relay", 120, ""))
         assertEquals(0, autoRelay.maxFps)
         assertEquals(0, autoRelay.maxLongEdge)
         assertEquals(0, autoRelay.maxBitrateKbps)
+        assertTrue(autoRelay.preferHevc)
     }
 
     @Test
-    fun stableStreamFollowsLanChangesWithoutOscillatingOrBoostingOtherLinks() {
+    fun stableStreamFollowsLanDirectAndProRelayTiersWithoutOscillating() {
         var link = ControlEvent.LinkQuality("", 0, "")
         val stable = StreamQualityPreset.STABLE
         val baseline = stable.resolveForLink(link)
         assertEquals(30, baseline.maxFps)
         assertEquals(4500, baseline.maxBitrateKbps)
-        val boosted = baseline.copy(maxFps = 60, maxBitrateKbps = 7500)
+        val lanBoosted = baseline.copy(maxFps = 60, maxBitrateKbps = 7500, preferHevc = false)
         fun update(mode: String, rtt: Int) {
             link = ControlEvent.LinkQuality(mode, rtt, "").following(link)
         }
-        for ((rtt, expected) in listOf(8 to boosted, 58 to boosted, 65 to baseline, 58 to baseline)) {
+        for ((rtt, expected) in listOf(8 to lanBoosted, 58 to lanBoosted, 65 to baseline, 58 to baseline)) {
             update("lan", rtt)
             assertEquals(expected, stable.resolveForLink(link))
         }
-        for (mode in listOf("wan_relay", "wan_direct", "tailscale", "")) {
-            update("lan", 0)
-            assertEquals(boosted, stable.resolveForLink(link))
-            update(mode, 8)
-            assertEquals(baseline, stable.resolveForLink(link))
+        // Fast P2P / Tailscale (< 40ms) also boosts to 60fps H.264 low-latency
+        for (mode in listOf("wan_direct", "tailscale")) {
+            update(mode, 18)
+            assertEquals(lanBoosted, stable.resolveForLink(link))
+            val highRefreshP2p = stable.resolveForLink(link, highRefreshEnabled = true)
+            assertEquals(90, highRefreshP2p.maxFps)
         }
-        val fast = ControlEvent.LinkQuality("lan", 8, "")
-        for (preset in StreamQualityPreset.entries - setOf(stable, StreamQualityPreset.AUTO)) {
-            assertEquals(preset.resolveForLink(link), preset.resolveForLink(fast))
-        }
+        // Fast domestic Pro Relay (< 55ms) unlocks 60fps HEVC up to 5.5 Mbps; slow relay stays 30fps
+        update("wan_relay", 32)
+        val fastRelay = stable.resolveForLink(link)
+        assertEquals(60, fastRelay.maxFps)
+        assertEquals(5500, fastRelay.maxBitrateKbps)
+        assertTrue(fastRelay.preferHevc)
+
+        update("wan_relay", 130)
+        assertEquals(baseline, stable.resolveForLink(link))
     }
 
     @Test
@@ -583,6 +633,60 @@ class RemoteFeaturesUnitTest {
             assertEquals(0, disappeared.nextActiveWindowId)
             assertNull(disappeared.followBanner)
         }
+    }
+
+    @Test
+    fun connectionProgressAndRelayProPromptParseRustWireEvents() {
+        var progress = ren.onekb.openuu.ConnectionProgressState(targetLabel = "Studio Mac")
+        progress = progress.applyProgressLine("progress|stage=resolve|state=active")
+        assertEquals(ren.onekb.openuu.ConnectionStageState.ACTIVE, progress.resolve)
+        progress = progress.applyProgressLine("progress|stage=resolve|state=ok")
+        progress = progress.applyProgressLine("progress|stage=lan|state=skipped")
+        progress = progress.applyProgressLine("progress|stage=p2p|state=failed|local_nat=symmetric|remote_nat=cone")
+        progress = progress.applyProgressLine("progress|stage=relay|state=requires_pro|local_nat=symmetric|remote_nat=cone")
+
+        assertEquals(ren.onekb.openuu.ConnectionStageState.SUCCESS, progress.resolve)
+        assertEquals(ren.onekb.openuu.ConnectionStageState.SKIPPED, progress.lan)
+        assertEquals(ren.onekb.openuu.ConnectionStageState.FAILED, progress.p2p)
+        assertEquals(ren.onekb.openuu.ConnectionStageState.REQUIRES_PRO, progress.relay)
+        assertEquals("symmetric", progress.localNat)
+        assertEquals("cone", progress.remoteNat)
+
+        val prompt = ren.onekb.openuu.RelayProPromptState.parseFromFailureReason(
+            rawReason = "relay_requires_pro|local_nat=symmetric|remote_nat=cone",
+            deviceId = "dev-1",
+            targetLabel = "Studio Mac"
+        )
+        assertEquals("dev-1", prompt?.deviceId)
+        assertEquals("symmetric", prompt?.localNat)
+        assertEquals("cone", prompt?.remoteNat)
+        assertNull(ren.onekb.openuu.RelayProPromptState.parseFromFailureReason("timeout", "dev-1", "Studio Mac"))
+    }
+
+    @Test
+    fun streamQualityPresetUnlocksHighFpsAcrossLanP2pAndProRelay() {
+        val lan = ControlEvent.LinkQuality("lan", 3, "192.168.1.10")
+        val fastP2p = ControlEvent.LinkQuality("wan_direct", 16, "1.2.3.4")
+        val fastRelay = ControlEvent.LinkQuality("wan_relay", 28, "relay")
+        val midRelay = ControlEvent.LinkQuality("wan_relay", 75, "relay")
+
+        val lanDefault = StreamQualityPreset.STABLE.resolveForLink(lan, highRefreshEnabled = false)
+        assertEquals(60, lanDefault.maxFps)
+        assertFalse(lanDefault.preferHevc)
+
+        val lanHigh = StreamQualityPreset.STABLE.resolveForLink(lan, highRefreshEnabled = true)
+        assertEquals(120, lanHigh.maxFps)
+
+        val p2pHigh = StreamQualityPreset.STABLE.resolveForLink(fastP2p, highRefreshEnabled = true)
+        assertEquals(90, p2pHigh.maxFps)
+        assertFalse(p2pHigh.preferHevc)
+
+        val relayFast = StreamQualityPreset.STABLE.resolveForLink(fastRelay, highRefreshEnabled = false)
+        assertEquals(60, relayFast.maxFps)
+        assertTrue(relayFast.preferHevc)
+
+        val relayMid = StreamQualityPreset.STABLE.resolveForLink(midRelay, highRefreshEnabled = false)
+        assertEquals(45, relayMid.maxFps)
     }
 
     private fun remoteWindow(id: Int, bundleId: String, parentId: Int = 0) = WindowTopologyItem(

@@ -77,6 +77,7 @@ public final class CompanionController {
     private let remoteMediaState = RemoteMediaStreamState()
 
     private var openuuBridge: OpenUUBridge?
+    private var pendingCloudRelayToken: RelayTokenResponse?
     private var openuuCaptureManager: MultiWindowCaptureManager?
     private let openuuInjector = InputInjector()
     private let openuuVirtualDisplay = VirtualDisplayManager()
@@ -232,6 +233,9 @@ public final class CompanionController {
         ]
         if let lan { items.append(URLQueryItem(name: "lan", value: lan)) }
         if let tailscale { items.append(URLQueryItem(name: "ts", value: tailscale)) }
+        if !lanOnly, let bc = appState?.cloudAccount.latestBindingCode, !bc.isEmpty {
+            items.append(URLQueryItem(name: "bc", value: bc))
+        }
         comps.queryItems = items
         return comps.string
     }
@@ -1471,6 +1475,13 @@ public final class CompanionController {
     }
 
     private func pushMonitorThumbnails(force: Bool) {
+        // Legacy screen-pin thumbnail streaming is retired; keep zero background JPEG/bandwidth overhead.
+        _ = force
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
+    }
+
+    private func _legacyPushMonitorThumbnailsDisabled(force: Bool) {
         guard let appState, openuuClientConnected || remoteTLSServer?.hasControlClient() == true else { return }
         if force {
             thumbnailTask?.cancel()
@@ -2632,6 +2643,7 @@ public final class CompanionController {
                     self.refreshOpenUUDiagState()
                     self.openuuClipboard.start()
                     self.openuuSleepPreventer.setEnabled(true)
+                    self.appState?.cloudAccount.isActivelyStreamingVideo = true
                     self.openuuCaptureManager?.requestAllKeyframes()
                     self.ensureMonitorSyncRunning()
                     self.pushPinsUpdate(force: true)
@@ -2659,6 +2671,7 @@ public final class CompanionController {
                     self.openuuCaptureManager?.clientQuality = .default
                     self.openuuClipboard.stop()
                     self.openuuSleepPreventer.setEnabled(false)
+                    self.appState?.cloudAccount.isActivelyStreamingVideo = false
                     await self.openuuCaptureManager?.stopAll()
                     guard self.openuuBridge === bridge,
                           !self.openuuClientConnected,
@@ -2695,6 +2708,20 @@ public final class CompanionController {
             }
         }
 
+        // Push runtime relay ticket & cloud verification credentials BEFORE startHost so iroh immediately
+        // connects to tally-relay with the Pro ticket and can verify sgt_... zero-QR grants from start.
+        if pendingCloudURL.isEmpty, let cloud = appState?.cloudAccount, cloud.isAuthenticated {
+            pendingCloudURL = cloud.config.cloudURL
+            pendingCloudBearerToken = cloud.currentAccessTokenSnapshot()
+        }
+        if pendingCloudRelayToken != nil || !pendingCloudBearerToken.isEmpty {
+            _ = bridge.applyRuntimeRelayAuth(
+                pendingCloudRelayToken,
+                cloudURL: pendingCloudURL,
+                cloudBearerToken: pendingCloudBearerToken
+            )
+        }
+
         let preferredPIN = openuuPin.trimmingCharacters(in: .whitespacesAndNewlines)
         let startResult = bridge.startHost(preferredPIN: preferredPIN, dingPin: allowDingPinNetwork, tailscale: allowTailscale)
             ?? bridge.startHost(port: 0, preferredPIN: preferredPIN, dingPin: allowDingPinNetwork, tailscale: allowTailscale)
@@ -2707,6 +2734,9 @@ public final class CompanionController {
 
         openuuBridge = bridge
         openuuCaptureManager = capManager
+        if let cap = appState?.cloudAccount.currentRelayCap {
+            capManager.setEntitlementRelayCap(cap)
+        }
         mobileViewportCoordinator.virtualDisplayIDProvider = { [weak self] in
             guard let self else { return 0 }
             let vd = self.openuuVirtualDisplay.displayID
@@ -2735,6 +2765,7 @@ public final class CompanionController {
                 let registered = !self.openuuDeviceCode.isEmpty && !self.openuuTicket.isEmpty
                 try? await Task.sleep(for: .seconds(registered ? 30 : 3))
                 guard !Task.isCancelled else { break }
+                if self.openuuClientConnected && registered { continue }
                 self.refreshOpenUUIdentitySnapshot()
             }
         }
@@ -2770,6 +2801,7 @@ public final class CompanionController {
         }
         openuuClipboard.stop()
         openuuSleepPreventer.setEnabled(false)
+        appState?.cloudAccount.isActivelyStreamingVideo = false
         openuuInjector.setVirtualDisplayID(0)
         openuuVirtualDisplay.destroyVirtualDisplay()
         if remoteTLSServer?.hasControlClient() != true { stopMonitorSync() }
@@ -2783,10 +2815,16 @@ public final class CompanionController {
 
     private func refreshOpenUUIdentitySnapshot() {
         guard let snap = openuuBridge?.getIdentitySnapshot() else { return }
+        var identityUpdated = false
         if pairingDeviceID != snap.device_id { pairingDeviceID = snap.device_id }
         if pairingFingerprint != snap.cert_fingerprint { pairingFingerprint = snap.cert_fingerprint }
+        if currentHostEndpointID != snap.endpoint_id {
+            currentHostEndpointID = snap.endpoint_id
+            identityUpdated = true
+        }
         if openuuDeviceCode != snap.device_code {
             openuuDeviceCode = snap.device_code
+            identityUpdated = true
         }
         if openuuFormattedCode != snap.formatted_code {
             openuuFormattedCode = snap.formatted_code
@@ -2794,7 +2832,110 @@ public final class CompanionController {
         if openuuTicket != snap.host_ticket {
             openuuTicket = snap.host_ticket
         }
+        if identityUpdated, snap.endpoint_id.count == 64 {
+            Task { @MainActor [weak self] in
+                await self?.appState?.cloudAccount.ensureHostSelfRegistered()
+            }
+        }
+    }
 
+    public var currentHostDeviceID: String { pairingDeviceID }
+    public private(set) var currentHostEndpointID: String = ""
+    private var pendingCloudURL: String = ""
+    private var pendingCloudBearerToken: String = ""
+
+    public func applyCloudAuthContext(cloudURL: String, accessToken: String) {
+        pendingCloudURL = cloudURL
+        pendingCloudBearerToken = accessToken
+        if let bridge = openuuBridge {
+            _ = bridge.applyRuntimeRelayAuth(
+                pendingCloudRelayToken,
+                cloudURL: cloudURL,
+                cloudBearerToken: accessToken
+            )
+        }
+        if !accessToken.isEmpty && currentHostEndpointID.count == 64 {
+            Task { @MainActor [weak self] in
+                await self?.appState?.cloudAccount.ensureHostSelfRegistered()
+            }
+        }
+    }
+
+    public func applyCloudRelayAuth(_ token: RelayTokenResponse?) {
+        let prevTicket = pendingCloudRelayToken?.relayAuthToken ?? ""
+        let nextTicket = token?.relayAuthToken ?? ""
+        pendingCloudRelayToken = token
+        if pendingCloudURL.isEmpty, let cloud = appState?.cloudAccount, cloud.isAuthenticated {
+            pendingCloudURL = cloud.config.cloudURL
+            pendingCloudBearerToken = cloud.currentAccessTokenSnapshot()
+        }
+        if let bridge = openuuBridge {
+            _ = bridge.applyRuntimeRelayAuth(
+                token,
+                cloudURL: pendingCloudURL,
+                cloudBearerToken: pendingCloudBearerToken
+            )
+            if prevTicket != nextTicket && !openuuClientConnected {
+                // Rebind host listener so iroh immediately authenticates against tally-relay with the new cloud ticket.
+                restartOpenUUHostForRelayUpdate()
+            }
+        }
+        let cap: EntitlementRelayCap? = if let token {
+            token.relayProfile == .pro ? .pro : .economy
+        } else {
+            appState?.cloudAccount.currentRelayCap
+        }
+        openuuCaptureManager?.setEntitlementRelayCap(cap)
+    }
+
+    private func restartOpenUUHostForRelayUpdate() {
+        guard isRunning, openuuBridge != nil else { return }
+        stopOpenUUHost()
+        startOpenUUHost()
+    }
+
+    public func pushAgentHooksFeed() {
+        guard openuuClientConnected, let bridge = openuuBridge, let appState else { return }
+        struct AgentSessionDTO: Encodable {
+            let session_id: String
+            let agent: String
+            let agent_name: String
+            let project_name: String
+            let cwd: String
+            let phase: String
+            let headline: String
+            let detail: String
+            let updated_at_ms: Int64
+        }
+        struct FeedPayload: Encodable {
+            let sessions: [AgentSessionDTO]
+        }
+        let items = appState.agentHooks.sessions.values
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(24)
+            .map { s in
+                AgentSessionDTO(
+                    session_id: s.sessionID,
+                    agent: s.agent.rawValue,
+                    agent_name: s.agent.displayName,
+                    project_name: s.projectName,
+                    cwd: s.cwd,
+                    phase: s.phase.rawValue,
+                    headline: s.headline,
+                    detail: s.detail,
+                    updated_at_ms: Int64(s.updatedAt.timeIntervalSince1970 * 1000)
+                )
+            }
+        if let json = Self.encodeJSONString(FeedPayload(sessions: Array(items))) {
+            _ = bridge.sendDingPinExt(kind: "agent_hooks_feed", payloadJSON: json)
+        }
+    }
+
+    public func pushLiveQATeleprompter(_ event: LiveQATeleprompterEvent) {
+        guard openuuClientConnected, let bridge = openuuBridge else { return }
+        if let json = Self.encodeJSONString(event) {
+            _ = bridge.sendDingPinExt(kind: "live_qa_teleprompter", payloadJSON: json)
+        }
     }
 
     private func pushOpenUUPrivacyState(messageOverride: String? = nil) {
@@ -3363,6 +3504,31 @@ public final class CompanionController {
 
         case "workspace_follow":
             mobileFollow(incoming)
+
+        case "agent_voice_reply":
+            if let data = payloadJSON.data(using: .utf8),
+               let reply = try? JSONDecoder().decode(AgentVoiceReplyPayload.self, from: data) {
+                _ = appState?.agentHooks.receiveMobileVoiceDraftReply(reply)
+                pushAgentHooksFeed()
+            }
+
+        case "live_qa_trigger":
+            if let action = incoming?.actionKind {
+                let coordinator = appState?.resolveListenHubCoordinator()
+                switch action {
+                case "suggestFollowUp":
+                    coordinator?.triggerQuickAction(.suggestFollowUp)
+                case "explainScreen":
+                    coordinator?.triggerQuickAction(.explainScreen)
+                case "askCodebase":
+                    coordinator?.triggerQuickAction(.askCodebase)
+                default:
+                    coordinator?.triggerQuickAction(.answerNow)
+                }
+            }
+
+        case "request_agent_hooks_feed":
+            pushAgentHooksFeed()
 
         case "workspace_task":
             guard allowControl, let appState, let incoming, let id = incoming.pinId.flatMap(UUID.init(uuidString:)),

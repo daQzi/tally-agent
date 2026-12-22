@@ -5,6 +5,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "TALLY_COORD_URL",
         "TALLY_RELAY_URL",
         "TALLY_RELAY_AUTH_TOKEN",
+        "TALLY_CLOUD_URL",
+        "TALLY_CLOUD_ENTITLEMENT_PUBKEY",
         "TALLY_CUSTOM_CA_PEM",
         "TALLY_RELEASES_PAGE",
         "TALLY_RELEASES_LIST_API",

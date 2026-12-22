@@ -42,8 +42,8 @@ impl VideoPacer {
 
     pub fn budget(&mut self, now: Instant, queued: usize) -> (bool, u32) {
         let oldest = self.writing_since.or(self.queued_since);
-        let defer = queued >= 3
-            || oldest.is_some_and(|at| now.duration_since(at) >= Duration::from_millis(100));
+        let defer = queued >= 2
+            || oldest.is_some_and(|at| now.duration_since(at) >= Duration::from_millis(45));
         if defer {
             self.pressure = self.pressure.saturating_add(1);
         }
@@ -115,14 +115,14 @@ mod tests {
         let mut pacer = VideoPacer::default();
         let t = Instant::now();
         pacer.enqueued(t);
-        pacer.begin_batch(t + Duration::from_millis(30));
-        assert!(!pacer.budget(t + Duration::from_millis(99), 0).0);
-        assert!(pacer.budget(t + Duration::from_millis(100), 0).0);
-        pacer.enqueued(t + Duration::from_millis(105));
+        pacer.begin_batch(t + Duration::from_millis(20));
+        assert!(!pacer.budget(t + Duration::from_millis(44), 0).0);
+        assert!(pacer.budget(t + Duration::from_millis(45), 0).0);
+        pacer.enqueued(t + Duration::from_millis(50));
         pacer.end_batch();
-        assert!(!pacer.budget(t + Duration::from_millis(130), 1).0);
-        assert!(pacer.budget(t + Duration::from_millis(210), 1).0);
-        pacer.begin_batch(t + Duration::from_millis(215));
+        assert!(!pacer.budget(t + Duration::from_millis(80), 1).0);
+        assert!(pacer.budget(t + Duration::from_millis(100), 1).0);
+        pacer.begin_batch(t + Duration::from_millis(105));
         pacer.end_batch();
         assert!(!pacer.budget(t + Duration::from_secs(10), 0).0);
     }
@@ -133,7 +133,7 @@ mod tests {
         let t = Instant::now();
         p.sample(t, path(0, 0));
         for i in 1..=3 {
-            assert!(p.budget(t + Duration::from_millis(30 * i), 3).0);
+            assert!(p.budget(t + Duration::from_millis(30 * i), 2).0);
         }
         p.sample(t + Duration::from_secs(1), path(250_000, 0));
         assert_eq!(p.cap_kbps, 1700);

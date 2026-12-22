@@ -1,165 +1,186 @@
 ---
 version: alpha
-name: Brushed Reel
-description: "A product-design iOS style: a cool silver-white brushed-aluminium faceplate fills the screen under one flat black readout strip. Light grotesk timecode glows white on the strip, small engraved labels sit on the metal, round inset buttons replace chips, and a single signal-red dot marks the one live thing. A large engraved reel is the signature object."
+name: Porcelain Deck
+description: "A calm, decision-first iOS style: warm porcelain canvas, a bookish serif that asks the questions, neutral SF Pro that explains them, a soft grey assistant bubble, and a physical deck of white hairline cards stacked two or three deep. Every pending choice resolves with the same pair of pills — outlined 'Not now', solid black 'Yes'. One small terracotta dot is the only warm accent."
 colors:
-  primary: "#E8392B"
+  primary: "#111111"
+  accent: "#D9714E"
   light:
-    plate-top: "#F4F5F6"
-    plate-bottom: "#DADDE0"
-    plate-mid: "#E7E9EB"
-    engrave-dark: "#9EA3A8"
-    engrave-light: "#FFFFFF"
-    strip: "#141515"
-    strip-raised: "#232526"
-    strip-dim: "#3A3C3E"
-    readout: "#F5F5F2"
-    readout-dim: "#7C7F82"
-    ink: "#1E2022"
-    label: "#4A4E52"
-    secondary: "#7D8287"
-    tertiary: "#A7ACB1"
-    led-off: "#2E3032"
+    canvas: "#F7F5F0"
+    surface: "#FFFFFF"
+    bubble: "#ECEAE5"
+    well: "#EFEDE8"
+    hairline: "#DAD7D0"
+    hairline-soft: "#E6E3DD"
+    ink: "#111111"
+    text: "#2B2A27"
+    secondary: "#6E6C67"
+    tertiary: "#A3A09A"
+    chip-butter: "#F6E1A8"
+    chip-butter-ink: "#7A5A12"
+    chip-sage: "#DCE5D4"
+    chip-sage-ink: "#3F5A38"
+    chip-mist: "#E1E2EC"
+    chip-mist-ink: "#454A6B"
   dark:
-    plate-top: "#3A3D40"
-    plate-bottom: "#26282A"
-    plate-mid: "#303235"
-    engrave-dark: "#17191A"
-    engrave-light: "#4A4E52"
-    strip: "#0B0B0C"
-    strip-raised: "#1A1B1C"
-    strip-dim: "#2E3032"
-    readout: "#F5F5F2"
-    readout-dim: "#6E7174"
-    ink: "#ECEEEF"
-    label: "#C4C8CC"
-    secondary: "#9499A0"
-    tertiary: "#6C7176"
-    led-off: "#26282A"
+    canvas: "#161513"
+    surface: "#211F1C"
+    bubble: "#2B2926"
+    well: "#2E2C29"
+    hairline: "#3A3733"
+    hairline-soft: "#302D2A"
+    ink: "#F4F2ED"
+    text: "#E2DFD8"
+    secondary: "#9D9992"
+    tertiary: "#6C6964"
+    chip-butter: "#4A3E1E"
+    chip-butter-ink: "#F1D58A"
+    chip-sage: "#2F3A2B"
+    chip-sage-ink: "#BFD3B5"
+    chip-mist: "#2E3040"
+    chip-mist-ink: "#C5C8E0"
 typography:
-  timecode-hero: { fontFamily: SF Pro, fontSize: 64px, fontWeight: 300, lineHeight: 1.0, letterSpacing: -1px }
-  timecode: { fontFamily: SF Pro, fontSize: 34px, fontWeight: 300, lineHeight: 1.0, letterSpacing: -0.4px }
-  page-title: { fontFamily: SF Pro, fontSize: 30px, fontWeight: 300, lineHeight: 1.1, letterSpacing: -0.5px }
-  row-title: { fontFamily: SF Pro, fontSize: 18px, fontWeight: 400, lineHeight: 1.2, letterSpacing: -0.2px }
-  body: { fontFamily: SF Pro, fontSize: 16px, fontWeight: 400, lineHeight: 1.4 }
-  strip-label: { fontFamily: SF Pro, fontSize: 13px, fontWeight: 500, lineHeight: 1.0, letterSpacing: 1.2px }
-  engraved-label: { fontFamily: SF Pro, fontSize: 12px, fontWeight: 400, lineHeight: 1.0, letterSpacing: 0.2px }
-  chip-digits: { fontFamily: SF Pro, fontSize: 13px, fontWeight: 500, lineHeight: 1.0, letterSpacing: 0.4px }
-  micro: { fontFamily: SF Pro, fontSize: 10px, fontWeight: 500, lineHeight: 1.0, letterSpacing: 1.4px }
-  engraved-wordmark: { fontFamily: SF Pro, fontSize: 44px, fontWeight: 800, lineHeight: 1.0, letterSpacing: 3px }
+  display: { fontFamily: New York, fontSize: 36px, fontWeight: 500, lineHeight: 1.08, letterSpacing: -0.9px }
+  figure: { fontFamily: New York, fontSize: 52px, fontWeight: 400, lineHeight: 1.0, letterSpacing: -1.2px }
+  question: { fontFamily: New York, fontSize: 25px, fontWeight: 500, lineHeight: 1.15, letterSpacing: -0.4px }
+  row-title: { fontFamily: New York, fontSize: 17.5px, fontWeight: 500, lineHeight: 1.25, letterSpacing: -0.1px }
+  section: { fontFamily: SF Pro, fontSize: 13px, fontWeight: 600, lineHeight: 1.2, letterSpacing: 0.2px }
+  bubble: { fontFamily: SF Pro, fontSize: 16.5px, fontWeight: 400, lineHeight: 1.4 }
+  rationale: { fontFamily: SF Pro, fontSize: 17px, fontWeight: 400, lineHeight: 1.35 }
+  pill: { fontFamily: SF Pro, fontSize: 17px, fontWeight: 500, lineHeight: 1.0 }
+  body: { fontFamily: SF Pro, fontSize: 15px, fontWeight: 400, lineHeight: 1.4 }
+  meta: { fontFamily: SF Pro, fontSize: 14px, fontWeight: 400, lineHeight: 1.3 }
+  tag: { fontFamily: SF Pro, fontSize: 12px, fontWeight: 500, lineHeight: 1.0 }
+  tab: { fontFamily: SF Pro, fontSize: 11.5px, fontWeight: 500, lineHeight: 1.0 }
 rounded:
-  none: 0px
-  chip: 3px
-  plate: 10px
-  strip: 0px
-  knob: 9999px
-  full: 9999px
+  chip: 5px
+  bubble: 22px
+  card: 26px
+  tab-capsule: 9999px
+  pill: 9999px
+  glyph: 9999px
 spacing:
-  margin: 22px
-  strip-padding: 22px
-  knob: 44px
-  knob-gap: 30px
-  row-height: 68px
-  section-gap: 28px
-  hairline: 1px
+  margin: 20px
+  card-padding: 22px
+  card-gap: 14px
+  deck-offset: 9px
+  deck-inset: 14px
+  section-gap: 30px
+  pill-height: 52px
+  tab-height: 64px
 ---
 
-# Design System: Brushed Reel (iOS)
+## Project overrides
 
-All dimensions are iOS points (front matter writes `px`; 1px = 1pt). Reference device: 402pt-wide iPhone. The screens named below are examples; carry the treatment to any product.
+- **Product scope**: Tally spans two core lines (**Agent 伴侣** + **会议总结 / 实时解答**) plus low-latency **手机远控**, across iOS, Android, macOS, and Windows, supporting both **Light** (`#F7F5F0` warm porcelain) and **Dark** (`#161513` deep espresso) appearances.
+- **Desktop Capsule & Remote Teleprompter**: The desktop top-edge floating Capsule and mobile physical teleprompter / remote desktop bezel keep dark warm-espresso surfaces (`#161513` / `#100F0E`) for crisp legibility over arbitrary app windows and zero screen-share bleed; all desktop and mobile home/workbench/settings screens follow Porcelain Deck Light & Dark tokens verbatim.
+- **Navigation & Controls**: Connected mobile workbench uses 4 tabs (`Agent` / `远控` / `听助` / `我的`) in a floating white/espresso hairline tab capsule (lobby uses 2 tabs: `设备` / `我的`); forms, QR binding sheets, login gates, and link diagnostics are dressed in Porcelain Deck surfaces, pill actions (`#111111` solid primary + hairline outlined secondary), and warm hairlines.
+- **CJK Typography**: Pair New York serif (for headlines, questions, and figures on Apple platforms; Georgia/serif fallback on Android/Windows) with PingFang SC / system sans in clear weight & size contrast; avoid all-caps eyebrows and orphan CJK characters.
+- **Signal Discipline**: Terracotta `#D9714E` is the primary warm accent dot/live marker; pastel `sage` (`#DCE5D4`/`#3F5A38`), `butter` (`#F6E1A8`/`#7A5A12`), and `mist` (`#E1E2EC`/`#454A6B`) chips carry semantic states (online/approved, pending/paused, auto/LAN) instead of saturated Tailwind blue/green/red fills.
+
+# Design System: Porcelain Deck (iOS)
+
+All dimensions are iOS points (front matter writes `px`; 1px = 1pt). Reference device: iPhone 17 Pro, 402pt wide.
 
 ## 1. Visual Theme & Atmosphere
 
-Brushed Reel is a piece of 1960s studio hardware rendered as an app. The screen is two materials and nothing else: **a flat black readout strip** (`#141515`) along the top — behind the status bar, edge to edge, square-cornered — and **a cool brushed-aluminium faceplate** below it, a vertical silver-white gradient (`#F4F5F6` → `#DADDE0`) overlaid with fine horizontal hairline grain. There are no cards floating on the metal; things are *cut into* it. Panels are recessed plates with a dark top edge and a bright bottom edge; buttons are round knobs inset into a well; separators are engraved hairlines (a 1pt dark line with a 1pt white line directly under it).
+Porcelain Deck feels like a quiet desk with a short stack of index cards on it. The canvas is a warm porcelain off-white (`#F7F5F0`) from edge to edge — never pure white, never grey. On top of it sit only two kinds of object: the **soft grey assistant bubble** (`#ECEAE5`, no border) where the aide speaks in plain sans, and **white cards** (`#FFFFFF`) with a 0.5pt hairline (`#DAD7D0`) and a shadow so soft it reads as lift rather than depth.
 
-The black strip is the instrument's display. Everything on it is a readout: a big **light-weight grotesk timecode** in near-white (`0.00.06`), small letter-spaced capitals in white or dim grey, tiny numbered chips, and LED dot columns. The strip is where the eye goes first and where live state lives.
+The signature move is **the deck**: pending decisions are a physical stack. The top card is full width; one or two cards peek beneath it, each inset 14pt per side and offset 9pt lower, showing only their hairline bottom edge. A `1 of 3` counter sits top-right in tertiary grey. You clear the deck one card at a time — it is the product's emotional promise: *only a few things need you.*
 
-Then there is **one signal-red dot** (`#E8392B`). On every screen exactly one thing is red: the record dot, the current LED, the active strip label. Red is a light, never a surface.
-
-The signature object is **the reel**: a huge engraved circle with three trapezoidal cut-outs, a hub, and small screw holes, drawn in metal tones with the cut-outs showing black tape and a lighter inner sleeve. It occupies the lower half of hero screens and appears small as a thumbnail elsewhere.
+Voice is split by typeface. **Questions and headlines are serif** (New York, medium weight, tight negative tracking) — bookish, human, considered. **Explanations, data and chrome are SF Pro** in neutral greys. Black (`#111111`) is used as ink and as the one solid action pill; the rest of the palette is warm greys. A single **terracotta dot** (`#D9714E`) lives in the aide's line-glyph avatar and may mark exactly one "now" element per screen.
 
 **Key Characteristics:**
-- Two materials: black readout strip on top, brushed silver faceplate below — no third surface colour
-- Light (300) grotesk timecode, tabular digits, white on black
-- Exactly one red (`#E8392B`) element per screen, always small and round or a short word
-- Engraved labels: 12pt regular in `#4A4E52` over the metal, with a 0.5pt white highlight below
-- Round inset knobs (44pt) with a radial top-left highlight instead of pills or chips
-- Engraved hairline pairs instead of plain dividers
-- Big reel with three cut-outs as the hero object
+- Warm porcelain canvas `#F7F5F0`; white `#FFFFFF` cards with 0.5pt `#DAD7D0` hairline + shadow `black 4% / r18 / y6`
+- Serif (New York 500) for every question, headline and big figure; SF Pro for everything that explains
+- Grey assistant bubble `#ECEAE5`, 22pt radius, no border, no tail
+- Stacked deck: 2–3 cards deep, each lower card inset 14pt/side and offset 9pt down, only its edge visible
+- Paired actions: outlined pill (white, hairline, ink label) + solid black pill (`#111111`, white label), equal widths, 52pt tall
+- Tiny pastel source chips (16pt rounded square, 5pt radius) with a line glyph — butter, sage, mist
+- Line-glyph avatar: 56pt white circle, hairline ring, wavy black stroke over a terracotta dot
+- Floating white tab capsule with hairline + soft shadow; selected tab sits in a porcelain well
+- Generous 20–24pt padding; nothing is dense; 1–2 accents per screen at most
 
 ## 2. Color Palette & Roles
 
-### Signal
-- **Record Red** (`#E8392B`): the record dot, the live LED, one active strip word. One per screen. Same in dark mode.
+### Ink & action
+- **Ink** `#111111`: serif headlines, card questions, the solid primary pill fill, ring/line chart strokes, selected tab glyph.
+- **Text** `#2B2A27`: bubble copy, row values.
+- **Secondary** `#6E6C67`: rationale copy on cards, row details, units.
+- **Tertiary** `#A3A09A`: counters (`1 of 3`), timestamps, axis labels, unselected tab labels.
 
-### Faceplate (Light)
-- **Plate Top** (`#F4F5F6`) → **Plate Bottom** (`#DADDE0`): the vertical gradient of the whole metal area.
-- **Grain**: horizontal 1pt lines every 2–3pt in white at 25–40% / grey at 4–8%, random length — never visible as stripes, only as sheen.
-- **Engrave Dark** (`#9EA3A8`) + **Engrave Light** (`#FFFFFF`): the paired lines of every cut, groove, and recess.
+### Surfaces
+- **Canvas** `#F7F5F0` — the only background.
+- **Surface** `#FFFFFF` — cards, outlined pills, tab capsule, avatar circle.
+- **Bubble** `#ECEAE5` — the assistant's voice; also the reasoning block on a detail screen.
+- **Well** `#EFEDE8` — selected tab, ring track, inactive bars.
+- **Hairline** `#DAD7D0` (0.5pt) — card borders, pill outlines, row separators (`#E6E3DD`).
 
-### Readout Strip
-- **Strip** (`#141515`): the display. **Strip Raised** (`#232526`): chips and meter wells. **Strip Dim** (`#3A3C3E`): inactive chips. **LED Off** (`#2E3032`).
-- **Readout** (`#F5F5F2`) active text; **Readout Dim** (`#7C7F82`) inactive text.
+### Accent discipline
+- **Terracotta** `#D9714E`: the avatar dot, plus at most one "today/now" marker (current weekday bar dot, live point on a chart). Never a button fill, never body text.
+- **Pastel chips** (content colour only): butter `#F6E1A8`/`#7A5A12` for suppliers, sage `#DCE5D4`/`#3F5A38` for staffing, mist `#E1E2EC`/`#454A6B` for pricing. Used only as the 16–28pt category chip or a status tag background.
+- Status tags: Approved = sage, Snoozed = butter, Auto = mist. Never saturated green/red.
 
-### Text on metal
-- **Ink** (`#1E2022`): titles and values. **Label** (`#4A4E52`): engraved labels and row titles. **Secondary** (`#7D8287`). **Tertiary** (`#A7ACB1`).
+Contrast: Ink on Canvas 17.9:1; Secondary on Surface 5.3:1; Tertiary is metadata only (never interactive labels).
 
-### Dark mode
-The faceplate becomes gunmetal (`#3A3D40` → `#26282A`), the strip goes deeper (`#0B0B0C`); engraving swaps to a dark low line with a faint light top line. Red stays.
+## 3. Typography & Hierarchy
 
-## 3. Typography Rules
+| Role | Font | Size | Weight | Tracking | Use |
+|---|---|---|---|---|---|
+| Display | New York | 36pt | 500 | −0.9 | Screen greeting / title, 2 lines max |
+| Figure | New York | 52pt | 400 | −1.2 | Stat numerals; unit in SF Pro 17 secondary |
+| Question | New York | 25pt | 500 | −0.4 | The decision on a card |
+| Detail Question | New York | 32pt | 500 | −0.7 | Expanded card |
+| Row Title | New York | 17.5pt | 500 | −0.1 | Timeline one-liners, card titles |
+| Section | SF Pro | 13pt | 600 | +0.2 | Sentence-case group heads in secondary |
+| Bubble | SF Pro | 16.5pt | 400 | 0 | Assistant copy, line height 1.4 |
+| Rationale | SF Pro | 17pt | 400 | 0 | Two-line card explanation in secondary |
+| Pill | SF Pro | 17pt | 500 | 0 | Button labels |
+| Body / Meta | SF Pro | 15 / 14pt | 400 | 0 | Details, key-value labels |
+| Tag | SF Pro | 12pt | 500 | 0 | Status tags in pastel capsules |
+| Tab | SF Pro | 11.5pt | 500 | 0 | Tab capsule labels |
 
-One family: **SF Pro** (default design). Weights 300 (timecode, titles), 400 (labels, rows), 500 (letter-spaced micro caps). No bold except the engraved wordmark, which is drawn as an embossed shape rather than read as text.
+Principles: serif asks, sans answers. Sentence case everywhere; no all-caps eyebrows. Numbers use `.monospacedDigit()` in sans rows; serif figures stay proportional.
 
-| Role | Size | Weight | Colour | Tracking | Notes |
-|------|------|--------|--------|----------|-------|
-| Timecode Hero | 64pt | 300 | Readout | −1pt | Tabular digits; one per screen |
-| Timecode | 34pt | 300 | Readout | −0.4pt | Strip readout, `H.MM.SS` format with dots |
-| Page Title | 30pt | 300 | Ink | −0.5pt | On metal, sentence case |
-| Row Title | 18pt | 400 | Ink | −0.2pt | Recording names |
-| Body | 16pt | 400 | Label | 0 | Note text |
-| Strip Label | 13pt | 500 | Readout / Dim / Red | +1.2pt | ALL CAPS words (REC, NEXT, LOOP) |
-| Engraved Label | 12pt | 400 | Label | +0.2pt | Title case above knobs |
-| Chip Digits | 13pt | 500 | Strip on Readout / Dim | +0.4pt | `01`, `02` tape chips |
-| Micro | 10pt | 500 | Secondary / Readout Dim | +1.4pt | ALL CAPS section marks ("TAPE", "IN  OUT") |
+## 4. Component & Surface Craft
 
-**Principles:** light weight = display; caps + tracking = hardware labelling; digits are always tabular; nothing on metal is ever white text.
+- **Decision card**: white, 26pt continuous radius, 0.5pt hairline, 22pt padding. Row 1: chip + source label (SF 15 secondary) ··· `1 of 3` (SF 15 tertiary). Row 2 (12pt gap): serif question. Row 3 (6pt): rationale, 2–3 lines. Row 4 (20pt): pill pair, 12pt gap.
+- **Deck edges**: up to two ghost cards behind, white, same radius and hairline, inset 14pt then 28pt, offset 9pt then 18pt.
+- **Pills**: full capsule, 52pt tall. Outlined = white + 0.5pt hairline (`#CFCBC3`), Ink label. Solid = `#111111`, white label. Pressed: scale 0.98.
+- **Assistant bubble**: `#ECEAE5`, 22pt radius, 18pt h / 16pt v padding, max width = content − 24pt, left aligned.
+- **Avatar**: 56pt white circle, hairline, soft shadow; wavy 2pt black stroke across a 20pt terracotta dot.
+- **Nav chrome**: no nav bar. A 44pt white circular icon button (hairline) top-left, avatar centred or a serif title left-aligned.
+- **Tab capsule**: floating, 20pt side margins, 64pt tall, white, hairline, shadow `black 6% / r24 / y8`; 3 items; selected = `#EFEDE8` inner capsule with Ink glyph + label; others Secondary.
+- **Hairline rows**: 0.5pt `#E6E3DD` separators that start at the text edge, never under the glyph.
 
-## 4. Component Stylings
+## 5. Layout, Spacing & Rhythm
 
-**Readout Strip** — full width, square corners, starts just below the status bar (a thin band of faceplate shows above it so the dark status-bar glyphs sit on metal), 22pt inner padding. Holds the timecode, the red dot (14–18pt circle) 14pt to its right, a strip-label row under it, tape chips, and an LED meter at the trailing edge.
+- Screen margin 20pt; card internal padding 22pt; card gap 14pt; section gap 30pt.
+- Display headline starts 20pt below the top chrome; bubble 22pt below; deck 18pt below the bubble.
+- Bottom content inset ≥ 110pt so nothing hides behind the tab capsule.
+- Vertical rhythm on multiples of 4; never pack more than one card stack per screen.
 
-**Tape Chips** — 22×20pt, 3pt radius. Active: Readout fill with Strip digits. Inactive: Strip Dim fill with Readout Dim digits. Preceded by the micro label `TAPE`.
+## 6. Data, Media & Interactive States
 
-**LED Meter** — a vertical column of 5pt dots, 4pt gap; lit dots Readout, unlit LED Off, the top lit dot Red if it is the screen's red. A 1pt horizontal hairline crosses it at the 0 dB mark.
+- **Ring**: 3pt Ink stroke on a 3pt Well track, round cap, serif percentage centred.
+- **Bars**: 0.5pt-outlined, hairline columns; filled bars `#111111` at 10pt width with 5pt radius; inactive `#E3E0DA`; today's bar gets a 5pt terracotta dot above.
+- **Line chart**: 1.5pt Ink stroke, soft porcelain-to-clear fill (Ink 6% → 0%), dashed hairline gridlines, terracotta point on the latest value.
+- **Deltas**: SF 13 medium, `+3` secondary with an up-right arrow glyph; never red/green.
+- **Status tags**: 22pt capsule in pastel chip colours, 12pt 500 label.
+- **Empty deck**: one white card with serif "All clear for today." and a secondary line; no ghosts beneath.
+- **Selected**: Well fill; never a colour tint.
 
-**Inset Knob** — 44pt circle: outer recess ring (Engrave Dark top / Engrave Light bottom gradient, 1.5pt), face radial gradient `#FFFFFF` at top-leading → `#C9CDD1` at bottom-trailing, soft 2pt drop shadow `#000` at 18%. Engraved label 8pt above. Pressed: face gradient reverses.
+## 7. Do's & Don'ts
 
-**Engraved Plate (row container)** — 10pt radius recess: fill Plate Mid at 60%, 1pt inner stroke gradient (Engrave Dark at top → Engrave Light at bottom). Contains: leading inset knob (32pt) · tape box (`TAPE 01` micro caps in a 1pt Label outline) · row title · trailing black duration chip (Strip fill, Readout tabular 13pt, 3pt radius).
+**Do**
+- Keep the deck visible: always show at least one peeking card edge when more than one decision is pending.
+- Use serif for questions, sans for answers — every time.
+- Pair every decision with exactly two pills: outlined dismiss, solid black confirm.
+- Keep the shadow nearly invisible; the hairline does the work.
 
-**Engraved Hairline** — 1pt Engrave Dark + 1pt Engrave Light directly beneath.
-
-**Reel** — a circle stroked 1pt Engrave Dark, metal radial gradient; three trapezoidal cut-outs at 120° each showing black tape (`#141515`) on the outer half and a light sleeve (`#C7CCD0`) on the inner; central hub 22% of diameter with an engraved ring; three 2% screw holes. Engraved wordmark sits in the upper third.
-
-**Bars on metal** — engraved weekly bars: 10pt wide, 3pt radius, recessed track (Engrave Dark at 25%) with a Label-filled value; the current bar is the only Ink-filled one (red is reserved for the strip).
-
-**Navigation** — a bottom faceplate bar of five round inset knobs (32pt) with engraved 10pt labels; the current tab knob carries a tiny Readout LED dot above it. No tinted capsule, no blur.
-
-## 5. Layout Principles
-
-- **Strip first**: every screen opens with the black strip, 200–300pt tall on hero screens, 150–190pt on index screens.
-- **Margins**: 22pt both sides on metal and strip.
-- **Knob rows**: 5 knobs, distributed edge to edge within the margins; labels centred above.
-- **Rows**: 68pt engraved plates, 10pt apart.
-- **Section marks**: Micro caps label + engraved hairline, 28pt above a group.
-- The reel is allowed to bleed past the bottom/side edges on hero screens.
-
-## 6. Depth & Elevation
-
-Depth is *machined*, not floating. Recess = dark top edge + light bottom edge. Raise = light top edge + soft 2pt shadow. The strip is flat — no shadows on it. Max shadow: radius 3, opacity 0.2, y 1.5. No glass, no blur, no coloured shadows.
-
-## 7. Do's and Don'ts
-
-**Do:** keep one red dot; use 300 weight for numbers; engrave every divider; put live state on the black strip; use tabular digits; let the reel be huge.
-
-**Don't:** use cards with drop shadows; use a coloured accent other than red; use bold display type; put white text on metal; round the strip corners; add a second red element; use pill buttons or chips on metal.
+**Don't**
+- Don't use pure white or grey backgrounds; canvas is always warm porcelain.
+- Don't add colour to buttons — black and white only.
+- Don't use more than one terracotta element per screen besides the avatar.
+- Don't use system `List`/`Form` grouped styles, big nav bars, or all-caps labels.
+- Don't put borders on the assistant bubble or give it a tail.

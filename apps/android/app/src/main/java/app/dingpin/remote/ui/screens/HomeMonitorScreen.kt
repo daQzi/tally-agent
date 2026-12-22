@@ -44,12 +44,15 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopMac
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.NotificationsNone
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -103,10 +106,10 @@ import ren.onekb.openuu.OpenUUViewModel
 import ren.onekb.openuu.tr
 
 private enum class WorkbenchBottomTab {
-    WATCH,
-    APPS,
-    DEVICE,
-    SETTINGS
+    AGENT,
+    REMOTE,
+    LISTEN,
+    MINE
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -114,14 +117,9 @@ private enum class WorkbenchBottomTab {
 fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
     val colors = LocalDingPinColors.current
     val hostName by viewModel.hostName.collectAsState()
-    val lastSync by viewModel.lastWatchSync.collectAsState()
     val linkQuality by viewModel.linkQuality.collectAsState()
     val allowControl by viewModel.allowControl.collectAsState()
-    val searchQuery by viewModel.searchQuery.collectAsState()
     var appsSearchQuery by rememberSaveable { mutableStateOf("") }
-    val watchedPins by viewModel.watchedPins.collectAsState()
-    val followStatuses by viewModel.follows.collectAsState()
-    val localTasks = followStatuses.orEmpty().filter { it.matches(searchQuery) }
     val apps by viewModel.remoteApps.collectAsState()
     var showInstalled by rememberSaveable(appsSearchQuery) { mutableStateOf(appsSearchQuery.isNotBlank()) }
     val allComputerApps = remember(apps, allowControl, appsSearchQuery) {
@@ -131,19 +129,14 @@ fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
                 (q.isEmpty() || app.name.contains(q, true) || app.bundleId.contains(q, true) || app.windows.any { it.title.contains(q, true) })
         }
     }
-    val watchedBundles = remember(watchedPins) { watchedPins.map { it.bundleID.lowercase() }.toSet() }
-    val pinThumbnails by viewModel.pinThumbnails.collectAsState()
-    val rules by viewModel.watchRules.collectAsState()
     val devices by viewModel.deviceBook.collectAsState()
     val privacyCurtainEnabled by viewModel.privacyCurtainEnabled.collectAsState()
     val privacyLockOnExit by viewModel.privacyLockOnExit.collectAsState()
-    val candidateWindows by viewModel.candidateWindows.collectAsState()
-    val isLoadingCandidates by viewModel.isLoadingCandidates.collectAsState()
     val hostScreenLocked by viewModel.hostScreenLocked.collectAsState()
-    val keepAwakeActive by viewModel.keepAwakeActive.collectAsState()
 
-    var activeTab by rememberSaveable { mutableStateOf(WorkbenchBottomTab.WATCH) }
-    var showNewPinSheet by rememberSaveable { mutableStateOf(false) }
+    var activeTab by rememberSaveable { mutableStateOf(WorkbenchBottomTab.AGENT) }
+    val agentSessions by viewModel.agentHookSessions.collectAsState()
+    val liveQATeleprompter by viewModel.liveQATeleprompter.collectAsState()
     var showDisconnectConfirm by rememberSaveable { mutableStateOf(false) }
     var switchHostId by remember { mutableStateOf<String?>(null) }
     devices.firstOrNull { it.id == switchHostId }?.let { device ->
@@ -159,39 +152,8 @@ fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
     }
 
     BackHandler(enabled = isActive) {
-        if (activeTab == WorkbenchBottomTab.WATCH) showDisconnectConfirm = true
-        else activeTab = WorkbenchBottomTab.WATCH
-    }
-
-    val filteredPins = remember(watchedPins, searchQuery) {
-        val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) {
-            watchedPins
-        } else {
-            watchedPins.filter {
-                it.appName.lowercase().contains(q) ||
-                    it.title.lowercase().contains(q) ||
-                    it.bundleID.lowercase().contains(q)
-            }
-        }
-    }
-
-    val watchedStreamPins = remember(filteredPins, apps, rules) {
-        val deduped = filteredPins.groupBy { it.bundleID.lowercase().ifBlank { it.id } }.values.map { group ->
-            val app = apps.firstOrNull { it.bundleId.equals(group.first().bundleID, true) }
-            val target = app?.let(viewModel::preferredWindow)
-            group.firstOrNull { it.windowId?.toInt() == target } ?: group.first()
-        }
-        deduped.withIndex().sortedWith(compareByDescending<IndexedValue<CompanionPinSummary>> { (_, pin) ->
-            val rule = rules[pin.id]
-            val hasUnread = pin.unreadAlertCount > 0 || !rule?.live?.bot?.pending.isNullOrEmpty()
-            val isActiveTask = pin.isWatching || pin.isListening || !rule?.live?.bot?.id.isNullOrEmpty()
-            when {
-                hasUnread -> 2
-                isActiveTask -> 1
-                else -> 0
-            }
-        }.thenBy { it.index }).map { it.value }
+        if (activeTab == WorkbenchBottomTab.AGENT) showDisconnectConfirm = true
+        else activeTab = WorkbenchBottomTab.AGENT
     }
 
     val linkLabel = run {
@@ -205,7 +167,8 @@ fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
         val ro = if (!allowControl) " ${tr("common.readonly")}" else ""
         "$mode$rtt$ro"
     }
-    val hasUnreadAlert = watchedPins.any { it.unreadAlertCount > 0 || !rules[it.id]?.live?.bot?.pending.isNullOrEmpty() }
+    val hasAgentAttention = agentSessions.any { it.needsAttention }
+    val hasLiveQAActive = liveQATeleprompter?.active == true
 
     Box(Modifier.fillMaxSize().background(colors.canvas)) {
         BrushedReelBackdrop(
@@ -220,7 +183,13 @@ fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
             label = "Workbench tab"
         ) { tab ->
             when (tab) {
-                WorkbenchBottomTab.WATCH -> {
+                WorkbenchBottomTab.AGENT -> {
+                    AgentFeedTab(
+                        viewModel = viewModel,
+                        onDisconnectTap = { showDisconnectConfirm = true }
+                    )
+                }
+                WorkbenchBottomTab.REMOTE -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         WorkbenchHostTopBar(
                             hostName = hostName,
@@ -233,178 +202,62 @@ fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
                             onBack = { showDisconnectConfirm = true },
                             onAddWindow = {}
                         )
-                        if (lastSync > 0) {
-                            val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(lastSync))
-                            Text("${tr("settings.synced")} $time", modifier = Modifier.padding(horizontal = 16.dp), color = colors.muted, fontSize = 12.sp)
-                        }
                         if (hostScreenLocked) {
                             HostLockedBanner(colors = colors, onWake = { viewModel.wakeHostDisplay() })
                         }
-                        HostSearchRefreshRow(
-                            query = searchQuery,
-                            placeholder = tr("home.search_pins"),
-                            colors = colors,
-                            onQueryChange = { viewModel.setSearchQuery(it) },
-                            onRefresh = { viewModel.requestDingPinSnapshot(); viewModel.requestHostAppLibrary() }
-                        )
-                        LazyColumn(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            val others = devices.filter { (viewModel.otherUnread[it.id] ?: 0) > 0 }
-                            if (others.isNotEmpty() && searchQuery.isBlank()) {
-                                item(key = "other_unread_hdr") {
-                                    SectionTitle("workspace.other_unread", others.sumOf { viewModel.otherUnread[it.id] ?: 0 })
-                                }
-                                listItems(others, key = { "offline:${it.id}" }) { device ->
-                                    TextButton(onClick = { switchHostId = device.id }) {
-                                        Text("${device.displayAlias} · ${viewModel.otherUnread[device.id]}")
-                                    }
-                                }
+                            Button(
+                                onClick = { viewModel.openFullDesktopFallback() },
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.ctaStart, contentColor = colors.ctaInk),
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                            ) {
+                                Icon(Icons.Rounded.DesktopMac, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("device.full_desktop"), fontSize = 13.sp, maxLines = 1)
                             }
-                            val alerts = filteredPins.flatMap { pin ->
-                                val rule = rules[pin.id]
-                                val pending = rule?.live?.bot?.pending.orEmpty()
-                                val pendingIds = pending.map { it.id }.toSet()
-                                val entries = pending + rule?.timelineItems.orEmpty().filter { it.unread == true && it.id !in pendingIds }
-                                if (entries.isEmpty() && pin.unreadAlertCount > 0) listOf(pin to null) else entries.map { pin to it }
-                            }.sortedByDescending { it.second?.timestampMs ?: 0L }
-                            if (alerts.isNotEmpty()) {
-                                val groupedAlerts = groupUnreadAlerts(alerts)
-                                item(key = "alerts_hdr") {
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        SectionTitle("detail.alerts", alerts.size)
-                                        if (allowControl && followStatuses != null) {
-                                            TextButton(onClick = {
-                                                alerts.groupBy { it.first.id }.forEach { (pinId, rows) ->
-                                                    val entryIds = rows.mapNotNull { it.second?.id }
-                                                    if (entryIds.isNotEmpty()) {
-                                                        viewModel.markVisibleRead(pinId, rules[pinId]?.live?.bot?.id, entryIds)
-                                                    } else {
-                                                        viewModel.markPinAllRead(pinId)
-                                                    }
-                                                }
-                                            }) { Text(tr("workspace.read_all"), color = colors.azure) }
-                                        }
-                                    }
-                                }
-                                listItems(groupedAlerts, key = { "alert_group:${it.id}" }) { group ->
-                                    val app = apps.firstOrNull { it.bundleId.equals(group.primaryPin.bundleID, true) }
-                                    GroupedAlertCard(
-                                        group = group,
-                                        appIconBase64 = app?.iconPngB64,
-                                        canMarkRead = allowControl && followStatuses != null,
-                                        colors = colors,
-                                        onDetail = { viewModel.openPinDetail(group.primaryPin.id, entryId = group.latestEntry?.id) },
-                                        onRemote = {
-                                            viewModel.openWatchedPinRemote(group.primaryPin, group.latestEntry?.id)
-                                        },
-                                        onMarkRead = {
-                                            group.rows.groupBy { it.first.id }.forEach { (pinId, rows) ->
-                                                val entryIds = rows.mapNotNull { it.second?.id }
-                                                if (entryIds.isNotEmpty()) {
-                                                    viewModel.markVisibleRead(pinId, rules[pinId]?.live?.bot?.id, entryIds)
-                                                } else {
-                                                    viewModel.markPinAllRead(pinId)
-                                                }
-                                            }
-                                        }
+                            Surface(
+                                onClick = { viewModel.togglePrivacyCurtain(!privacyCurtainEnabled, privacyLockOnExit) },
+                                color = if (privacyCurtainEnabled) colors.emeraldSoft else colors.surface,
+                                shape = CircleShape,
+                                border = BorderStroke(0.8.dp, if (privacyCurtainEnabled) colors.emerald.copy(alpha = 0.35f) else colors.border),
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        if (privacyCurtainEnabled) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = null,
+                                        tint = if (privacyCurtainEnabled) colors.emerald else colors.ink,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (privacyCurtainEnabled) "防窥开启中" else "隐私防窥",
+                                        color = if (privacyCurtainEnabled) colors.emerald else colors.ink,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
                                     )
                                 }
                             }
-                            if (localTasks.isEmpty() && watchedStreamPins.isEmpty()) {
-                                item(key = "empty_watch") {
-                                    EmptyWatchCard(
-                                        isSearching = searchQuery.isNotBlank(),
-                                        colors = colors,
-                                        onGoToApps = { activeTab = WorkbenchBottomTab.APPS }
-                                    )
-                                }
-                            } else {
-                                item(key = "following_hdr") {
-                                    SectionTitle("workspace.following", localTasks.size + watchedStreamPins.size)
-                                }
-                                listItems(localTasks, key = { "status:${it.id}" }) { task ->
-                                    val app = apps.firstOrNull { it.bundleId.equals(task.bundleID, true) }
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = colors.surface,
-                                        border = BorderStroke(0.8.dp, colors.border)
-                                    ) {
-                                        Row(
-                                            Modifier.fillMaxWidth().padding(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            Base64AppIcon(app?.iconPngB64.orEmpty(), task.appName, 34.dp)
-                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                Text(
-                                                    listOf(task.appName, task.template).filter { it.isNotBlank() }.joinToString(" · "),
-                                                    color = colors.ink,
-                                                    fontSize = 14.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(tr("workspace.status_only"), color = colors.muted, fontSize = 12.sp)
-                                            }
-                                            Surface(
-                                                color = if (task.paused) colors.recessed else colors.emeraldSoft,
-                                                shape = RoundedCornerShape(999.dp)
-                                            ) {
-                                                Text(
-                                                    tr(if (task.paused) "activity.paused" else "activity.running"),
-                                                    color = if (task.paused) colors.muted else colors.emerald,
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                listItems(watchedStreamPins, key = { it.id }) { pin ->
-                                    val app = apps.firstOrNull { it.bundleId.equals(pin.bundleID, true) }
-                                    WatchedTaskStreamCard(
-                                        pin = pin,
-                                        thumbnail = pinThumbnails[pin.id],
-                                        appIconBase64 = app?.iconPngB64,
-                                        rule = rules[pin.id],
-                                        colors = colors,
-                                        onDetail = { viewModel.openPinDetail(pin.id) },
-                                        onRemote = { viewModel.openWatchedPinRemote(pin) }
-                                    )
+                            Surface(
+                                onClick = { viewModel.wakeHostDisplay() },
+                                color = colors.surface,
+                                shape = CircleShape,
+                                border = BorderStroke(0.8.dp, colors.border),
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Bolt, contentDescription = tr("home.wake_host"), tint = colors.ink, modifier = Modifier.size(18.dp))
                                 }
                             }
-                            item(key = "bottom_spacer") {
-                                Spacer(Modifier.height(10.dp))
-                            }
-                        }
-                    }
-                }
-                WorkbenchBottomTab.APPS -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        WorkbenchHostTopBar(
-                            hostName = hostName,
-                            linkLabel = linkLabel,
-                            linkMode = linkQuality.linkMode,
-                            allowControl = allowControl,
-                            privacyCurtainEnabled = privacyCurtainEnabled,
-                            showAddWindow = true,
-                            colors = colors,
-                            onBack = { showDisconnectConfirm = true },
-                            onAddWindow = {
-                                showNewPinSheet = true
-                                viewModel.requestCandidateWindows()
-                            }
-                        )
-                        if (hostScreenLocked) {
-                            HostLockedBanner(colors = colors, onWake = { viewModel.wakeHostDisplay() })
                         }
                         HostSearchRefreshRow(
                             query = appsSearchQuery,
@@ -415,8 +268,8 @@ fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
                         )
                         LazyColumn(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             if (allComputerApps.isEmpty()) {
                                 item(key = "empty_apps") {
@@ -440,7 +293,7 @@ fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
                                     item(key = "group:${if (installed) "installed" else "running"}") {
                                         Surface(
                                             color = colors.surface,
-                                            shape = RoundedCornerShape(14.dp),
+                                            shape = RoundedCornerShape(BrushedReelTokens.panelRadius.dp),
                                             border = BorderStroke(0.8.dp, colors.border),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
@@ -453,7 +306,6 @@ fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
                                                             modifier = Modifier.padding(start = 58.dp)
                                                         )
                                                     }
-                                                    val isWatched = app.bundleId.lowercase() in watchedBundles
                                                     Row(
                                                         Modifier
                                                             .fillMaxWidth()
@@ -475,9 +327,6 @@ fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
                                                                     overflow = TextOverflow.Ellipsis,
                                                                     modifier = Modifier.weight(1f, fill = false)
                                                                 )
-                                                                if (isWatched) {
-                                                                    Box(Modifier.size(6.dp).background(colors.emerald, CircleShape))
-                                                                }
                                                                 if (app.windowCount > 1) {
                                                                     Text(
                                                                         app.windowCount.toString(),
@@ -517,160 +366,10 @@ fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
                         }
                     }
                 }
-                WorkbenchBottomTab.DEVICE -> {
-                // Tab 2: Device ("设备")
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    WorkbenchTitle(tr("wb.tab_devices"), colors)
-
-                    // Connected Host Card
-                    Surface(
-                        color = colors.surface,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                PrismBrandMark(size = 36.dp)
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(hostName.ifBlank { tr("device.default_mac") }, color = colors.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                                    Text(linkLabel, color = colors.muted, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp)
-                                }
-                                Surface(color = colors.emeraldSoft, shape = RoundedCornerShape(3.dp)) {
-                                    Text(
-                                        text = tr("common.connected"),
-                                        color = colors.emerald,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = { viewModel.wakeHostDisplay() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.azureSoft, contentColor = colors.azure),
-                                    shape = RoundedCornerShape(11.dp),
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(tr("home.wake_host"), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                                }
-                                Button(
-                                    onClick = { viewModel.openFullDesktopFallback() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.recessed, contentColor = colors.ink),
-                                    shape = RoundedCornerShape(11.dp),
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                ) {
-                                    Icon(Icons.Rounded.DesktopMac, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(tr("device.full_desktop"), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                                }
-                            }
-                        }
-                    }
-
-                    // Computer Controls
-                    Surface(
-                        color = colors.surface,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(tr("wb.section_device_status"), color = colors.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text(tr("home.keep_awake_title"), color = colors.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                    Text(tr("home.keep_awake_sub"), color = colors.muted, fontSize = 12.sp)
-                                }
-                                Switch(
-                                    checked = keepAwakeActive,
-                                    onCheckedChange = { viewModel.toggleHostKeepAwake(it) },
-                                    colors = SwitchDefaults.colors(checkedTrackColor = colors.azure)
-                                )
-                            }
-
-                            HorizontalDivider(color = colors.border, thickness = 0.75.dp)
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text(tr("home.privacy_title"), color = colors.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                    Text(tr("home.privacy_sub"), color = colors.muted, fontSize = 12.sp)
-                                }
-                                Switch(
-                                    checked = privacyCurtainEnabled,
-                                    onCheckedChange = { viewModel.togglePrivacyCurtain(it, privacyLockOnExit) },
-                                    colors = SwitchDefaults.colors(checkedTrackColor = colors.emerald)
-                                )
-                            }
-
-                            if (privacyCurtainEnabled) {
-                                HorizontalDivider(color = colors.border, thickness = 0.75.dp)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = tr("wb.host_lock_on_exit"),
-                                        color = colors.ink,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.weight(1f).padding(end = 12.dp)
-                                    )
-                                    Switch(
-                                        checked = privacyLockOnExit,
-                                        onCheckedChange = { viewModel.togglePrivacyCurtain(true, it) },
-                                        colors = SwitchDefaults.colors(checkedTrackColor = colors.emerald)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Disconnect
-                    Surface(
-                        onClick = { showDisconnectConfirm = true },
-                        color = colors.vermilionSoft,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, colors.vermilion.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp).heightIn(min = 48.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(vertical = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, tint = colors.vermilion, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(7.dp))
-                            Text(tr("lobby.back_to_devices"), color = colors.vermilion, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
+                WorkbenchBottomTab.LISTEN -> {
+                    ListenAssistantTab(viewModel = viewModel)
                 }
-                }
-                WorkbenchBottomTab.SETTINGS -> {
-                    // Tab 4: Settings ("设置")
+                WorkbenchBottomTab.MINE -> {
                     MobileSettingsScreen(
                         viewModel = viewModel,
                         isConnected = true
@@ -679,126 +378,40 @@ fun HomeMonitorScreen(viewModel: OpenUUViewModel, isActive: Boolean) {
             }
         }
 
-        // Bottom 4-Tab Navigation Bar: Watch / Apps / Device / Settings
+        // Bottom 4-Tab Navigation Bar: Agent / 远控 / 听助 / 我的
         DingPinBottomNavBar(
             items = listOf(
                 DingPinNavTabItem(
-                    label = tr("workspace.focus"),
-                    icon = if (activeTab == WorkbenchBottomTab.WATCH) Icons.Rounded.Visibility else Icons.Rounded.NotificationsNone,
-                    selected = activeTab == WorkbenchBottomTab.WATCH,
-                    showBadgeDot = hasUnreadAlert,
-                    onClick = { activeTab = WorkbenchBottomTab.WATCH }
+                    label = tr("mobile.tab.agent"),
+                    icon = Icons.Rounded.Terminal,
+                    selected = activeTab == WorkbenchBottomTab.AGENT,
+                    showBadgeDot = hasAgentAttention,
+                    onClick = { activeTab = WorkbenchBottomTab.AGENT }
                 ),
                 DingPinNavTabItem(
-                    label = tr("wb.tab_pins"),
-                    icon = Icons.Rounded.GridView,
-                    selected = activeTab == WorkbenchBottomTab.APPS,
-                    onClick = { activeTab = WorkbenchBottomTab.APPS }
-                ),
-                DingPinNavTabItem(
-                    label = tr("wb.tab_devices"),
+                    label = tr("mobile.tab.remote"),
                     icon = Icons.Rounded.DesktopMac,
-                    selected = activeTab == WorkbenchBottomTab.DEVICE,
-                    onClick = { activeTab = WorkbenchBottomTab.DEVICE }
+                    selected = activeTab == WorkbenchBottomTab.REMOTE,
+                    onClick = { activeTab = WorkbenchBottomTab.REMOTE }
                 ),
                 DingPinNavTabItem(
-                    label = tr("wb.tab_settings"),
-                    icon = Icons.Rounded.Settings,
-                    selected = activeTab == WorkbenchBottomTab.SETTINGS,
-                    onClick = { activeTab = WorkbenchBottomTab.SETTINGS }
+                    label = tr("mobile.tab.listen"),
+                    icon = Icons.Rounded.GraphicEq,
+                    selected = activeTab == WorkbenchBottomTab.LISTEN,
+                    showBadgeDot = hasLiveQAActive,
+                    onClick = { activeTab = WorkbenchBottomTab.LISTEN }
+                ),
+                DingPinNavTabItem(
+                    label = tr("mobile.tab.mine"),
+                    icon = Icons.Rounded.Person,
+                    selected = activeTab == WorkbenchBottomTab.MINE,
+                    onClick = { activeTab = WorkbenchBottomTab.MINE }
                 )
             ),
             colors = colors
         )
     }
 
-    }
-
-    // New Pin Candidate Window Sheet
-    if (showNewPinSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        var pickerQuery by rememberSaveable { mutableStateOf("") }
-        val filteredCandidates = remember(candidateWindows, pickerQuery) {
-            val pq = pickerQuery.trim().lowercase()
-            candidateWindows.groupBy { it.bundleId.lowercase().ifBlank { "#${it.windowId}" } }.values
-                .filter { group -> group.any { it.appName.contains(pq, true) || it.title.contains(pq, true) || it.bundleId.contains(pq, true) } }
-                .map { group -> (group.firstOrNull { it.alreadyPinned } ?: group.first()) to group.size }
-        }
-
-        ModalBottomSheet(
-            onDismissRequest = { showNewPinSheet = false },
-            sheetState = sheetState,
-            containerColor = colors.surface,
-            contentColor = colors.ink
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 26.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(tr("home.new_pin_sheet_title"), color = colors.ink, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-                        Text(tr("home.new_pin_sheet_sub"), color = colors.muted, fontSize = 12.sp)
-                    }
-                    IconButton(onClick = { viewModel.requestCandidateWindows() }, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = tr("btn.refresh"), tint = colors.azure)
-                    }
-                }
-
-                OutlinedTextField(
-                    value = pickerQuery,
-                    onValueChange = { pickerQuery = it },
-                    placeholder = { Text(tr("home.search_host_windows"), color = colors.muted, fontSize = 13.sp) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.azure, modifier = Modifier.size(18.dp)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = colors.recessed,
-                        unfocusedContainerColor = colors.recessed,
-                        focusedTextColor = colors.ink,
-                        unfocusedTextColor = colors.ink,
-                        focusedBorderColor = colors.azure,
-                        unfocusedBorderColor = colors.border
-                    )
-                )
-
-                if (isLoadingCandidates && candidateWindows.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(modifier = Modifier.size(26.dp), color = colors.azure, strokeWidth = 2.5.dp)
-                    }
-                } else if (filteredCandidates.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 26.dp), contentAlignment = Alignment.Center) {
-                        Text(tr("home.no_host_windows"), color = colors.muted, fontSize = 13.sp)
-                    }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(96.dp),
-                        modifier = Modifier.fillMaxWidth().height(340.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(filteredCandidates, key = { it.first.windowId }) { (cand, count) ->
-                            val app = apps.firstOrNull { it.bundleId.equals(cand.bundleId, true) }
-                            CandidateAppTile(cand, count, app?.iconPngB64, enabled = allowControl || cand.alreadyPinned) {
-                                showNewPinSheet = false
-                                val pin = watchedPins.firstOrNull { it.windowId == cand.windowId }
-                                if (pin != null) viewModel.openPinDetail(pin.id)
-                                else viewModel.createSingleWindowPin(cand.windowId)
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     if (showDisconnectConfirm) {
@@ -846,19 +459,28 @@ private fun WorkbenchHostTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 8.dp),
+                .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("lobby.back_to_devices"), tint = colors.ink)
+            Surface(
+                onClick = onBack,
+                color = colors.surface,
+                shape = CircleShape,
+                border = BorderStroke(0.8.dp, colors.border),
+                modifier = Modifier.size(44.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("lobby.back_to_devices"), tint = colors.ink, modifier = Modifier.size(19.dp))
+                }
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     hostName.ifBlank { tr("device.default_mac") },
                     color = colors.ink,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 21.sp,
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -869,7 +491,7 @@ private fun WorkbenchHostTopBar(
                     Box(Modifier.size(7.dp).background(statusDotColor, CircleShape))
                     Text(
                         linkLabel,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         color = colors.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -879,10 +501,10 @@ private fun WorkbenchHostTopBar(
                             tr("home.privacy_on_badge"),
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
-                            color = colors.azure,
+                            color = colors.emerald,
                             modifier = Modifier
-                                .background(colors.azureSoft, RoundedCornerShape(999.dp))
-                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                .background(colors.emeraldSoft, CircleShape)
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
                 }
@@ -890,10 +512,11 @@ private fun WorkbenchHostTopBar(
             if (showAddWindow) {
                 Surface(
                     onClick = onAddWindow,
-                    color = colors.azureSoft,
-                    contentColor = colors.azure,
+                    color = colors.surface,
+                    contentColor = colors.ink,
                     shape = CircleShape,
-                    modifier = Modifier.size(38.dp)
+                    border = BorderStroke(0.8.dp, colors.border),
+                    modifier = Modifier.size(44.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.Rounded.Add, contentDescription = tr("home.new_pin_btn"), modifier = Modifier.size(20.dp))
@@ -901,7 +524,6 @@ private fun WorkbenchHostTopBar(
                 }
             }
         }
-        HorizontalDivider(color = colors.border, thickness = 0.6.dp)
     }
 }
 
@@ -959,9 +581,9 @@ private fun HostSearchRefreshRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 20.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         OutlinedTextField(
             value = query,
@@ -976,30 +598,30 @@ private fun HostSearchRefreshRow(
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = CircleShape,
             modifier = Modifier.weight(1f),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = colors.surface,
                 unfocusedContainerColor = colors.surface,
                 focusedTextColor = colors.ink,
                 unfocusedTextColor = colors.ink,
-                focusedBorderColor = colors.azure,
+                focusedBorderColor = colors.borderStrong,
                 unfocusedBorderColor = colors.border
             )
         )
         Surface(
             onClick = onRefresh,
             color = colors.surface,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, colors.border),
-            modifier = Modifier.size(48.dp)
+            shape = CircleShape,
+            border = BorderStroke(0.8.dp, colors.border),
+            modifier = Modifier.size(46.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
                     contentDescription = tr("btn.refresh"),
-                    tint = colors.muted,
-                    modifier = Modifier.size(20.dp)
+                    tint = colors.ink,
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }
@@ -1090,17 +712,22 @@ private fun EmptyPinsCard(isSearching: Boolean, colors: DingPinColors) {
 
 @Composable
 internal fun WorkbenchTitle(title: String, colors: DingPinColors) {
-    Column(Modifier.fillMaxWidth().background(colors.canvas)) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 54.dp)
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            Text(title, color = colors.ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-        }
-        HorizontalDivider(color = colors.border, thickness = 0.6.dp)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(colors.canvas)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Text(
+            title,
+            color = colors.ink,
+            fontSize = 26.sp,
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.Normal,
+            letterSpacing = (-0.4).sp
+        )
     }
 }
 

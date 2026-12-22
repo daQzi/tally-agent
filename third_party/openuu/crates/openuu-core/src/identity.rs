@@ -28,6 +28,11 @@ fn default_relay_url() -> String {
     network::endpoints().relay_url.clone()
 }
 
+pub(crate) fn cloud_config() -> (&'static str, &'static str) {
+    let ep = network::endpoints();
+    (ep.cloud_url.trim(), ep.cloud_entitlement_pubkey.trim())
+}
+
 fn deserialize_null_string<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -114,9 +119,16 @@ impl NetworkOverride {
         self.coord_url = https_base_or_empty(&self.coord_url)?;
         self.relay_url = https_base_or_empty(&self.relay_url)?;
         self.relay_auth_token = self.relay_auth_token.trim().to_owned();
-        (self.relay_auth_token.len() <= 512
+        (self.relay_auth_token.len() <= 1024
             && self.relay_auth_token.bytes().all(|byte| byte.is_ascii_graphic()))
         .then_some(self)
+    }
+
+    pub fn has_custom_override(&self) -> bool {
+        let defaults = Self::default();
+        self.coord_url != defaults.coord_url
+            || self.relay_url != defaults.relay_url
+            || !self.relay_auth_token.is_empty()
     }
 
     pub fn load(dir: &Path) -> Result<Self> {
@@ -170,6 +182,85 @@ impl NetworkOverride {
             relay_auth_token,
             ..defaults
         }
+    }
+}
+
+/// Cloud-issued short-lived relay credentials applied strictly in memory.
+/// Never overwrites a user's manual self-hosted `network-override.json`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct RuntimeRelayAuth {
+    pub coord_url: String,
+    pub relay_url: String,
+    pub relay_auth_token: String,
+    pub relay_profile: String,
+    pub cloud_url: String,
+    pub cloud_bearer_token: String,
+}
+
+impl RuntimeRelayAuth {
+    pub fn normalized(mut self) -> Option<Self> {
+        fn https_base_or_empty(value: &str) -> Option<String> {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Some(String::new());
+            }
+            let url = reqwest::Url::parse(trimmed).ok()?;
+            if url.scheme() != "https"
+                || url.host().is_none()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+                || url.port() == Some(0)
+            {
+                return None;
+            }
+            Some(url.as_str().trim_end_matches('/').to_owned())
+        }
+
+        self.coord_url = https_base_or_empty(&self.coord_url)?;
+        self.relay_url = https_base_or_empty(&self.relay_url)?;
+        self.cloud_url = https_base_or_empty(&self.cloud_url)?;
+        self.relay_auth_token = self.relay_auth_token.trim().to_owned();
+        self.cloud_bearer_token = self.cloud_bearer_token.trim().to_owned();
+        self.relay_profile = self.relay_profile.trim().to_ascii_lowercase();
+        let profile_ok = matches!(self.relay_profile.as_str(), "" | "economy" | "pro");
+        let bearer_ok = self.cloud_bearer_token.len() <= 2048
+            && self.cloud_bearer_token.bytes().all(|byte| byte.is_ascii_graphic());
+        (profile_ok
+            && bearer_ok
+            && self.relay_auth_token.len() <= 1024
+            && self.relay_auth_token.bytes().all(|byte| byte.is_ascii_graphic()))
+        .then_some(self)
+    }
+
+    pub fn apply_in_memory(&self, identity: &mut DeviceIdentity) -> bool {
+        if !self.cloud_url.is_empty() {
+            identity.cloud_url = self.cloud_url.clone();
+        }
+        if !self.cloud_bearer_token.is_empty() {
+            identity.cloud_bearer_token = self.cloud_bearer_token.clone();
+        }
+        if let Some(dir) = identity.config_path.parent() {
+            if let Ok(manual) = NetworkOverride::load(dir) {
+                if manual.has_custom_override() {
+                    return false;
+                }
+            }
+        }
+        let mut next = WanConfig::managed(identity.wan_config.direct_only_no_relay);
+        if !self.coord_url.is_empty() {
+            next.coord_url = self.coord_url.clone();
+        }
+        if !self.relay_url.is_empty() {
+            next.relay_url = self.relay_url.clone();
+        }
+        if !self.relay_auth_token.is_empty() {
+            next.relay_auth_token = self.relay_auth_token.clone();
+        }
+        identity.wan_config = next;
+        true
     }
 }
 
@@ -289,6 +380,8 @@ pub struct DeviceIdentity {
     pub wan_config: WanConfig,
     pub config_path: PathBuf,
     pub trusted_peers: HashMap<String, TrustedPeer>,
+    pub cloud_url: String,
+    pub cloud_bearer_token: String,
 }
 
 static GLOBAL_CONFIG_DIR: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
@@ -403,6 +496,14 @@ impl DeviceIdentity {
                 cfg.wan_config = managed_wan;
                 needs_save = true;
             }
+            if let Some(candidate) = device_name.as_deref().map(str::trim) {
+                if !is_legacy_placeholder_device_name(candidate)
+                    && is_legacy_placeholder_device_name(&cfg.device_name)
+                {
+                    cfg.device_name = candidate.to_string();
+                    needs_save = true;
+                }
+            }
 
             if needs_save && fs::read(&config_path)? == raw {
                 write_identity_config(&config_path, &cfg)?;
@@ -423,6 +524,8 @@ impl DeviceIdentity {
                 wan_config: network_override.apply(cfg.wan_config.direct_only_no_relay),
                 config_path,
                 trusted_peers: cfg.trusted_peers,
+                cloud_url: String::new(),
+                cloud_bearer_token: String::new(),
             });
         }
 
@@ -457,6 +560,8 @@ impl DeviceIdentity {
             wan_config: network_override.apply(wan_config.direct_only_no_relay),
             config_path,
             trusted_peers: HashMap::new(),
+            cloud_url: String::new(),
+            cloud_bearer_token: String::new(),
         })
     }
 
@@ -478,6 +583,8 @@ impl DeviceIdentity {
             wan_config: WanConfig::default(),
             config_path: PathBuf::new(),
             trusted_peers: HashMap::new(),
+            cloud_url: String::new(),
+            cloud_bearer_token: String::new(),
         })
     }
 
@@ -705,6 +812,15 @@ fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
         .map_err(|e| OpenUUError::Crypto(format!("invalid PEM base64: {e}")))
 }
 
+fn is_legacy_placeholder_device_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "dingpin-mac" | "dingpin-pc" | "tally-mac" | "tally-pc" | "openuu-mac" | "openuu-pc"
+        )
+}
+
 fn default_hostname() -> String {
     std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
@@ -844,5 +960,73 @@ mod tests {
             let settings = NetworkOverride { relay_url: invalid.into(), ..NetworkOverride::default() };
             assert!(settings.normalized().is_none());
         }
+    }
+
+    #[test]
+    fn runtime_relay_auth_hot_updates_memory_and_respects_self_hosted_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut id = DeviceIdentity::load_or_create(Some(dir.path()), Some("Mac Host".into())).unwrap();
+
+        let long_token = "t".repeat(768);
+        let cloud_pro = RuntimeRelayAuth {
+            coord_url: "https://coord.code1024.cc/".into(),
+            relay_url: "https://pro-relay.code1024.cc/".into(),
+            relay_auth_token: long_token.clone(),
+            relay_profile: "PRO".into(),
+            cloud_url: "https://61.184.23.186/".into(),
+            cloud_bearer_token: "test-bearer-token".into(),
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(cloud_pro.relay_profile, "pro");
+        assert!(cloud_pro.apply_in_memory(&mut id));
+        assert_eq!(id.wan_config.coord_url, "https://coord.code1024.cc");
+        assert_eq!(id.wan_config.relay_url, "https://pro-relay.code1024.cc");
+        assert_eq!(id.wan_config.relay_auth_token, long_token);
+        assert_eq!(id.cloud_url, "https://61.184.23.186");
+        assert_eq!(id.cloud_bearer_token, "test-bearer-token");
+        assert!(!dir.path().join("network-override.json").exists());
+
+        // Resetting with empty auth returns to managed defaults
+        let empty = RuntimeRelayAuth::default().normalized().unwrap();
+        assert!(empty.apply_in_memory(&mut id));
+        assert_eq!(id.wan_config, WanConfig::managed(false));
+
+        // Self-hosted manual override strictly takes precedence over cloud-issued relay auth
+        let manual = NetworkOverride {
+            coord_url: "https://selfhosted.example.org".into(),
+            relay_url: "https://selfhosted-relay.example.org".into(),
+            relay_auth_token: "my-private-secret".into(),
+        }
+        .normalized()
+        .unwrap();
+        manual.save(dir.path()).unwrap();
+        let mut self_hosted = DeviceIdentity::load_or_create(Some(dir.path()), None).unwrap();
+        assert!(!cloud_pro.apply_in_memory(&mut self_hosted));
+        assert_eq!(self_hosted.wan_config.relay_url, "https://selfhosted-relay.example.org");
+        assert_eq!(self_hosted.wan_config.relay_auth_token, "my-private-secret");
+    }
+
+    #[test]
+    fn legacy_placeholder_device_name_upgrades_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let initial = DeviceIdentity::load_or_create(Some(dir.path()), Some("DingPin-Mac".into())).unwrap();
+        assert_eq!(initial.device_name, "DingPin-Mac");
+
+        let upgraded = DeviceIdentity::load_or_create(
+            Some(dir.path()),
+            Some("Alice's MacBook Air".into()),
+        )
+        .unwrap();
+        assert_eq!(upgraded.device_name, "Alice's MacBook Air");
+        assert_eq!(upgraded.device_id, initial.device_id);
+        assert_eq!(upgraded.device_code, initial.device_code);
+        assert_eq!(upgraded.endpoint_id_str(), initial.endpoint_id_str());
+
+        // Persisted on disk and not overwritten by subsequent placeholder or different names
+        let reloaded = DeviceIdentity::load_or_create(Some(dir.path()), Some("Tally-Mac".into())).unwrap();
+        assert_eq!(reloaded.device_name, "Alice's MacBook Air");
+        let preserved = DeviceIdentity::load_or_create(Some(dir.path()), Some("Other Name".into())).unwrap();
+        assert_eq!(preserved.device_name, "Alice's MacBook Air");
     }
 }

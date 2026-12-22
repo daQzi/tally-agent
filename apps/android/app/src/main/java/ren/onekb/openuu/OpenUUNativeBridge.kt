@@ -94,6 +94,26 @@ object OpenUUNativeBridge {
     external fun nativeSetWanConfigJson(handle: Long, wanJson: String): Int
     @JvmStatic
     external fun nativeGetManagedWanConfigJson(): String
+    @JvmStatic
+    external fun nativeGetCloudConfigJson(): String
+    @JvmStatic
+    external fun nativeCloudHttpRequestJson(requestJson: String): String
+    @JvmStatic
+    external fun nativeVerifyEd25519B64(pubkeyB64: String, payloadB64: String, signatureB64: String): Int
+    @JvmStatic
+    external fun nativeSetRuntimeRelayAuthJson(handle: Long, relayJson: String): Int
+
+    fun getCloudConfigJsonSafe(): String = runCatching { nativeGetCloudConfigJson() }.getOrDefault("{}")
+
+    fun cloudHttpRequestJsonSafe(requestJson: String): String =
+        runCatching { nativeCloudHttpRequestJson(requestJson) }
+            .getOrDefault("{\"status\":0,\"body\":\"\",\"error\":\"native bridge unavailable\"}")
+
+    fun verifyEd25519B64Safe(pubkeyB64: String, payloadB64: String, signatureB64: String): Boolean =
+        runCatching { nativeVerifyEd25519B64(pubkeyB64, payloadB64, signatureB64) == 1 }.getOrDefault(false)
+
+    fun setRuntimeRelayAuthJsonSafe(handle: Long, relayJson: String): Boolean =
+        if (handle == 0L) false else runCatching { nativeSetRuntimeRelayAuthJson(handle, relayJson) == 0 }.getOrDefault(false)
     external fun nativeGetNetworkOverrideJson(directory: String): String
     external fun nativeSetNetworkOverrideJson(directory: String, settings: String): Int
     external fun nativeCheckNetworkEndpoints(settings: String): Int

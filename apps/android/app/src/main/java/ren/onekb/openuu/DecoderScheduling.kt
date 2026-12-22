@@ -1,6 +1,6 @@
 package ren.onekb.openuu
 
-internal const val MAX_PENDING_QUEUE_FRAMES = 6
+internal const val MAX_PENDING_QUEUE_FRAMES = 2
 
 /** Queue callbacks run on the decoder handler. Input and reset can arrive on different threads. */
 internal class DecoderInbox<T : Any>(
@@ -143,7 +143,7 @@ internal class DecoderOutputDrain(
         clearTarget()
         target = ptsUs
         idr = keyframe
-        schedule(5L)
+        schedule(2L)
     }
 
     fun rendered(ptsUs: Long) {
@@ -173,11 +173,11 @@ internal class DecoderOutputDrain(
         if (attempt == 1 || attempt == 3) idr?.let(bumpIdr)
         if (target == 0L) return
         when (attempt++) {
-            0 -> schedule(8L)
-            1 -> schedule(14L)
-            2 -> schedule(28L)
-            3 -> schedule(60L)
-            4 -> schedule(120L)
+            0 -> schedule(4L)
+            1 -> schedule(8L)
+            2 -> schedule(16L)
+            3 -> schedule(40L)
+            4 -> schedule(90L)
             5 -> schedule(120L)
             else -> {
                 clearTarget()

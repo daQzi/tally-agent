@@ -199,6 +199,7 @@ public sealed partial class WatchEngine
                 UpdatedAtUtc = DateTime.UtcNow,
                 LastAlertAtUtc = ev.Phase.ShouldNotify(cfg.NotifyOnCompletion) ? DateTime.UtcNow : _agentSessions.GetValueOrDefault(ev.SessionId)?.LastAlertAtUtc
             };
+            shouldRaiseChanged = true;
             if (_agentSessions.Count > 40)
             {
                 var cutoff = DateTime.UtcNow.AddHours(-6);
@@ -256,7 +257,7 @@ public sealed partial class WatchEngine
                 var pids = new[] { ev.Pid }.Concat(ev.AncestorPids).Where(p => p > 0).Select(p => (uint)p).ToArray();
                 var routing = EvaluatePresence(0, pids, _settings.Current.AllowRemoteControl);
                 var hideDetails = _settings.Current.HideNotificationDetails;
-                if (routing.ShowDesktopBanner)
+                if (routing.ShowDesktopBanner || routing.PushOnlineMobile)
                 {
                     var noticeTitle = hideDetails ? "有新的 Agent 提醒" : $"{ev.Agent.DisplayName()} · {ev.Headline}";
                     if (!_bots.Any(other => !other.Paused && other.Profile.Mode == "realtime")) BotNotice?.Invoke(noticeTitle);

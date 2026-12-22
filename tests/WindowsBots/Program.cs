@@ -66,7 +66,7 @@ if (!metricSignals.Check(metricProfile, "19:21 错误率 3.2% / 100%", []).Seque
     throw new InvalidOperationException("Multi-number recovery failed");
 
 var hookDefaults = new AgentHookConfig();
-if (hookDefaults.AutoWatchUnpinnedSessions || !hookDefaults.NotifyOnCompletion || !hookDefaults.AutoInstallDetectedAgents || hookDefaults.DisabledAgents.Count != 0)
+if (!hookDefaults.AutoWatchUnpinnedSessions || !hookDefaults.NotifyOnCompletion || !hookDefaults.AutoInstallDetectedAgents || hookDefaults.DisabledAgents.Count != 0)
     throw new InvalidOperationException("AgentHookConfig defaults mismatch");
 if (!AgentHookPhase.Completed.ShouldNotify(hookDefaults.NotifyOnCompletion) ||
     AgentHookPhase.Completed.ShouldNotify(false) ||

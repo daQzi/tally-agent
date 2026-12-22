@@ -278,18 +278,18 @@ public struct ListenModePreset: Codable, Sendable, Equatable, Identifiable {
     public static let builtInPresets: [ListenModePreset] = [
         ListenModePreset(
             id: "meeting",
-            name: "会议纪要",
-            systemPrompt: "你是高精度会议副驾。请基于实时转写、屏幕内容和本地资料，先给出 1 句话核心结论，再用 3 条以内的简洁要点列出关键依据、行动项与下一步建议。语气克制务实，全部使用简体中文。",
+            name: "会议总结",
+            systemPrompt: "你是高精度会议总结助手。请基于实时转写、屏幕内容和本地资料，先给出 1 句话核心结论，再用简洁要点列出关键依据、行动项（含责任人与时间节点）与下一步建议。语气克制务实，全部使用简体中文。",
             preferMermaid: false,
             customKeywords: ["结论", "方案", "排期", "风险", "待办"],
             isBuiltIn: true
         ),
         ListenModePreset(
             id: "interview",
-            name: "面试陪练",
-            systemPrompt: "你是资深技术面试官级陪练助手。面对面试官问题，直接给出：1) 可直接口述的 20 秒核心回答框架；2) 必须点出的关键技术细节；3) 若命中了我的简历/本地资料请自然结合举例。简洁清晰，少废话。",
+            name: "实时解答",
+            systemPrompt: "你是高精度实时解答助手，擅长在会议问答、技术交流、方案答辩、商务沟通与面试中边听边给出可直接口述的回答。面对对方提问，直接给出：1) 1 句话核心结论；2) 2~3 条可直接脱口而出的关键依据；3) 若命中了我的背景卡或本地知识库请自然结合举例。简洁清晰，少废话。",
             preferMermaid: false,
-            customKeywords: ["原理", "区别", "为什么", "优缺点", "项目里"],
+            customKeywords: ["原理", "区别", "为什么", "优缺点", "怎么看", "方案"],
             isBuiltIn: true
         ),
         ListenModePreset(
@@ -606,6 +606,9 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
     public var sttAPIKey: String
     public var disabledSkillIDs: [String]
     public var scanExternalAgentSkills: Bool
+    public var useTallyCloudManagedAI: Bool
+    public var useTallyCloudManagedSTT: Bool
+    public var syncLiveQAToMobile: Bool
 
     public init(
         defaultModeId: String = "meeting",
@@ -654,7 +657,10 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
         openAIAPIKeysByPreset: [String: String] = [:],
         sttAPIKey: String = "",
         disabledSkillIDs: [String] = [],
-        scanExternalAgentSkills: Bool = false
+        scanExternalAgentSkills: Bool = false,
+        useTallyCloudManagedAI: Bool = true,
+        useTallyCloudManagedSTT: Bool = true,
+        syncLiveQAToMobile: Bool = true
     ) {
         self.defaultModeId = defaultModeId
         self.preferredProvider = preferredProvider
@@ -703,6 +709,9 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
         self.sttAPIKey = sttAPIKey
         self.disabledSkillIDs = disabledSkillIDs
         self.scanExternalAgentSkills = scanExternalAgentSkills
+        self.useTallyCloudManagedAI = useTallyCloudManagedAI
+        self.useTallyCloudManagedSTT = useTallyCloudManagedSTT
+        self.syncLiveQAToMobile = syncLiveQAToMobile
     }
 
     public init(from decoder: Decoder) throws {
@@ -755,6 +764,9 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
         sttAPIKey = try c.decodeIfPresent(String.self, forKey: .sttAPIKey) ?? ""
         disabledSkillIDs = try c.decodeIfPresent([String].self, forKey: .disabledSkillIDs) ?? []
         scanExternalAgentSkills = try c.decodeIfPresent(Bool.self, forKey: .scanExternalAgentSkills) ?? false
+        useTallyCloudManagedAI = try c.decodeIfPresent(Bool.self, forKey: .useTallyCloudManagedAI) ?? true
+        useTallyCloudManagedSTT = try c.decodeIfPresent(Bool.self, forKey: .useTallyCloudManagedSTT) ?? true
+        syncLiveQAToMobile = try c.decodeIfPresent(Bool.self, forKey: .syncLiveQAToMobile) ?? true
     }
 
     public func isSkillEnabled(_ id: String) -> Bool {
@@ -806,7 +818,12 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
     }
 
     public func resolvedMode(id: String?) -> ListenModePreset {
-        if let id, let matched = allModes.first(where: { $0.id == id }) {
+        let normalized: String? = switch id?.lowercased() {
+        case "summary": "meeting"
+        case "live_qa", "liveqa": "interview"
+        default: id
+        }
+        if let normalized, let matched = allModes.first(where: { $0.id == normalized }) {
             return matched
         }
         return allModes.first(where: { $0.id == defaultModeId }) ?? ListenModePreset.builtInPresets[0]

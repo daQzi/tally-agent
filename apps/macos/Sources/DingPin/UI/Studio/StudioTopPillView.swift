@@ -2,7 +2,11 @@ import AppKit
 import DingPinCore
 import SwiftUI
 
-/// 紧凑可贴边的顶部/侧边悬浮胶囊与桌面哨兵伙伴。
+/// Tally Unified 4-State Desktop Capsule (Porcelain Deck Espresso Dark):
+/// 0. Idle / Tucked — whisper bar that reveals 3 instant action pills on hover (Agent / Meeting Summary / Live Q&A)
+/// 1. Agent Companion — live working indicator & terracotta alert peek card (zero watch-window required)
+/// 2. Meeting Summary — unobtrusive REC timer + live level bars + one-tap Highlight + Switch to Live Q&A + Stop & Summarize
+/// 3. Live Q&A — stealth screen-share badge + Answer Now / Read Screen / Follow-Up triggers
 struct StudioTopPillView: View {
     @Bindable var appState: AppState
     @Bindable var state: StudioDrawerState
@@ -16,20 +20,15 @@ struct StudioTopPillView: View {
     var onStopSnakeGame: () -> Void
     var onBuildContextMenu: @MainActor @Sendable () -> NSMenu
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var highlightSavedFlash = false
 
-    private var isDark: Bool {
-        appState.persisted.studioCapsuleMaterial == .adaptivePlate
-            ? ThemeManager.shared.effectiveIsDark(systemScheme: colorScheme)
-            : ThemeManager.shared.effectiveAppKitIsDark
-    }
-
-    private var paper: BrushedReelTokens.Palette { isDark ? BrushedReelTokens.dark : BrushedReelTokens.light }
+    private var darkPaper: BrushedReelTokens.Palette { BrushedReelTokens.dark }
     private var unreadCount: Int {
         max(appState.totalUnreadCapsuleCount, state.previewSampleEvent != nil ? 1 : 0)
     }
-    private var activeRuns: [BotRun] { appState.bots.runs.filter { !$0.paused } }
+    private var runningAgentCount: Int {
+        appState.agentHooks.sessions.values.filter { $0.phase == .working }.count
+    }
     private var effectiveEdge: CapsuleDockEdge {
         state.isDragging ? .floating : state.dockAnchor.edge
     }
@@ -44,161 +43,31 @@ struct StudioTopPillView: View {
         return appState.totalUnreadCapsuleAlerts.first
     }
 
-    private var currentMood: CompanionMood {
-        if state.isDragging { return .dragging }
-        if unreadCount > 0 { return .alerting }
-        if state.isCapsuleHovered { return .happy }
-        if state.isTucked && appState.persisted.studioCapsuleAutoTuck { return .sleeping }
-        if activeRuns.contains(where: { $0.profile.audio }) { return .listening }
-        if !activeRuns.isEmpty { return .watching }
-        return .idle
-    }
-
-    private var actionTitle: String {
-        if unreadCount == 0 { return activeRuns.isEmpty ? "打开工作台" : "正在看 \(activeRuns.count) 件 · 打开工作台" }
-        if unreadCount > 1 { return "有 \(unreadCount) 条新提醒 · 点击选择" }
-        guard let event = activePeekEvent ?? appState.totalUnreadCapsuleAlerts.first else { return "查看提醒" }
-        return appState.canVisitCapsuleAlert(event) ? "返回原窗 · " + event.source : "查看记录 · " + event.source
-    }
-
-    private var surfaceForeground: Color {
-        switch appState.persisted.studioCapsuleMaterial {
-        case .brushedStrip, .frostedGlass:
-            return paper.readout
-        case .adaptivePlate:
-            return isDark ? paper.readout : paper.ink
-        }
-    }
-
-    private var surfaceBackgroundColor: Color {
-        switch appState.persisted.studioCapsuleMaterial {
-        case .brushedStrip:
-            return paper.strip
-        case .frostedGlass:
-            return Color.black.opacity(0.62)
-        case .adaptivePlate:
-            return isDark ? paper.stripRaised : paper.plateTop
-        }
+    private var isTuckedVisual: Bool {
+        state.isTucked
+            && appState.persisted.studioCapsuleAutoTuck
+            && !state.isCapsuleHovered
+            && unreadCount == 0
+            && !appState.isListenActive
+            && appState.meetingDetector.pendingMeetingSuggestion == nil
     }
 
     private var borderStrokeColor: Color {
-        if unreadCount > 0 { return paper.signal.opacity(0.80) }
-        if state.isDragging && state.dragPreviewEdge != nil && state.dragPreviewEdge != .floating {
-            return Color.accentColor.opacity(0.85)
+        if unreadCount > 0 || appState.isMeetingSummaryActive {
+            return darkPaper.signal.opacity(0.75)
         }
-        switch appState.persisted.studioCapsuleMaterial {
-        case .brushedStrip:
-            return Color.white.opacity(0.14)
-        case .frostedGlass:
-            return Color.white.opacity(0.22)
-        case .adaptivePlate:
-            return isDark ? Color.white.opacity(0.16) : paper.engraveDark.opacity(0.65)
+        if appState.isLiveQAActive {
+            return darkPaper.chipSageInk.opacity(0.65)
         }
-    }
-
-    private var capsuleOpacity: Double {
-        let isIdleResting = unreadCount == 0
-            && activeRuns.isEmpty
-            && !state.isCapsuleHovered
-            && !state.isDragging
-            && activePeekEvent == nil
-        return isIdleResting ? appState.persisted.studioCapsuleIdleOpacity : 1.0
-    }
-
-    private var blinkTaskKey: String {
-        let motion = appState.persisted.studioCapsuleMotionLevel.rawValue
-        let persona = appState.persisted.studioCapsulePersona.rawValue
-        return "\(motion):\(persona):\(state.isTucked):\(state.isDragging)"
+        return Color.white.opacity(0.14)
     }
 
     var body: some View {
-        Group {
-            if state.isWormActive, let wormFrame = state.wormRenderFrame {
-                wormBody(wormFrame)
-            } else {
-                standardCapsuleBody
-            }
-        }
-        .task(id: blinkTaskKey) {
-            state.isBlinking = false
-            let persona = appState.persisted.studioCapsulePersona
-            let motion = appState.persisted.studioCapsuleMotionLevel
-            guard motion != .off,
-                  !reduceMotion,
-                  !ThemeManager.shouldReduceMotion,
-                  !state.isTucked,
-                  !state.isDragging,
-                  persona == .sentryEyes || persona == .edgeCat || persona == .mochi else {
-                return
-            }
-            while !Task.isCancelled {
-                let waitSeconds = motion == .lively ? Double.random(in: 4.0...6.4) : Double.random(in: 6.5...9.5)
-                do {
-                    try await Task.sleep(for: .seconds(waitSeconds))
-                    guard !Task.isCancelled else { return }
-                    state.isBlinking = true
-                    try await Task.sleep(for: .milliseconds(130))
-                    state.isBlinking = false
-                } catch {
-                    state.isBlinking = false
-                    return
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func wormBody(_ wormFrame: CapsuleWormRenderFrame) -> some View {
-        let panel = wormFrame.panelScreenFrame
-        let localHit = CGRect(
-            x: max(0, wormFrame.wormHitRect.minX - panel.minX),
-            y: max(0, panel.maxY - wormFrame.wormHitRect.maxY),
-            width: min(panel.width, wormFrame.wormHitRect.width),
-            height: min(panel.height, wormFrame.wormHitRect.height)
-        )
-
-        ZStack(alignment: .topLeading) {
-            CapsuleWormRendererView(
-                frame: wormFrame,
-                persona: appState.persisted.studioCapsulePersona,
-                material: appState.persisted.studioCapsuleMaterial,
-                sizePreset: appState.persisted.studioCapsuleSizePreset,
-                customAvatar: appState.persisted.studioCapsuleCustomAvatar,
-                isDark: isDark,
-                isBlinking: state.isBlinking,
-                onStopSnakeGame: onStopSnakeGame
-            )
-
-            StudioWindowDragArea(
-                onChanged: onHeaderDragChanged,
-                onEnded: onHeaderDragEnded,
-                onClick: {
-                    if state.isSnakeGameActive {
-                        onWormClick()
-                    } else {
-                        onWormClick()
-                        onToggleWorkspace()
-                    }
-                },
-                onBuildContextMenu: onBuildContextMenu
-            )
-            .frame(width: max(24, localHit.width), height: max(24, localHit.height))
-            .offset(x: localHit.minX, y: localHit.minY)
-        }
-        .frame(width: panel.width, height: panel.height, alignment: .topLeading)
-    }
-
-    private var standardCapsuleBody: some View {
         let layout = state.containerLayout
-        let fallbackSize = CapsuleDockGeometry.capsuleSize(
-            edge: effectiveEdge,
-            sizePreset: appState.persisted.studioCapsuleSizePreset,
-            state: unreadCount > 0 ? .unread : (activeRuns.isEmpty ? .resting : .active),
-            unreadCount: unreadCount
-        )
+        let fallbackSize = CGSize(width: 132, height: 34)
         let capRect = layout?.capsuleLocalRect ?? CGRect(origin: .zero, size: fallbackSize)
 
-        return ZStack(alignment: .topLeading) {
+        ZStack(alignment: .topLeading) {
             capsuleBody(size: capRect.size)
                 .offset(x: capRect.minX, y: capRect.minY)
 
@@ -208,7 +77,7 @@ struct StudioTopPillView: View {
                     bundleID: bundleID(for: event),
                     unreadCount: unreadCount,
                     edge: effectiveEdge,
-                    material: appState.persisted.studioCapsuleMaterial,
+                    material: .brushedStrip,
                     sizePreset: appState.persisted.studioCapsuleSizePreset,
                     onVisit: { onVisitAlert(event) },
                     onMarkRead: { onMarkAlertRead(event) },
@@ -216,13 +85,19 @@ struct StudioTopPillView: View {
                 )
                 .offset(x: accRect.minX, y: accRect.minY)
                 .transition(.opacity)
-            } else if state.showsHoverSummary && state.isCapsuleHovered && state.isMinimized,
+            } else if !appState.isListenActive,
+                      let suggestion = appState.meetingDetector.pendingMeetingSuggestion,
                       let accRect = layout?.accessoryLocalRect {
-                hoverSummaryPill
-                    .frame(maxWidth: accRect.width, alignment: effectiveEdge == .right ? .trailing : .leading)
+                meetingSuggestionCard(suggestion)
+                    .frame(width: accRect.width, alignment: .leading)
                     .offset(x: accRect.minX, y: accRect.minY)
                     .transition(.opacity)
-                    .allowsHitTesting(false)
+            } else if state.showsHoverSummary && !appState.isListenActive,
+                      let accRect = layout?.accessoryLocalRect {
+                hoverQuickActionBar
+                    .frame(width: accRect.width, height: accRect.height)
+                    .offset(x: accRect.minX, y: accRect.minY)
+                    .transition(.opacity)
             }
         }
         .frame(
@@ -232,46 +107,91 @@ struct StudioTopPillView: View {
         )
     }
 
+    @ViewBuilder
     private func capsuleBody(size: CGSize) -> some View {
         let shape = dockedCapsuleShape(for: effectiveEdge)
-        let isTucked = state.isTucked && appState.persisted.studioCapsuleAutoTuck && !state.isCapsuleHovered && unreadCount == 0
 
-        return CapsuleCompanionAvatarView(
-            persona: appState.persisted.studioCapsulePersona,
-            mood: currentMood,
-            edge: effectiveEdge,
-            sizePreset: appState.persisted.studioCapsuleSizePreset,
-            motionLevel: appState.persisted.studioCapsuleMotionLevel,
-            customAvatar: appState.persisted.studioCapsuleCustomAvatar,
-            foreground: surfaceForeground,
-            surfaceBackground: surfaceBackgroundColor,
-            signalColor: paper.signal,
-            gazeOffset: state.gazeOffset,
-            isBlinking: state.isBlinking,
-            isTucked: isTucked,
-            activeCount: activeRuns.count,
-            unreadCount: unreadCount
-        )
-        .padding(.horizontal, effectiveEdge.isVerticalSide ? 2 : 6)
-        .padding(.vertical, effectiveEdge.isVerticalSide ? 5 : 2)
-        .frame(width: size.width, height: size.height)
-        .background {
-            switch appState.persisted.studioCapsuleMaterial {
-            case .brushedStrip:
-                shape.fill(paper.strip)
-            case .frostedGlass:
-                shape.fill(.ultraThinMaterial)
-                    .overlay(shape.fill(Color.black.opacity(0.32)))
-            case .adaptivePlate:
-                shape.fill(isDark ? paper.stripRaised : paper.plateTop)
+        Group {
+            if appState.isLiveQAActive, let coord = appState.standaloneListenCoordinator {
+                liveQAPillContent(coord)
+            } else if appState.isMeetingSummaryActive, let coord = appState.standaloneListenCoordinator {
+                meetingSummaryPillContent(coord)
+            } else if isTuckedVisual {
+                tuckedWhisperBar
+            } else {
+                idleOrAgentPillContent
             }
         }
-        .overlay(
-            shape.strokeBorder(borderStrokeColor, lineWidth: unreadCount > 0 ? 1.15 : 0.75)
-        )
-        .shadow(color: .black.opacity(isTucked ? 0.12 : 0.22), radius: isTucked ? 2 : 5, y: 1.5)
-        .opacity(capsuleOpacity)
+        .frame(width: size.width, height: size.height)
+        .background(shape.fill(darkPaper.strip))
+        .overlay(shape.strokeBorder(borderStrokeColor, lineWidth: unreadCount > 0 ? 1.1 : 0.75))
+        .shadow(color: .black.opacity(isTuckedVisual ? 0.14 : 0.28), radius: isTuckedVisual ? 3 : 8, y: 2)
         .contentShape(shape)
+        .background(
+            StudioWindowDragArea(
+                onChanged: onHeaderDragChanged,
+                onEnded: onHeaderDragEnded,
+                onClick: onToggleWorkspace,
+                onBuildContextMenu: onBuildContextMenu
+            )
+        )
+    }
+
+    private var tuckedWhisperBar: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(runningAgentCount > 0 ? darkPaper.chipSageInk : darkPaper.readoutDim.opacity(0.65))
+                .frame(width: 5, height: 5)
+            if !effectiveEdge.isVerticalSide {
+                Text("Tally")
+                    .font(.system(size: 10, weight: .medium, design: .serif))
+                    .foregroundStyle(darkPaper.readoutDim)
+            }
+        }
+    }
+
+    private var idleOrAgentPillContent: some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(
+                    unreadCount > 0
+                        ? darkPaper.signal
+                        : (runningAgentCount > 0 ? darkPaper.chipSageInk : darkPaper.readoutDim)
+                )
+                .frame(width: 7, height: 7)
+
+            if !effectiveEdge.isVerticalSide {
+                if unreadCount > 0 {
+                    Text("\(unreadCount) 待处理")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(darkPaper.readout)
+                    if let first = activePeekEvent ?? appState.totalUnreadCapsuleAlerts.first {
+                        Text(first.source)
+                            .font(.system(size: 11))
+                            .foregroundStyle(darkPaper.readoutDim)
+                            .lineLimit(1)
+                    }
+                } else if runningAgentCount > 0 {
+                    Text("\(runningAgentCount) 个 Agent 运行中")
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(darkPaper.readout)
+                        .lineLimit(1)
+                } else {
+                    Text("Tally")
+                        .font(.system(size: 12.5, weight: .medium, design: .serif))
+                        .foregroundStyle(darkPaper.readout)
+                    if appState.isStealthEnabled {
+                        Text("隐身")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(darkPaper.chipSageInk)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(darkPaper.chipSage, in: Capsule())
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
         .overlay(
             StudioWindowDragArea(
                 onChanged: onHeaderDragChanged,
@@ -280,60 +200,273 @@ struct StudioTopPillView: View {
                 onBuildContextMenu: onBuildContextMenu
             )
         )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(actionTitle)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityValue(appState.bots.readout)
-        .accessibilityHint("轻点查看，按住可拖动贴边，右键打开快捷菜单")
-        .accessibilityAction { onToggleWorkspace() }
-        .help(actionTitle)
     }
 
-    private var hoverSummaryPill: some View {
-        Text(actionTitle)
-            .font(.system(size: 11, weight: .medium))
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .foregroundStyle(surfaceForeground)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background {
-                let capsule = Capsule()
-                switch appState.persisted.studioCapsuleMaterial {
-                case .brushedStrip:
-                    capsule.fill(paper.strip)
-                case .frostedGlass:
-                    capsule.fill(.ultraThinMaterial).overlay(capsule.fill(Color.black.opacity(0.32)))
-                case .adaptivePlate:
-                    capsule.fill(isDark ? paper.stripRaised : paper.plateTop)
+    private func meetingSummaryPillContent(_ coord: ListenSessionCoordinator) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                appState.openActiveListenDrawer()
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(darkPaper.signal)
+                        .frame(width: 7, height: 7)
+                    Text("REC \(coord.elapsedClockText)")
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(darkPaper.readout)
+                    levelBars(level: max(coord.windowLevel, coord.micLevel), tint: darkPaper.signal)
                 }
             }
-            .overlay(Capsule().strokeBorder(borderStrokeColor, lineWidth: 0.75))
-            .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+            .buttonStyle(.plain)
+            .help("展开实时字幕与会议笔记")
+
+            Spacer(minLength: 2)
+
+            Button {
+                appState.appendListenHighlightAnchor()
+                highlightSavedFlash = true
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(1200))
+                    highlightSavedFlash = false
+                }
+            } label: {
+                Text(highlightSavedFlash ? "已标 ✓" : "标重点")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(darkPaper.readout)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(darkPaper.stripRaised, in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                appState.startDualLineListen(modeID: "interview")
+            } label: {
+                Text("切解答")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(darkPaper.readoutDim)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(darkPaper.stripRaised, in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                appState.stopAndSummarizeActiveListen()
+            } label: {
+                Text("结束总结")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(darkPaper.signal, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func liveQAPillContent(_ coord: ListenSessionCoordinator) -> some View {
+        HStack(spacing: 7) {
+            Button {
+                appState.openActiveListenDrawer()
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(darkPaper.chipSageInk)
+                        .frame(width: 7, height: 7)
+                    Text("实时解答")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(darkPaper.readout)
+                    if appState.isStealthEnabled {
+                        Text("隐身")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(darkPaper.chipSageInk)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(darkPaper.chipSage, in: Capsule())
+                    }
+                    Text(coord.elapsedClockText)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(darkPaper.readoutDim)
+                }
+            }
+            .buttonStyle(.plain)
+            .help("展开实时提词面板")
+
+            Spacer(minLength: 2)
+
+            Button {
+                appState.triggerActiveLiveQAAction(.answerNow)
+            } label: {
+                Text("帮我接话")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(darkPaper.strip)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(darkPaper.readout, in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                appState.triggerActiveLiveQAAction(.explainScreen)
+            } label: {
+                Text("看屏解惑")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(darkPaper.readout)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(darkPaper.stripRaised, in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                appState.triggerActiveLiveQAAction(.suggestFollowUp)
+            } label: {
+                Text("反问")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(darkPaper.readoutDim)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(darkPaper.stripRaised, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func levelBars(level: Float, tint: Color) -> some View {
+        let clamped = CGFloat(max(0.15, min(1.0, level * 2.4)))
+        return HStack(spacing: 2) {
+            Capsule().fill(tint.opacity(0.75)).frame(width: 2, height: max(4, 10 * clamped))
+            Capsule().fill(tint).frame(width: 2, height: max(5, 14 * clamped))
+            Capsule().fill(tint.opacity(0.85)).frame(width: 2, height: max(4, 11 * clamped))
+        }
+        .frame(height: 14)
+    }
+
+    private var hoverQuickActionBar: some View {
+        HStack(spacing: 6) {
+            quickPillButton("Agent", symbol: "terminal") {
+                onToggleWorkspace()
+            }
+            quickPillButton("会议总结", symbol: "waveform.and.mic") {
+                appState.startDualLineListen(modeID: "meeting")
+            }
+            quickPillButton("实时解答", symbol: "sparkles", prominent: true) {
+                appState.startDualLineListen(modeID: "interview")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(darkPaper.strip, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
+        .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+    }
+
+    private func quickPillButton(_ title: String, symbol: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(prominent ? darkPaper.strip : darkPaper.readout)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(prominent ? darkPaper.readout : darkPaper.stripRaised, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func meetingSuggestionCard(_ suggestion: MeetingQuickStartBanner) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(darkPaper.signal)
+                    .frame(width: 7, height: 7)
+                Text(suggestion.title)
+                    .font(.system(size: 12.5, weight: .semibold, design: .serif))
+                    .foregroundStyle(darkPaper.readout)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    appState.meetingDetector.dismissCurrentSuggestion()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(darkPaper.readoutDim)
+                }
+                .buttonStyle(.plain)
+            }
+            if !suggestion.subtitle.isEmpty {
+                Text(suggestion.subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(darkPaper.readoutDim)
+                    .lineLimit(1)
+            }
+            HStack(spacing: 7) {
+                Button("开启会议总结") {
+                    appState.startDualLineListen(modeID: "meeting", titleOverride: suggestion.meetingItem?.title)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(darkPaper.strip)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(darkPaper.readout, in: Capsule())
+
+                Button("实时解答") {
+                    appState.startDualLineListen(modeID: "interview", titleOverride: suggestion.meetingItem?.title)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(darkPaper.readout)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(darkPaper.stripRaised, in: Capsule())
+            }
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .background(darkPaper.strip, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(darkPaper.signal.opacity(0.5), lineWidth: 0.85)
+        )
+        .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
     }
 
     private func dockedCapsuleShape(for edge: CapsuleDockEdge) -> UnevenRoundedRectangle {
-        let r: CGFloat = 11
         switch edge {
         case .top:
-            return UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: r, bottomTrailingRadius: r, topTrailingRadius: 0, style: .continuous)
+            return UnevenRoundedRectangle(
+                cornerRadii: RectangleCornerRadii(topLeading: 6, bottomLeading: 18, bottomTrailing: 18, topTrailing: 6),
+                style: .continuous
+            )
         case .left:
-            return UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0, bottomTrailingRadius: r, topTrailingRadius: r, style: .continuous)
+            return UnevenRoundedRectangle(
+                cornerRadii: RectangleCornerRadii(topLeading: 5, bottomLeading: 5, bottomTrailing: 16, topTrailing: 16),
+                style: .continuous
+            )
         case .right:
-            return UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r, bottomTrailingRadius: 0, topTrailingRadius: 0, style: .continuous)
+            return UnevenRoundedRectangle(
+                cornerRadii: RectangleCornerRadii(topLeading: 16, bottomLeading: 16, bottomTrailing: 5, topTrailing: 5),
+                style: .continuous
+            )
         case .floating:
-            return UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r, bottomTrailingRadius: r, topTrailingRadius: r, style: .continuous)
+            return UnevenRoundedRectangle(
+                cornerRadii: RectangleCornerRadii(topLeading: 18, bottomLeading: 18, bottomTrailing: 18, topTrailing: 18),
+                style: .continuous
+            )
         }
     }
 
     private func bundleID(for event: ObservationEvent) -> String {
-        if let pinID = event.pinID,
-           let sessionBundle = appState.sessions.first(where: { $0.id == pinID })?.record.source.bundleID {
-            return sessionBundle
-        }
-        if let runBundle = appState.bots.runs.first(where: { $0.artifact.pending.contains { $0.id == event.id } })?.bundle {
-            return runBundle
-        }
-        return ""
+        guard let pinID = event.pinID,
+              let session = appState.sessions.first(where: { $0.id == pinID }) else { return "" }
+        return session.record.source.bundleID
     }
 }

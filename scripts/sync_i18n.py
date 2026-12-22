@@ -272,6 +272,19 @@ def _check_all() -> int:
                 if "openuu" in v.lower():
                     errors.append(f"Forbidden 'openuu' in {wjson}:{k}")
 
+    # Static leak guard: catch literal mobile i18n keys referenced in Kotlin/Swift that are missing from catalogs.
+    import re
+    for label, scan_root, ext, pat in [
+        ("android", ROOT / "apps/android/app/src/main/java", "kt", re.compile(r'\b(?:tr|L10n\.t)\("([a-z0-9_.-]+)"')),
+        ("ios", ROOT / "apps/ios/Sources", "swift", re.compile(r'l10n\.t\("([a-z0-9_.-]+)"')),
+    ]:
+        for src in scan_root.rglob(f"*.{ext}"):
+            txt = src.read_text(encoding="utf-8", errors="ignore")
+            for m in pat.finditer(txt):
+                key = m.group(1)
+                if "." in key and not key.endswith(".") and key not in mobile_expected:
+                    errors.append(f"{label} missing i18n key '{key}' in {src.relative_to(ROOT)}")
+
     if errors:
         for err in errors:
             print(f"[sync_i18n] ERROR: {err}", file=sys.stderr)

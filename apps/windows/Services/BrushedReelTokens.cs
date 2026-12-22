@@ -9,7 +9,11 @@ internal static class BrushedReelTokens
         Color PlateTop,
         Color PlateBottom,
         Color PlateMid,
+        Color Surface,
+        Color Bubble,
+        Color Well,
         Color EngraveDark,
+        Color HairlineSoft,
         Color EngraveLight,
         Color Strip,
         Color StripRaised,
@@ -23,85 +27,111 @@ internal static class BrushedReelTokens
         Color LedOff,
         Color Signal,
         Color KnobLow,
-        Color Sleeve);
+        Color Sleeve,
+        Color ChipButter,
+        Color ChipButterInk,
+        Color ChipSage,
+        Color ChipSageInk,
+        Color ChipMist,
+        Color ChipMistInk);
 
     internal static readonly Palette Light = new(
-        Color.FromArgb(255, 246, 248, 251),
-        Color.FromArgb(255, 237, 241, 246),
-        Color.FromArgb(255, 244, 246, 249),
-        Color.FromArgb(255, 220, 226, 236),
+        Color.FromArgb(255, 247, 245, 240),
+        Color.FromArgb(255, 239, 237, 232),
+        Color.FromArgb(255, 247, 245, 240),
         Color.FromArgb(255, 255, 255, 255),
-        Color.FromArgb(255, 17, 24, 39),
-        Color.FromArgb(255, 31, 41, 55),
-        Color.FromArgb(255, 51, 65, 85),
-        Color.FromArgb(255, 248, 250, 252),
-        Color.FromArgb(255, 148, 163, 184),
-        Color.FromArgb(255, 15, 23, 42),
-        Color.FromArgb(255, 71, 85, 105),
-        Color.FromArgb(255, 100, 116, 139),
-        Color.FromArgb(255, 148, 163, 184),
-        Color.FromArgb(255, 51, 65, 85),
-        Color.FromArgb(255, 239, 68, 68),
-        Color.FromArgb(255, 226, 232, 240),
-        Color.FromArgb(255, 203, 213, 225));
+        Color.FromArgb(255, 236, 234, 229),
+        Color.FromArgb(255, 239, 237, 232),
+        Color.FromArgb(255, 218, 215, 208),
+        Color.FromArgb(255, 230, 227, 221),
+        Color.FromArgb(255, 255, 255, 255),
+        Color.FromArgb(255, 22, 21, 19),
+        Color.FromArgb(255, 33, 31, 28),
+        Color.FromArgb(255, 58, 55, 51),
+        Color.FromArgb(255, 244, 242, 237),
+        Color.FromArgb(255, 157, 153, 146),
+        Color.FromArgb(255, 17, 17, 17),
+        Color.FromArgb(255, 43, 42, 39),
+        Color.FromArgb(255, 110, 108, 103),
+        Color.FromArgb(255, 163, 160, 154),
+        Color.FromArgb(255, 58, 55, 51),
+        Color.FromArgb(255, 217, 113, 78),
+        Color.FromArgb(255, 239, 237, 232),
+        Color.FromArgb(255, 207, 203, 195),
+        Color.FromArgb(255, 246, 225, 168),
+        Color.FromArgb(255, 122, 90, 18),
+        Color.FromArgb(255, 220, 229, 212),
+        Color.FromArgb(255, 63, 90, 56),
+        Color.FromArgb(255, 225, 226, 236),
+        Color.FromArgb(255, 69, 74, 107));
 
     internal static readonly Palette Dark = new(
-        Color.FromArgb(255, 17, 22, 32),
-        Color.FromArgb(255, 9, 12, 17),
-        Color.FromArgb(255, 13, 17, 23),
-        Color.FromArgb(255, 36, 44, 59),
-        Color.FromArgb(255, 27, 34, 48),
-        Color.FromArgb(255, 11, 15, 23),
-        Color.FromArgb(255, 22, 27, 38),
-        Color.FromArgb(255, 37, 46, 63),
-        Color.FromArgb(255, 248, 250, 252),
-        Color.FromArgb(255, 139, 151, 173),
-        Color.FromArgb(255, 241, 245, 249),
-        Color.FromArgb(255, 148, 163, 184),
-        Color.FromArgb(255, 123, 135, 155),
-        Color.FromArgb(255, 85, 97, 117),
-        Color.FromArgb(255, 35, 43, 58),
-        Color.FromArgb(255, 248, 113, 113),
-        Color.FromArgb(255, 30, 37, 52),
-        Color.FromArgb(255, 51, 65, 85));
+        Color.FromArgb(255, 22, 21, 19),
+        Color.FromArgb(255, 46, 44, 41),
+        Color.FromArgb(255, 22, 21, 19),
+        Color.FromArgb(255, 33, 31, 28),
+        Color.FromArgb(255, 43, 41, 38),
+        Color.FromArgb(255, 46, 44, 41),
+        Color.FromArgb(255, 58, 55, 51),
+        Color.FromArgb(255, 48, 45, 42),
+        Color.FromArgb(255, 43, 41, 38),
+        Color.FromArgb(255, 16, 15, 14),
+        Color.FromArgb(255, 33, 31, 28),
+        Color.FromArgb(255, 58, 55, 51),
+        Color.FromArgb(255, 244, 242, 237),
+        Color.FromArgb(255, 157, 153, 146),
+        Color.FromArgb(255, 244, 242, 237),
+        Color.FromArgb(255, 226, 223, 216),
+        Color.FromArgb(255, 157, 153, 146),
+        Color.FromArgb(255, 108, 105, 100),
+        Color.FromArgb(255, 58, 55, 51),
+        Color.FromArgb(255, 217, 113, 78),
+        Color.FromArgb(255, 46, 44, 41),
+        Color.FromArgb(255, 74, 70, 64),
+        Color.FromArgb(255, 74, 62, 30),
+        Color.FromArgb(255, 241, 213, 138),
+        Color.FromArgb(255, 47, 58, 43),
+        Color.FromArgb(255, 191, 211, 181),
+        Color.FromArgb(255, 46, 48, 64),
+        Color.FromArgb(255, 197, 200, 224));
 
-    internal const int Margin = 22;
-    internal const int StripPadding = 22;
+    internal const int Margin = 20;
+    internal const int StripPadding = 20;
     internal const int Knob = 44;
-    internal const int KnobGap = 30;
-    internal const int RowHeight = 68;
-    internal const int SectionGap = 28;
+    internal const int KnobGap = 24;
+    internal const int RowHeight = 64;
+    internal const int SectionGap = 26;
     internal const int Hairline = 1;
-    internal const int RowGap = 10;
-    internal const int RowPadding = 14;
-    internal const int CardPadding = 16;
+    internal const int RowGap = 12;
+    internal const int RowPadding = 16;
+    internal const int CardPadding = 20;
     internal const int SearchHeight = 44;
     internal const int ChipHeight = 44;
-    internal const int DockHeight = 72;
-    internal const int TimecodeHeroSize = 64;
-    internal const int TimecodeSize = 34;
-    internal const int PageTitleSize = 30;
+    internal const int DockHeight = 64;
+    internal const int TimecodeHeroSize = 52;
+    internal const int TimecodeSize = 32;
+    internal const int PageTitleSize = 34;
     internal const int RowTitleSize = 18;
-    internal const int BodySize = 16;
+    internal const int BodySize = 15;
     internal const int StripLabelSize = 13;
-    internal const int EngravedLabelSize = 12;
-    internal const int ChipDigitsSize = 13;
-    internal const int MicroSize = 10;
-    internal const int EngravedWordmarkSize = 44;
+    internal const int EngravedLabelSize = 13;
+    internal const int ChipDigitsSize = 12;
+    internal const int MicroSize = 11;
+    internal const int EngravedWordmarkSize = 36;
     internal const int ChipRadius = 6;
-    internal const int PlateRadius = 12;
+    internal const int PlateRadius = 20;
     internal const int StripRadius = 0;
-    internal const int CardRadius = 14;
-    internal const int PanelRadius = 14;
-    internal const int DockRadius = 0;
-    internal const int PageMargin = 22;
+    internal const int CardRadius = 24;
+    internal const int PanelRadius = 22;
+    internal const int DockRadius = 32;
+    internal const int PageMargin = 20;
     internal const int PromptSize = 18;
-    internal const int UserSize = 16;
-    internal const int ReplySize = 16;
-    internal const int ListSize = 16;
+    internal const int UserSize = 15;
+    internal const int ReplySize = 15;
+    internal const int ListSize = 15;
     internal const int CompactSize = 44;
     internal const int TouchSize = 44;
-    internal const double PressScale = 0.99;
+    internal const double PressScale = 0.98;
     internal const int IdleWidth = 152;
     internal const int ActiveWidth = 184;
     internal const int CapsuleHeight = 36;
@@ -109,7 +139,7 @@ internal static class BrushedReelTokens
     internal const int WorkbenchHeight = 554;
     internal const int ExpandedHeight = 680;
     internal const int SnapDistance = 48;
-    internal const int ScreenMs = 140;
+    internal const int ScreenMs = 180;
     internal const int RackCollapseDelayMs = 600;
     internal const int LaunchMs = 2200;
     internal const int LaunchFadeMs = 250;

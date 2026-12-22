@@ -20,6 +20,7 @@ public partial class App : System.Windows.Application
     private ListenEngine? _listenEngine;
     private RemoteHostController? _remoteHost;
     private PinWindowManager? _pinManager;
+    private CloudAccountService? _cloudAccount;
     private TrayIconService? _trayIcon;
     private GlobalHotkeyService? _hotkeys;
     private AgentHookPipeServer? _hookPipeServer;
@@ -116,6 +117,23 @@ public partial class App : System.Windows.Application
         _watchEngine.BindListen(_listenEngine);
         _watchEngine.PinClosed += _listenEngine.ForgetClosedPin;
         _remoteHost = new RemoteHostController(_settings, _watchEngine, _listenEngine);
+        _cloudAccount = new CloudAccountService(_secrets);
+        _cloudAccount.DeviceRegistrationProvider = () => new CloudDeviceRegistration(
+            DeviceId: string.IsNullOrEmpty(_remoteHost.DeviceId) ? $"win-{Environment.MachineName}" : _remoteHost.DeviceId,
+            EndpointId: _remoteHost.EndpointId,
+            DeviceCode: _remoteHost.DeviceCode,
+            DeviceName: Environment.MachineName,
+            Platform: "windows",
+            DeviceRole: "host",
+            AppVersion: UpdateService.CurrentVersion,
+            LanHint: _remoteHost.LanIp,
+            TailscaleIp: DingPinTransportBridge.GetTailscaleAddress());
+        _cloudAccount.CloudAuthContextUpdated += (cloudUrl, accessToken) =>
+            _remoteHost?.ApplyCloudAuthContext(cloudUrl, accessToken);
+        _cloudAccount.RelayTokenUpdated += token => _remoteHost?.ApplyCloudRelayAuth(token);
+        if (_cloudAccount.IsAuthenticated)
+            _remoteHost?.ApplyCloudAuthContext(_cloudAccount.Config.NormalizedCloudUrl, _cloudAccount.CurrentAccessToken);
+        _cloudAccount.StartBackgroundLifecycle();
         _watchEngine.RemotePresenceProvider = () => (_remoteHost?.IsClientConnected == true, _remoteHost?.DeviceCode ?? "");
         _hookPipeServer = new AgentHookPipeServer(raw => _watchEngine?.ReceiveAgentHookEvent(raw));
         if (_settings.Current.AgentHooks.Enabled && _settings.Current.AgentHooks.AutoInstallDetectedAgents)
@@ -150,7 +168,7 @@ public partial class App : System.Windows.Application
         });
         _trayIcon.QuitRequested += () => Dispatcher.BeginInvoke(ShutdownApp);
 
-        _mainWindow = new MainWindow(_settings, _secrets, _watchEngine, _listenEngine, _remoteHost, _pinManager);
+        _mainWindow = new MainWindow(_settings, _secrets, _watchEngine, _listenEngine, _remoteHost, _pinManager, _cloudAccount);
         _pinManager.BindWorkspace(_mainWindow);
         _mainWindow.UpdateCheckCompleted += StartRemoteHostIfAllowed;
         _pinManager.BotRequested += id => Dispatcher.BeginInvoke(() =>
@@ -189,7 +207,7 @@ public partial class App : System.Windows.Application
         _hotkeys.PinRequested += () => Dispatcher.BeginInvoke(() =>
         {
             ShowMainWindow();
-            _mainWindow?.TriggerQuickPinPicker();
+            _mainWindow?.NavigateToBots();
         });
         _hotkeys.ClotheslineToggled += () => Dispatcher.BeginInvoke(() =>
         {

@@ -1,9 +1,11 @@
 import Foundation
 import IOKit.pwr_mgt
 
-/// Prevents macOS display sleep and idle system sleep using IOKit power assertions (like `caffeinate -d`).
+/// Prevents macOS display sleep, idle system sleep, App Nap, timer coalescing, and Wi-Fi / E-core
+/// scheduling throttling during an active Tally remote streaming session.
 final class SleepPreventer: @unchecked Sendable {
     private var assertionID: IOPMAssertionID = 0
+    private var latencyActivity: NSObjectProtocol?
     private var isActive = false
 
     func setEnabled(_ enabled: Bool) {
@@ -16,19 +18,32 @@ final class SleepPreventer: @unchecked Sendable {
                 reason,
                 &assertionID
             )
-            isActive = (status == kIOReturnSuccess)
+            // Keep screen capture, VideoToolbox hardware encoding, and QUIC UDP sockets on P-cores
+            // with zero App Nap or timer coalescing jitter (same scheduling class as Parsec/Sunshine).
+            latencyActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .latencyCritical],
+                reason: "Active Tally low-latency remote streaming session"
+            )
+            isActive = (status == kIOReturnSuccess) || (latencyActivity != nil)
         } else {
-            if isActive {
+            if assertionID != 0 {
                 IOPMAssertionRelease(assertionID)
                 assertionID = 0
-                isActive = false
             }
+            if let token = latencyActivity {
+                ProcessInfo.processInfo.endActivity(token)
+                latencyActivity = nil
+            }
+            isActive = false
         }
     }
 
     deinit {
-        if isActive {
+        if assertionID != 0 {
             IOPMAssertionRelease(assertionID)
+        }
+        if let token = latencyActivity {
+            ProcessInfo.processInfo.endActivity(token)
         }
     }
 }

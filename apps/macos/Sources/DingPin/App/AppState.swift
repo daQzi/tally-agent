@@ -122,6 +122,7 @@ public final class AppState {
 
     // M4 Smart Listen & Local Knowledge Copilot services
     public let keychainStore = KeychainSecretStore()
+    public let cloudAccount: CloudAccountManager
     public let localONNXManager: LocalONNXModelManager
     let reasoningRouter = ReasoningRouter()
     public let sparkleUpdater = SparkleUpdaterCoordinator()
@@ -141,6 +142,7 @@ public final class AppState {
     public init() {
         LegacyDataMigrator.migrateApplicationSupportIfNeeded()
         self.snapStore = AutoSnapDiskStore()
+        self.cloudAccount = CloudAccountManager(secretStore: keychainStore)
         self.localONNXManager = LocalONNXModelManager()
 
         let stateURL = CoalescedStore<PersistedAppState>.defaultStateFileURL()
@@ -253,6 +255,7 @@ public final class AppState {
         }
 
         wireSubcontrollers()
+        wireCloudAccountLifecycle()
         refreshDockActivationPolicy()
 
         if isSmokeTestLaunch {
@@ -329,18 +332,12 @@ public final class AppState {
         }
         BotQuickPanel.shared.close()
 
-        if persisted.notchHUDEnabled {
-            refreshSpatialHUDs()
-        }
-
         refreshCalendarConfig()
         agentHooks.start()
-        restoreSavedPinsOnLaunch()
         refreshWatchListenKeepAwake()
 
-        if !studioDrawerState.isVisible {
-            showStudioCapsuleCollapsed()
-        }
+        // Launch the unified desktop Capsule at startup (no watch/pin window required).
+        showStudioCapsuleCollapsed()
 
         startRemoteHostOnLaunchIfEnabled()
         if !persisted.openHomeOnLaunch && launchUpdate == nil && !homeWindowController.isOpen {
@@ -402,6 +399,7 @@ public final class AppState {
         replayPanelController.close()
         localONNXManager.cancelActiveDownload()
         agentHooks.stop()
+        cloudAccount.stopBackgroundLifecycle()
         bots.stopAll()
         Task { await PiRuntime.shutdownPool() }
         standaloneListenCoordinator?.closeSession()
@@ -684,19 +682,17 @@ public final class AppState {
     public func handleHotkeyAction(_ action: HotkeyAction) {
         switch action {
         case .pinPicker:
-            chooseBotWindow { self.bots.present($0) }
-        case .gridAlign:
-            alignGrid()
+            openMainHome(section: .bots)
+        case .gridAlign, .toggleEdgeDock:
+            break
         case .toggleVisibility:
-            toggleAllVisibility()
+            toggleCapsuleVisibility()
         case .toggleStealth:
             toggleStealth()
-        case .toggleEdgeDock:
-            toggleDockAllPins()
         case .toggleListenHUD:
-            toggleStandaloneListenHUD()
+            toggleDualLineListen(modeID: "meeting")
         case .toggleClothesline:
-            toggleClotheslineVisibility()
+            toggleDualLineListen(modeID: "interview")
         }
     }
 
@@ -1606,7 +1602,13 @@ public final class AppState {
         schedulePersist()
     }
     private func applyHotkeys() {
-        hotkeyConflicts = hotkeyManager.applyBindings(hotkeyBindings)
+        var activeOnly: [HotkeyAction: HotkeyBinding] = [:]
+        for action in HotkeyAction.activeShortcutCases {
+            if let binding = hotkeyBindings[action] {
+                activeOnly[action] = binding
+            }
+        }
+        hotkeyConflicts = hotkeyManager.applyBindings(activeOnly)
     }
 
     public func refreshLaunchAtLoginStatus() {
@@ -1756,24 +1758,11 @@ public final class AppState {
             state: studioDrawerState,
             stealthEnabled: isStealthEnabled
         )
-        created.onCapsuleGeometryChanged = { [weak self] frame in
-            self?.clotheslineController.updateCapsule(frame: frame)
-        }
         created.onDockAnchorChanged = { [weak self] anchor in
             guard let self else { return }
             self.persisted.studioCapsuleDockAnchor = anchor
             self.schedulePersist()
         }
-        let coordinator = capsuleWormCoordinator ?? CapsuleWormCoordinator(appState: self)
-        capsuleWormCoordinator = coordinator
-        created.onWormClick = { [weak coordinator] in coordinator?.handleWormClicked() }
-        created.onStopSnakeGame = { [weak coordinator] in coordinator?.stopSnakeGame() }
-        created.onToggleWormPatrol = { [weak coordinator] in coordinator?.togglePatrolEnabled() }
-        created.onTriggerWormEatRound = { [weak coordinator] in coordinator?.triggerEatRoundNow() }
-        created.onToggleSnakeGame = { [weak coordinator] in coordinator?.toggleSnakeGame() }
-        created.onWormInteractionInterrupt = { [weak coordinator] in coordinator?.handleUserInteractedWithCapsule() }
-        created.onNewAlertArrived = { [weak coordinator] pinID in coordinator?.handleNewAlert(for: pinID) }
-        coordinator.bind(studioDrawer: created, clotheslineController: clotheslineController)
         studioDrawer = created
         return created
     }
@@ -1793,7 +1782,100 @@ public final class AppState {
         drawer.relayoutCollapsedFrame(animated: false)
         drawer.syncAlertsAndLayout()
         drawer.orderFrontRegardless()
-        capsuleWormCoordinator?.refreshConfiguration()
+    }
+
+    public func ensureCapsuleVisibleForAlert() {
+        guard !isSmokeTestLaunch else { return }
+        if !studioDrawerState.isVisible || studioDrawer == nil {
+            showStudioCapsuleCollapsed()
+        } else {
+            studioDrawer?.orderFrontRegardless()
+        }
+    }
+
+    public func toggleCapsuleVisibility() {
+        if studioDrawerState.isVisible {
+            studioDrawer?.close()
+        } else {
+            showStudioCapsuleCollapsed()
+        }
+    }
+
+    public var activeListenCoordinator: ListenSessionCoordinator? {
+        if let standalone = standaloneListenCoordinator, standalone.isListening || standalone.isStarting {
+            return standalone
+        }
+        return standaloneListenCoordinator
+    }
+
+    public var isListenActive: Bool {
+        standaloneListenCoordinator?.isListening == true || standaloneListenCoordinator?.isStarting == true
+    }
+
+    public var isLiveQAActive: Bool {
+        isListenActive && standaloneListenCoordinator?.activeMode.id == "interview"
+    }
+
+    public var isMeetingSummaryActive: Bool {
+        isListenActive && standaloneListenCoordinator?.activeMode.id != "interview"
+    }
+
+    public func toggleDualLineListen(modeID: String) {
+        if let coordinator = standaloneListenCoordinator,
+           coordinator.isListening,
+           coordinator.activeMode.id == modeID {
+            if let drawer = listenHubDrawer, drawer.isVisible, !drawer.isMinimized {
+                drawer.setMinimized(true)
+            } else {
+                openActiveListenDrawer()
+            }
+            return
+        }
+        startDualLineListen(modeID: modeID)
+    }
+
+    public func openActiveListenDrawer() {
+        guard let coordinator = standaloneListenCoordinator else { return }
+        let drawer = ensureListenHubDrawer(fallbackCoordinator: coordinator, placement: .topCenter)
+        drawer.setStealthEnabled(persisted.listenConfig.stealthShareHidden || isStealthEnabled)
+        if drawer.isMinimized {
+            drawer.setMinimized(false)
+        }
+        drawer.orderFrontRegardless()
+        listenHubStore.isDrawerVisible = true
+        syncListenPanelBadges()
+    }
+
+    public func appendListenHighlightAnchor() {
+        guard let coordinator = standaloneListenCoordinator else { return }
+        let stamp = coordinator.elapsedClockText
+        let latestLine = coordinator.entries.last?.text ?? coordinator.displayedWindowPartial?.text ?? ""
+        let excerpt = latestLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entry = excerpt.isEmpty
+            ? "[\(stamp)] ★ 重点标记"
+            : "[\(stamp)] ★ \(String(excerpt.prefix(80)))"
+        if coordinator.userNotepadText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            coordinator.userNotepadText = entry
+        } else {
+            coordinator.userNotepadText += "\n" + entry
+        }
+        studioDrawer?.relayoutCollapsedFrame(animated: false)
+    }
+
+    public func stopAndSummarizeActiveListen() {
+        guard let coordinator = standaloneListenCoordinator else { return }
+        openActiveListenDrawer()
+        coordinator.stopAndSummarize()
+        studioDrawer?.relayoutCollapsedFrame(animated: true)
+    }
+
+    public func triggerActiveLiveQAAction(_ action: ListenQuickActionKind) {
+        guard let coordinator = standaloneListenCoordinator else {
+            startDualLineListen(modeID: "interview")
+            return
+        }
+        openActiveListenDrawer()
+        coordinator.triggerQuickAction(action)
     }
 
     public func openStudioChatTab(for pinID: UUID) {
@@ -1817,8 +1899,7 @@ public final class AppState {
     }
 
     public func toggleStandaloneListenHUD() {
-        if let run = bots.runs.first(where: { $0.profile.audio }) { bots.open(run.id) }
-        else { bots.compose(template: "meeting") }
+        toggleDualLineListen(modeID: "meeting")
     }
 
     public func closeStandaloneListenDrawer() {
@@ -2026,6 +2107,18 @@ public final class AppState {
             self.persisted.localAICallCount += 1
             self.schedulePersist()
         }
+        created.cloudManagedAIConfigProvider = { [weak self] in
+            guard let self,
+                  self.cloudAccount.isFeatureEnabled,
+                  self.cloudAccount.isAuthenticated
+            else { return nil }
+            let token = self.cloudAccount.currentAccessTokenSnapshot()
+            guard !token.isEmpty else { return nil }
+            return (baseURL: self.cloudAccount.managedAIBaseURL, apiKey: token)
+        }
+        created.onTeleprompterEvent = { [weak self] event in
+            self?.companionController?.pushLiveQATeleprompter(event)
+        }
         created.onUtterance = { [weak self] entry in
             guard let self, let session = self.sessions.first(where: { $0.id == pinID }) else { return }
             self.receiveSpeech(entry, in: session)
@@ -2186,8 +2279,124 @@ public final class AppState {
 
     public func testListenConnection() async -> (ok: Bool, message: String) {
         persistNow()
-        let key = resolvedOpenAIAPIKey(presetID: persisted.listenConfig.aiProviderPresetID)
-        return await reasoningRouter.testConnection(config: persisted.listenConfig, apiKey: key)
+        let (cfg, key) = effectiveOpenAIConfigAndKey()
+        return await reasoningRouter.testConnection(config: cfg, apiKey: key)
+    }
+
+    public func effectiveOpenAIConfigAndKey() -> (ListenSettingsConfig, String) {
+        var cfg = persisted.listenConfig
+        if cfg.preferredProvider == .openAICompatible,
+           cfg.useTallyCloudManagedAI,
+           cloudAccount.isFeatureEnabled,
+           cloudAccount.isAuthenticated {
+            let token = cloudAccount.currentAccessTokenSnapshot()
+            if !token.isEmpty {
+                cfg.openAIBaseURL = cloudAccount.managedAIBaseURL
+                return (cfg, token)
+            }
+        }
+        return (cfg, resolvedOpenAIAPIKey(presetID: cfg.aiProviderPresetID))
+    }
+
+    private func wireCloudAccountLifecycle() {
+        cloudAccount.deviceRegistrationProvider = { [weak self] in
+            let controller = self?.companionController
+            let hostName = Host.current().localizedName ?? "Tally Mac"
+            let deviceID = controller?.currentHostDeviceID ?? "mac-\(hostName)"
+            let endpointID = controller?.currentHostEndpointID ?? ""
+            let deviceCode = controller?.openuuDeviceCode ?? ""
+            let lanIP = controller?.availableAddresses.first?.ip ?? ""
+            return CloudDeviceRegistration(
+                deviceID: deviceID,
+                endpointID: endpointID,
+                deviceCode: deviceCode,
+                deviceName: hostName,
+                platform: "macos",
+                deviceRole: "host",
+                appVersion: AppUpdateChecker.currentVersion,
+                lanHint: lanIP,
+                tailscaleIP: controller?.tailscaleAddress ?? ""
+            )
+        }
+        cloudAccount.onCloudAuthContextUpdated = { [weak self] cloudURL, token in
+            guard let self else { return }
+            self.companionController?.applyCloudAuthContext(cloudURL: cloudURL, accessToken: token)
+            if self.cloudAccount.isAuthenticated {
+                self.agentHooks.rescanIfNeeded()
+                self.showStudioCapsuleCollapsed()
+            }
+        }
+        cloudAccount.onRelayTokenUpdated = { [weak self] token in
+            guard let self else { return }
+            self.companionController?.applyCloudRelayAuth(token)
+        }
+        if cloudAccount.isAuthenticated {
+            companionController?.applyCloudAuthContext(
+                cloudURL: cloudAccount.config.cloudURL,
+                accessToken: cloudAccount.currentAccessTokenSnapshot()
+            )
+        }
+        agentHooks.onSessionsChanged = { [weak self] in
+            self?.companionController?.pushAgentHooksFeed()
+        }
+        cloudAccount.startBackgroundLifecycle()
+    }
+
+    public func startDualLineListen(modeID: String, titleOverride: String? = nil) {
+        guard let store = knowledgeStore ?? (try? LocalKnowledgeFTSStore(inMemory: true)) else { return }
+        let coordinator: ListenSessionCoordinator
+        if let existing = standaloneListenCoordinator {
+            coordinator = existing
+        } else {
+            let df = DateFormatter()
+            df.dateFormat = "HH:mm"
+            let label = modeID == "interview" ? "实时解答" : "会议总结"
+            let created = makeConfiguredListenCoordinator(
+                pinID: standaloneListenPinID,
+                isStandalone: true,
+                windowTitle: titleOverride ?? "\(label) · \(df.string(from: Date()))",
+                appName: label,
+                bundleID: "",
+                captureController: nil,
+                store: store
+            )
+            standaloneListenCoordinator = created
+            coordinator = created
+        }
+        let targetPreset = persisted.listenConfig.resolvedMode(id: modeID)
+        coordinator.selectMode(targetPreset)
+        if modeID == "interview" && persisted.listenConfig.stealthShareHidden && !isStealthEnabled {
+            setStealthEnabled(true)
+        }
+        if let titleOverride, !titleOverride.isEmpty {
+            coordinator.windowTitle = titleOverride
+        }
+        meetingDetector.dismissCurrentSuggestion()
+        listenHubStore.upsert(
+            pinID: coordinator.pinID,
+            isStandalone: true,
+            appName: targetPreset.name,
+            title: coordinator.windowTitle,
+            coordinator: coordinator
+        )
+        listenHubStore.select(pinID: coordinator.pinID)
+        showStudioCapsuleCollapsed()
+        let drawer = ensureListenHubDrawer(fallbackCoordinator: coordinator, placement: .topCenter)
+        drawer.setStealthEnabled(persisted.listenConfig.stealthShareHidden || isStealthEnabled)
+        if modeID == "interview" {
+            if drawer.isMinimized { drawer.setMinimized(false) }
+            drawer.orderFrontRegardless()
+            listenHubStore.isDrawerVisible = true
+        } else {
+            // Meeting summary starts quietly inside the top Capsule; user can expand transcript anytime.
+            drawer.orderOut(nil)
+            listenHubStore.isDrawerVisible = false
+        }
+        if !coordinator.isListening && !coordinator.isStarting {
+            coordinator.toggleListening()
+        }
+        syncListenPanelBadges()
+        studioDrawer?.relayoutCollapsedFrame(animated: true)
     }
 
     public func isAppleIntelligenceReady() -> Bool {
@@ -2874,67 +3083,8 @@ public final class AppState {
     }
 
     public func refreshSpatialHUDs() {
-        let alerts = Dictionary(grouping: bots.unread, by: \.pinID)
-        var counts: [UUID: Int] = [:]
-        for session in sessions {
-            let run = bots.current(session.id)
-            let pending = alerts[session.id] ?? []
-            let ids = Set(pending.map { "wr-" + $0.id.uuidString })
-            let unread = watchHubStore.entries.first { $0.id == session.id }?.unreadIDs ?? []
-            counts[session.id] = ids.union(unread).count
-            session.panel.updateBot(run, count: pending.count)
-        }
-        let notchItems: [NotchWatchItem] = sessions.map { session in
-            let latestSnapURL = snapStore.snapshots(for: session.id).first.map { snapStore.imageURL(for: $0) }
-            let subtitle = bots.current(session.id)?.status ?? session.latestAlert?.headline ?? session.kpiReading?.displayText ?? statusLabel(for: session.captureState)
-            return NotchWatchItem(
-                id: session.id,
-                title: displayTitle(for: session),
-                subtitle: subtitle,
-                severity: session.latestAlert?.severity,
-                latestSnapshotURL: latestSnapURL
-            )
-        }
-
-        notchHUDController.update(
-            items: notchItems,
-            enabled: persisted.notchHUDEnabled,
-            stealthEnabled: isStealthEnabled
-        )
-
-        let clotheslineItems: [ClotheslinePinItem] = sessions
-            .filter { session in
-                let activeRun = bots.current(session.id)
-                let hasBot = activeRun != nil && activeRun?.finishing != true
-                return (session.record.displayMode == .clothesline && !session.record.backgroundAppWindow) || hasBot
-            }
-            .map { session in
-                let activeRun = bots.current(session.id)
-                let liveRun = (activeRun?.finishing == true) ? nil : activeRun
-                let badge: ClotheslineBotBadge = liveRun.map {
-                    $0.paused ? .paused : ($0.profile.audio ? .listening : .watching)
-                } ?? .none
-                return ClotheslinePinItem(
-                    id: session.id,
-                    title: displayTitle(for: session),
-                    appName: session.record.source.appName,
-                    bundleID: session.record.source.bundleID,
-                    unreadAlertCount: counts[session.id] ?? 0,
-                    isFrozen: session.isFrozen,
-                    isPrivacyMasked: session.record.privacyMask.isEnabled,
-                    controller: session.controller,
-                    sourcePID: session.controller.currentTargetPID(),
-                    isAlertHighlighted: (counts[session.id] ?? 0) > 0,
-                    activity: liveRun?.status ?? "",
-                    analyzing: session.workspace.analyzing,
-                    summary: session.workspace.lastConclusion.components(separatedBy: "\n").first ?? "",
-                    customT: session.record.clotheslinePositionT,
-                    botRunID: liveRun?.id,
-                    botBadge: badge,
-                    isObservationOnly: session.record.backgroundAppWindow
-                )
-            }
-        clotheslineController.updateItems(clotheslineItems)
+        notchHUDController.teardown()
+        clotheslineController.updateItems([])
         BotQuickPanel.shared.close()
         if Bundle.main.bundleURL.pathExtension == "app" {
             let unreadTotal = totalUnreadCapsuleCount
@@ -3488,8 +3638,7 @@ public final class AppState {
 
     public func startMeetingListen(for meeting: CalendarMeetingItem?) {
         meetingDetector.dismissCurrentSuggestion()
-        bots.compose(template: "meeting")
-        if let meeting { bots.composeText = "记录「" + meeting.title + "」的决定、负责人和日期，附上关键画面。" }
+        startDualLineListen(modeID: "meeting", titleOverride: meeting?.title)
     }
 
     func readMinimizedAXText(for pin: PinSession) -> String? {

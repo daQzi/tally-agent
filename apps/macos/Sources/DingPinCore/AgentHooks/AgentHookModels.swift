@@ -282,6 +282,7 @@ public struct AgentSessionSnapshot: Identifiable, Sendable, Equatable {
     public var matchedPinID: UUID?
     public var matchedWindowID: UInt32?
     public var matchedPID: Int32?
+    public var ancestorPIDs: [Int32]
     public var updatedAt: Date
     public var lastAlertAt: Date?
 
@@ -297,6 +298,7 @@ public struct AgentSessionSnapshot: Identifiable, Sendable, Equatable {
         matchedPinID: UUID? = nil,
         matchedWindowID: UInt32? = nil,
         matchedPID: Int32? = nil,
+        ancestorPIDs: [Int32] = [],
         updatedAt: Date = Date(),
         lastAlertAt: Date? = nil
     ) {
@@ -311,8 +313,218 @@ public struct AgentSessionSnapshot: Identifiable, Sendable, Equatable {
         self.matchedPinID = matchedPinID
         self.matchedWindowID = matchedWindowID
         self.matchedPID = matchedPID
+        self.ancestorPIDs = ancestorPIDs
         self.updatedAt = updatedAt
         self.lastAlertAt = lastAlertAt
+    }
+}
+
+/// Pure, unit-testable target resolution for jumping back to the GUI app/window behind an Agent Hook.
+public enum AgentWindowTargetResolver {
+    public struct RunningAppCandidate: Sendable, Equatable {
+        public let pid: Int32
+        public let bundleID: String
+        public let appName: String
+        public let isRegularApp: Bool
+
+        public init(pid: Int32, bundleID: String, appName: String, isRegularApp: Bool) {
+            self.pid = pid
+            self.bundleID = bundleID
+            self.appName = appName
+            self.isRegularApp = isRegularApp
+        }
+    }
+
+    public struct WindowCandidate: Sendable, Equatable {
+        public let pid: Int32
+        public let windowID: UInt32
+        public let title: String
+        public let bundleID: String
+        public let appName: String
+
+        public init(pid: Int32, windowID: UInt32, title: String, bundleID: String, appName: String) {
+            self.pid = pid
+            self.windowID = windowID
+            self.title = title
+            self.bundleID = bundleID
+            self.appName = appName
+        }
+    }
+
+    public struct ResolvedTarget: Sendable, Equatable {
+        public let pid: Int32
+        public let windowID: UInt32?
+
+        public init(pid: Int32, windowID: UInt32?) {
+            self.pid = pid
+            self.windowID = windowID
+        }
+    }
+
+    public static func isDirectAgentApp(bundleID: String, appName: String, agent: AgentKind) -> Bool {
+        let b = bundleID.lowercased()
+        let n = appName.lowercased()
+        let hay = "\(b) \(n)"
+        switch agent {
+        case .antigravity:
+            if b.contains("manager") || n.contains("manager") {
+                return false
+            }
+            return b == "com.google.antigravity" || hay.contains("antigravity")
+        case .cursor:
+            return hay.contains("cursor")
+        case .windsurf:
+            return hay.contains("windsurf") || hay.contains("codeium")
+        case .trae:
+            return hay.contains("trae")
+        case .kiro:
+            return hay.contains("kiro")
+        case .codex:
+            return hay.contains("codex") || hay.contains("aperitif")
+        case .workBuddy:
+            return hay.contains("workbuddy") || hay.contains("codebuddy")
+        case .deepSeekHarness:
+            return hay.contains("deepseek") || hay.contains("dsh")
+        case .cline:
+            return hay.contains("cline")
+        case .qwenCode:
+            return hay.contains("qwen")
+        case .iFlow:
+            return hay.contains("iflow")
+        case .augment:
+            return hay.contains("augment")
+        case .claudeCode:
+            return hay.contains("claude")
+        default:
+            return false
+        }
+    }
+
+    public static func isLikelyAgentContainer(bundleID: String, appName: String, agent: AgentKind) -> Bool {
+        if isDirectAgentApp(bundleID: bundleID, appName: appName, agent: agent) {
+            return true
+        }
+        let hay = "\(bundleID) \(appName)".lowercased()
+        let containers = [
+            "terminal", "iterm", "ghostty", "wezterm", "alacritty", "kitty", "warp",
+            "tabby", "hyper", "rio", "cmux", "vscode", "code", "zed", "fleet",
+            "cursor", "windsurf", "trae", "kiro", "droid", "factory", "codex",
+            "claude", "workbuddy", "codebuddy", "deepseek", "dsh", "cline", "qwen",
+            "iflow", "augment", "antigravity", "chatgpt", "orca", "xcode", "idea"
+        ]
+        return containers.contains { hay.contains($0) }
+    }
+
+    /// Picks the nearest living GUI process in `candidatePIDs` (preferring `.regular` GUI apps over headless helpers/shells).
+    public static func resolveGUIProcessID(
+        candidatePIDs: [Int32],
+        runningApps: [RunningAppCandidate],
+        windowOwnerPIDs: Set<Int32> = []
+    ) -> Int32? {
+        let appsByPID = Dictionary(uniqueKeysWithValues: runningApps.map { ($0.pid, $0) })
+        for pid in candidatePIDs where pid > 0 {
+            if let app = appsByPID[pid], app.isRegularApp {
+                return pid
+            }
+        }
+        for pid in candidatePIDs where pid > 0 {
+            if windowOwnerPIDs.contains(pid) {
+                return pid
+            }
+        }
+        return nil
+    }
+
+    /// Resolves the best `(pid, windowID?)` to activate for an agent session.
+    public static func resolveTarget(
+        agent: AgentKind,
+        projectName: String,
+        cwd: String,
+        matchedPID: Int32?,
+        ancestorPIDs: [Int32],
+        matchedWindowID: UInt32?,
+        runningApps: [RunningAppCandidate],
+        windows: [WindowCandidate]
+    ) -> ResolvedTarget? {
+        let titleKeywords = buildTitleKeywords(projectName: projectName, cwd: cwd)
+        let regularApps = runningApps.filter(\.isRegularApp)
+        let windowOwners = Set(windows.map(\.pid))
+
+        // 1. Exact previously-matched window ID if still alive.
+        if let wid = matchedWindowID, wid != 0,
+           let exact = windows.first(where: { $0.windowID == wid }) {
+            return ResolvedTarget(pid: exact.pid, windowID: exact.windowID)
+        }
+
+        // 2. Nearest regular GUI app (or window owner) along matchedPID + ancestorPIDs.
+        let orderedPIDs = ([matchedPID].compactMap { $0 } + ancestorPIDs).filter { $0 > 0 }
+        if let guiPID = resolveGUIProcessID(
+            candidatePIDs: orderedPIDs,
+            runningApps: runningApps,
+            windowOwnerPIDs: windowOwners
+        ) {
+            let pidWindows = windows.filter { $0.pid == guiPID }
+            if let titleHit = bestTitleMatch(in: pidWindows, keywords: titleKeywords) {
+                return ResolvedTarget(pid: guiPID, windowID: titleHit.windowID)
+            }
+            return ResolvedTarget(pid: guiPID, windowID: pidWindows.first?.windowID)
+        }
+
+        // 3. Direct running GUI app for this AgentKind (e.g. Antigravity.app, Cursor.app, ChatGPT/Codex).
+        let directApps = regularApps.filter { isDirectAgentApp(bundleID: $0.bundleID, appName: $0.appName, agent: agent) }
+        if !directApps.isEmpty {
+            let directPIDs = Set(directApps.map(\.pid))
+            let directWindows = windows.filter { directPIDs.contains($0.pid) }
+            if let titleHit = bestTitleMatch(in: directWindows, keywords: titleKeywords) {
+                return ResolvedTarget(pid: titleHit.pid, windowID: titleHit.windowID)
+            }
+            if let firstWin = directWindows.first {
+                return ResolvedTarget(pid: firstWin.pid, windowID: firstWin.windowID)
+            }
+            return ResolvedTarget(pid: directApps[0].pid, windowID: nil)
+        }
+
+        // 4. Container terminal / IDE window whose title matches the project or cwd basename.
+        if !titleKeywords.isEmpty {
+            let containerWindows = windows.filter {
+                isLikelyAgentContainer(bundleID: $0.bundleID, appName: $0.appName, agent: agent)
+            }
+            if let titleHit = bestTitleMatch(in: containerWindows, keywords: titleKeywords) {
+                return ResolvedTarget(pid: titleHit.pid, windowID: titleHit.windowID)
+            }
+            // 5. Any window matching the project name.
+            if let anyHit = bestTitleMatch(in: windows, keywords: titleKeywords) {
+                return ResolvedTarget(pid: anyHit.pid, windowID: anyHit.windowID)
+            }
+        }
+
+        return nil
+    }
+
+    private static func buildTitleKeywords(projectName: String, cwd: String) -> [String] {
+        var keywords: [String] = []
+        let trimmedProject = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedProject.count >= 2 {
+            keywords.append(trimmedProject)
+        }
+        let trimmedCwd = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedCwd.isEmpty {
+            let base = URL(fileURLWithPath: trimmedCwd).lastPathComponent
+            if base.count >= 2 && !keywords.contains(where: { $0.caseInsensitiveCompare(base) == .orderedSame }) {
+                keywords.append(base)
+            }
+        }
+        return keywords
+    }
+
+    private static func bestTitleMatch(in windows: [WindowCandidate], keywords: [String]) -> WindowCandidate? {
+        guard !keywords.isEmpty else { return nil }
+        for kw in keywords {
+            if let match = windows.first(where: { $0.title.localizedCaseInsensitiveContains(kw) }) {
+                return match
+            }
+        }
+        return nil
     }
 }
 
@@ -334,7 +546,7 @@ public enum ExternalPushLinkMode: String, Codable, Sendable, CaseIterable, Ident
 /// User settings governing Agent Native Hooks, presence-aware routing, and external push channels.
 public struct AgentHookConfig: Codable, Sendable, Equatable {
     public var enabled: Bool
-    /// Default false: only active/unpaused watches notify and dispatch external pushes.
+    /// Default true: all detected coding agents notify automatically without pinning/watching windows.
     public var autoWatchUnpinnedSessions: Bool
     /// Default true: trigger alerts when an agent turn completes (Stop / AfterAgent / session.idle).
     public var notifyOnCompletion: Bool
@@ -363,7 +575,7 @@ public struct AgentHookConfig: Codable, Sendable, Equatable {
 
     public init(
         enabled: Bool = true,
-        autoWatchUnpinnedSessions: Bool = false,
+        autoWatchUnpinnedSessions: Bool = true,
         notifyOnCompletion: Bool = true,
         mutedDirectories: [String] = [],
         presenceAwaySeconds: Int = 45,
@@ -388,7 +600,7 @@ public struct AgentHookConfig: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        autoWatchUnpinnedSessions = try c.decodeIfPresent(Bool.self, forKey: .autoWatchUnpinnedSessions) ?? false
+        autoWatchUnpinnedSessions = try c.decodeIfPresent(Bool.self, forKey: .autoWatchUnpinnedSessions) ?? true
         notifyOnCompletion = try c.decodeIfPresent(Bool.self, forKey: .notifyOnCompletion) ?? true
         mutedDirectories = try c.decodeIfPresent([String].self, forKey: .mutedDirectories) ?? []
         let rawAway = try c.decodeIfPresent(Int.self, forKey: .presenceAwaySeconds) ?? 45

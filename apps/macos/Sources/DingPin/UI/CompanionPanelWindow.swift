@@ -93,6 +93,9 @@ public struct CompanionWorkspaceContentView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 headerCard
+                if appState.cloudAccount.isFeatureEnabled && appState.cloudAccount.isAuthenticated {
+                    cloudSyncStatusBanner
+                }
                 if companion.allowControl && !hasInputPermission {
                     HStack(spacing: 12) {
                         Label("手机可以看到画面，但 Mac 未授权 Tally 执行点击和键盘输入。", systemImage: "hand.raised")
@@ -165,6 +168,35 @@ public struct CompanionWorkspaceContentView: View {
         .padding(12)
         .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.homeBorder, lineWidth: 0.5))
+    }
+
+    private var cloudSyncStatusBanner: some View {
+        let cloud = appState.cloudAccount
+        let bound = !cloud.boundHostID.isEmpty
+        return HStack(spacing: 10) {
+            Circle()
+                .fill(bound ? Color.green : palette.homeAccent)
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(bound
+                    ? "已同步到你的账号 · 手机登录同账号即可免扫码一键直连"
+                    : "正在自动将本机同步到你的 Tally 账号…")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.homeInk)
+                Text(cloud.isPro
+                    ? (cloud.relayToken != nil
+                        ? "Pro 托管高速中继租约在线（跨网自动无缝接力）"
+                        : "Pro 会员已就绪 · 正在签发云端中继租约…")
+                    : "Free 自动探测局域网 / Tailscale / P2P 直连（仅直连失败需走中继时提示升级 Pro）")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.homeMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(11)
+        .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.homeBorder, lineWidth: 0.5))
     }
 
     private var openuuIdentityCard: some View {
@@ -274,6 +306,11 @@ public struct CompanionWorkspaceContentView: View {
                     }
                     Spacer()
                 }
+                .task(id: companion.openuuDeviceCode) {
+                    if appState.cloudAccount.isAuthenticated, appState.cloudAccount.latestBindingCode.isEmpty {
+                        _ = await appState.cloudAccount.createHostBindingCode()
+                    }
+                }
 
                 HStack(spacing: 8) {
                     Text(pairingSummary)
@@ -378,23 +415,11 @@ public struct CompanionWorkspaceContentView: View {
                 .buttonStyle(.bordered)
             }
 
-            HStack {
-                Text(companion.lastActionToast.isEmpty
-                    ? "正在关注 \(appState.bots.activeCount) 件事 · 高级开关请在连接设置调整"
-                    : companion.lastActionToast)
+            if !companion.lastActionToast.isEmpty {
+                Text(companion.lastActionToast)
                     .font(.system(size: 11))
                     .foregroundStyle(palette.homeMuted)
                     .lineLimit(1)
-
-                Spacer()
-
-                if appState.sessions.isEmpty {
-                    Button("新建关注") {
-                        appState.bots.newConversation(); appState.openMainHome()
-                    }
-                    .controlSize(.small)
-                    .buttonStyle(.borderedProminent)
-                }
             }
         }
         .padding(12)

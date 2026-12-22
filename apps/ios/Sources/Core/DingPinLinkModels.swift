@@ -209,6 +209,7 @@ public enum SplitFocusMode: String, CaseIterable, Identifiable, Sendable {
 struct ResolvedStreamQuality: Equatable, Sendable {
     let maxFPS: UInt32
     let maxBitrateKbps: UInt32
+    let preferHEVC: Bool
 }
 
 public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -269,11 +270,49 @@ public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Se
         self != .high
     }
 
-    func resolve(for link: LinkQualityState) -> ResolvedStreamQuality {
-        let boost = link.fastLAN && (self == .stable || self == .auto)
+    func resolve(for link: LinkQualityState, highRefreshEnabled: Bool = false) -> ResolvedStreamQuality {
+        let isAutoOrStable = self == .stable || self == .auto
+        let preferH264LowLatency = (link.fastLAN || (link.fastDirect && link.rttMs > 0 && link.rttMs < 40)) &&
+            self != .smooth && self != .low
+        let resolvedPreferHEVC: Bool = if link.isRelay {
+            true
+        } else if preferH264LowLatency {
+            false
+        } else {
+            preferHEVC
+        }
+        let resolvedFPS: UInt32
+        if highRefreshEnabled && link.fastLAN && (isAutoOrStable || self == .high) {
+            resolvedFPS = 120
+        } else if highRefreshEnabled && link.fastDirect && link.rttMs > 0 && link.rttMs < 20 && (isAutoOrStable || self == .high) {
+            resolvedFPS = 90
+        } else if (link.fastLAN || link.fastDirect) && isAutoOrStable {
+            resolvedFPS = 60
+        } else if link.isRelay && self == .stable {
+            if link.rttMs > 0 && link.rttMs < 55 {
+                resolvedFPS = 60
+            } else if link.rttMs >= 55 && link.rttMs < 110 {
+                resolvedFPS = 45
+            } else {
+                resolvedFPS = 30
+            }
+        } else {
+            resolvedFPS = maxFPS
+        }
+        let resolvedBitrate: UInt32
+        if highRefreshEnabled && link.fastLAN && (self == .stable || self == .high) {
+            resolvedBitrate = 12000
+        } else if (link.fastLAN || link.fastDirect) && self == .stable {
+            resolvedBitrate = 7500
+        } else if link.isRelay && self == .stable && link.rttMs > 0 && link.rttMs < 55 {
+            resolvedBitrate = 5500
+        } else {
+            resolvedBitrate = maxBitrateKbps
+        }
         return ResolvedStreamQuality(
-            maxFPS: boost ? 60 : maxFPS,
-            maxBitrateKbps: boost && self == .stable ? 7500 : maxBitrateKbps
+            maxFPS: resolvedFPS,
+            maxBitrateKbps: resolvedBitrate,
+            preferHEVC: resolvedPreferHEVC
         )
     }
 
@@ -1803,6 +1842,11 @@ public struct LinkQualityState: Equatable, Sendable {
     public let rttMs: UInt32
     public let remoteAddr: String
     let fastLAN: Bool
+    let fastDirect: Bool
+
+    public var isRelay: Bool {
+        linkMode == "wan_relay" || linkMode == "relay"
+    }
 
     init(linkMode: String = "", rttMs: UInt32 = 0, remoteAddr: String = "", previous: LinkQualityState? = nil) {
         self.linkMode = linkMode
@@ -1810,6 +1854,8 @@ public struct LinkQualityState: Equatable, Sendable {
         self.remoteAddr = remoteAddr
         // Require a 12 ms recovery margin before returning to 60 fps. Sub-ms LAN RTT rounds to 0.
         fastLAN = linkMode == "lan" && rttMs < (previous?.fastLAN == true ? 65 : 53)
+        let isDirectMode = linkMode == "lan" || linkMode == "wan_direct" || linkMode == "tailscale"
+        fastDirect = isDirectMode && rttMs < (previous?.fastDirect == true ? 65 : 53)
     }
 }
 
@@ -2015,5 +2061,92 @@ public struct LinkDiagReportModel: Codable, Sendable, Equatable {
         host_screen_perm_ok = try c.decodeIfPresent(Bool.self, forKey: .host_screen_perm_ok) ?? true
         host_input_perm_ok = try c.decodeIfPresent(Bool.self, forKey: .host_input_perm_ok) ?? true
         host_active_streams = try c.decodeIfPresent(UInt32.self, forKey: .host_active_streams) ?? 0
+    }
+}
+
+public enum ConnectionStageState: String, Equatable, Sendable {
+    case pending
+    case active
+    case success
+    case skipped
+    case failed
+    case requiresPro
+
+    public static func fromWire(_ raw: String) -> ConnectionStageState {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "active": return .active
+        case "ok", "success": return .success
+        case "skipped": return .skipped
+        case "failed": return .failed
+        case "requires_pro": return .requiresPro
+        default: return .pending
+        }
+    }
+}
+
+public struct ConnectionProgressState: Equatable, Sendable {
+    public var targetLabel: String
+    public var resolve: ConnectionStageState = .pending
+    public var lan: ConnectionStageState = .pending
+    public var p2p: ConnectionStageState = .pending
+    public var relay: ConnectionStageState = .pending
+    public var localNat: String = ""
+    public var remoteNat: String = ""
+    public var detail: String = ""
+
+    public init(targetLabel: String = "") {
+        self.targetLabel = targetLabel
+    }
+
+    public func applyingProgressLine(_ raw: String) -> ConnectionProgressState {
+        let stripped = raw.hasPrefix("progress|") ? String(raw.dropFirst("progress|".count)) : raw
+        let fields = Self.parsePipeFields(stripped)
+        let stage = (fields["stage"] ?? "").lowercased()
+        let state = ConnectionStageState.fromWire(fields["state"] ?? "")
+        var next = self
+        if let v = fields["local_nat"], !v.isEmpty { next.localNat = v }
+        if let v = fields["remote_nat"], !v.isEmpty { next.remoteNat = v }
+        if let v = fields["detail"], !v.isEmpty { next.detail = v }
+        switch stage {
+        case "resolve": next.resolve = state
+        case "lan": next.lan = state
+        case "p2p": next.p2p = state
+        case "relay": next.relay = state
+        default: break
+        }
+        return next
+    }
+
+    public static func parsePipeFields(_ body: String) -> [String: String] {
+        var result: [String: String] = [:]
+        for part in body.split(separator: "|") {
+            guard let eq = part.firstIndex(of: "=") else { continue }
+            let key = String(part[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let val = String(part[part.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty {
+                result[key] = val
+            }
+        }
+        return result
+    }
+}
+
+public struct RelayProPromptState: Equatable, Sendable {
+    public let deviceID: String
+    public let targetLabel: String
+    public let localNat: String
+    public let remoteNat: String
+
+    public static func parse(fromFailureReason rawReason: String, deviceID: String, targetLabel: String) -> RelayProPromptState? {
+        guard rawReason.hasPrefix("relay_requires_pro") else { return nil }
+        var rest = String(rawReason.dropFirst("relay_requires_pro".count))
+        if rest.hasPrefix("|") { rest.removeFirst() }
+        let fields = ConnectionProgressState.parsePipeFields(rest)
+        return RelayProPromptState(
+            deviceID: deviceID,
+            targetLabel: targetLabel,
+            localNat: fields["local_nat"] ?? "",
+            remoteNat: fields["remote_nat"] ?? ""
+        )
     }
 }

@@ -34,17 +34,30 @@
                            Foreground="{DynamicResource DpMutedBrush}"
                            Text="{Binding [common.idle], Source={x:Static svc:L10nService.Instance}}" />
                     <Button x:Name="NavBotsBtn" Click="OnNavClicked" Tag="bots" Style="{StaticResource ReelSidebarButtonStyle}"
-                            Content="{Binding [bot.home], Source={x:Static svc:L10nService.Instance}}" />
-                    <Button Click="NewBotConversation" Content="＋ 新对话" Style="{StaticResource FluidGhostButtonStyle}" Margin="0,8,0,4" />
-                    <StackPanel x:Name="BotConversations" Margin="0,0,0,8"/>
-                    <Button Content="我的 Bot" Click="ShowBotLibrary" Style="{StaticResource ReelSidebarButtonStyle}"/>
-                    <Button Content="记录" Click="ShowBotRecords" Style="{StaticResource ReelSidebarButtonStyle}"/>
+                            Content="Agent 伴侣" />
+                    <Button x:Name="NavListenBtn" Click="OnNavClicked" Tag="listen" Style="{StaticResource ReelSidebarButtonStyle}"
+                            Content="会议与解答" />
+                    <Button Click="NewBotConversation" Content="＋ 新对话" Style="{StaticResource FluidGhostButtonStyle}" Margin="0,8,0,4" Visibility="Collapsed" />
+                    <StackPanel x:Name="BotConversations" Margin="0,0,0,8" Visibility="Collapsed"/>
+                    <Button Content="我的 Bot" Click="ShowBotLibrary" Style="{StaticResource ReelSidebarButtonStyle}" Visibility="Collapsed"/>
+                    <Button Content="记录" Click="ShowBotRecords" Style="{StaticResource ReelSidebarButtonStyle}" Visibility="Collapsed"/>
                     <Button x:Name="NavRemoteBtn" Click="OnNavClicked" Tag="remote"
                             Style="{StaticResource ReelSidebarButtonStyle}"
                             Content="{Binding [nav.remote], Source={x:Static svc:L10nService.Instance}}" />
                     <Button x:Name="NavSettingsBtn" Click="OnNavClicked" Tag="settings"
                             Style="{StaticResource ReelSidebarButtonStyle}"
                             Content="{Binding [nav.settings], Source={x:Static svc:L10nService.Instance}}" />
+                    <Button x:Name="SidebarAccountCard" Click="OnSidebarAccountClicked" Visibility="Collapsed"
+                            Margin="0,16,0,0" Padding="10" HorizontalContentAlignment="Stretch"
+                            Style="{StaticResource FluidGhostButtonStyle}">
+                        <DockPanel>
+                            <Border DockPanel.Dock="Right" Background="{DynamicResource DpInkBrush}" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
+                                <TextBlock x:Name="SidebarAccountPlanBadge" Text="FREE" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource DpCanvasBrush}" />
+                            </Border>
+                            <TextBlock x:Name="SidebarAccountNameText" Text="Tally Cloud" FontSize="12" FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0" />
+                        </DockPanel>
+                    </Button>
             </StackPanel></ScrollViewer>
         </Border>
 
@@ -267,6 +280,54 @@
                 </StackPanel>
             </ScrollViewer>
 
+            <!-- 2. Meeting Summary & Live Q&A Dual-Mode Workbench -->
+            <ScrollViewer x:Name="ListenWorkspacePanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Text="会议总结 &amp; 实时解答" Style="{StaticResource ReelPageTitleStyle}" Margin="0,0,0,14" />
+                    <UniformGrid Columns="2" Margin="0,0,0,16">
+                        <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
+                                BorderThickness="1" CornerRadius="16" Padding="18" Margin="0,0,8,0">
+                            <StackPanel>
+                                <TextBlock Text="会议总结（SUMMARY）" FontSize="16" FontWeight="Medium" />
+                                <TextBlock Text="听完自动出结构化纪要、待办清单与跟进邮件，支持系统声音与麦克风双轨转写。"
+                                           Foreground="{DynamicResource DpMutedBrush}" TextWrapping="Wrap" Margin="0,6,0,14" />
+                                <Button x:Name="StartSummaryBtn" Content="开始会议总结" Click="OnStartSummaryModeClicked" Style="{StaticResource FluidPrimaryButtonStyle}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
+                                BorderThickness="1" CornerRadius="16" Padding="18" Margin="8,0,0,0">
+                            <StackPanel>
+                                <TextBlock Text="实时解答（LIVE Q&amp;A）" FontSize="16" FontWeight="Medium" />
+                                <TextBlock Text="边听边出答案，关键提问不卡壳。支持防共享隐身与手机物理副屏同步。"
+                                           Foreground="{DynamicResource DpMutedBrush}" TextWrapping="Wrap" Margin="0,6,0,10" />
+                                <CheckBox x:Name="LiveQaSyncMobileCheck" Content="同步实时解答到手机副屏" IsChecked="True" Margin="0,0,0,10" />
+                                <Button x:Name="StartLiveQaBtn" Content="开启实时解答（边听边答）" Click="OnStartLiveQaModeClicked" Style="{StaticResource FluidPrimaryButtonStyle}" />
+                            </StackPanel>
+                        </Border>
+                    </UniformGrid>
+                    <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
+                            BorderThickness="1" CornerRadius="16" Padding="18">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,10">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button x:Name="AskLiveQaNowBtn" Content="帮我接话" Click="OnAskLiveQaNowClicked"
+                                            Style="{StaticResource FluidGhostButtonStyle}" Visibility="Collapsed" Margin="0,0,8,0" Padding="12,5" />
+                                    <Button x:Name="StopListenWorkspaceBtn" Content="结束并总结" Click="OnStopListenWorkspaceClicked"
+                                            Style="{StaticResource FluidPrimaryButtonStyle}" Visibility="Collapsed" Padding="12,5" />
+                                </StackPanel>
+                                <TextBlock x:Name="ListenWorkspaceStatusText" Text="尚未开启实时听会，点击上方卡片即可直接开始。"
+                                           FontSize="13.5" FontWeight="Medium" Foreground="{DynamicResource DpInkBrush}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                            </DockPanel>
+                            <Border Background="{DynamicResource DpRecessedBrush}" CornerRadius="12" Padding="14">
+                                <TextBlock x:Name="ListenLivePreviewText"
+                                           Text="开始「会议总结」或「实时解答」后，实时转写与 AI 解答要点将自动显示在这里。"
+                                           Foreground="{DynamicResource DpMutedBrush}" FontSize="12.5" LineHeight="20" TextWrapping="Wrap" />
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
             <!-- 4. Mobile Remote Page -->
             <ScrollViewer x:Name="RemotePanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
@@ -378,7 +439,51 @@
                     <TextBlock Text="{Binding [settings.title], Source={x:Static svc:L10nService.Instance}}"
                                Style="{StaticResource ReelPageTitleStyle}" Margin="0,0,0,14" />
 
-                    <TabControl Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}">
+                    <TabControl x:Name="SettingsTabs" Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}">
+                        <!-- Tab 0: Tally Cloud Account, Membership & V1 Redeem Code -->
+                        <TabItem x:Name="AccountSettingsTab" Header="账号与会员" Visibility="Collapsed">
+                            <StackPanel Margin="16">
+                                <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,14">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,6">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                                <Button Content="刷新权益" Click="OnRefreshCloudAccountClicked" Style="{StaticResource FluidGhostButtonStyle}" Margin="0,0,6,0" />
+                                                <Button Content="退出登录" Click="OnLogoutCloudAccountClicked" Style="{StaticResource FluidGhostButtonStyle}" />
+                                            </StackPanel>
+                                            <TextBlock x:Name="AccountProfileTitle" Text="Tally Cloud" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                        <TextBlock x:Name="AccountProfileSubtitle" FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,10" />
+                                        <TextBlock x:Name="AccountQuotaSummaryText" FontSize="12.5" LineHeight="20" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,14">
+                                    <StackPanel>
+                                        <TextBlock Text="卡密兑换 Pro 会员 / 额度包" FontSize="14" FontWeight="SemiBold" />
+                                        <TextBlock Text="兑换后本机与 iOS / Android 同账号秒级同步 Pro 权益与高速中继，无需重启。"
+                                                   FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,3,0,10" />
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Content="立即兑换" Click="OnRedeemCodeClicked"
+                                                    Style="{StaticResource FluidPrimaryButtonStyle}" Margin="8,0,0,0" Padding="14,6" />
+                                            <TextBox x:Name="RedeemCodeBox" Padding="8,6" FontFamily="Consolas" ToolTip="输入卡密，如 TALLY-PRO-XXXX-XXXX-XXXX-XXXX-XXXX" />
+                                        </DockPanel>
+                                        <TextBlock x:Name="RedeemStatusText" FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                                        <TextBlock x:Name="AccountRedeemHistoryText" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
+                                <CheckBox x:Name="UseCloudManagedAiCheck" Style="{StaticResource FluidToggleSwitchStyle}"
+                                          Content="优先使用 Tally Cloud 托管 AI（免填 API Key）" Margin="0,0,0,8"
+                                          Checked="OnCloudManagedOptionsChanged" Unchecked="OnCloudManagedOptionsChanged" />
+                                <CheckBox x:Name="UseCloudManagedSttCheck" Style="{StaticResource FluidToggleSwitchStyle}"
+                                          Content="云端转写优先使用 Tally Cloud 托管语音识别" Margin="0,0,0,12"
+                                          Checked="OnCloudManagedOptionsChanged" Unchecked="OnCloudManagedOptionsChanged" />
+
+                                <TextBlock Text="同账号已同步设备" FontWeight="Medium" Margin="0,4,0,4" />
+                                <TextBlock x:Name="AccountDevicesText" FontSize="12" Foreground="{DynamicResource DpMutedBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </TabItem>
+
                         <!-- Tab 1: General (Appearance + 5-Language Picker + Hotkeys) -->
                         <TabItem Header="{Binding [settings.section.general], Source={x:Static svc:L10nService.Instance}}">
                             <StackPanel Margin="16">
@@ -427,13 +532,14 @@
                                           Checked="OnAutoStartRemoteHostChanged" Unchecked="OnAutoStartRemoteHostChanged" />
 
                                 <CheckBox x:Name="ClotheslineAlwaysVisibleCheck"
+                                          Visibility="Collapsed"
                                           Style="{StaticResource FluidToggleSwitchStyle}"
                                           Content="{Binding [clothesline.always_visible], Source={x:Static svc:L10nService.Instance}}"
                                           ToolTip="{Binding [clothesline.always_visible_sub], Source={x:Static svc:L10nService.Instance}}"
                                           Margin="0,0,0,12"
                                           Checked="OnClotheslineAlwaysVisibleChanged" Unchecked="OnClotheslineAlwaysVisibleChanged" />
 
-                                <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,14">
+                                <Border Visibility="Collapsed" Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,14">
                                     <StackPanel>
                                         <TextBlock Text="胶囊猫猫虫与边缘贪吃蛇" FontWeight="Medium" Foreground="{DynamicResource DpInkBrush}" />
                                         <TextBlock Text="悬浮胶囊沿屏幕边缘蠕动巡游，路过右侧关注 App 时吞入鼓包再弹回原位，来消息时冲刺提醒"
@@ -567,7 +673,7 @@
                                 <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,14">
                                     <StackPanel>
                                         <TextBlock Text="Agent 原生集成" FontWeight="SemiBold" Foreground="{DynamicResource DpInkBrush}" />
-                                        <TextBlock Text="默认仅在对应窗口打开了关注时才触发提醒与推送；暂停或结束关注立即静默。"
+                                        <TextBlock Text="已接入的 Coding Agent 无需先关注窗口，阻塞审批或单轮完成时即自动提醒。"
                                                    FontSize="12" Foreground="{DynamicResource DpMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,10" />
                                         <CheckBox x:Name="AgentAutoInstallCheck"
                                                   Style="{StaticResource FluidToggleSwitchStyle}"
@@ -581,7 +687,7 @@
                                                   Checked="OnAgentHookSettingChanged" Unchecked="OnAgentHookSettingChanged" />
                                         <CheckBox x:Name="AutoWatchUnpinnedCheck"
                                                   Style="{StaticResource FluidToggleSwitchStyle}"
-                                                  Content="未手动关注时也自动提醒（默认关闭）"
+                                                  Content="未关注窗口时也自动提醒（默认开启）"
                                                   Margin="0,0,0,10"
                                                   Checked="OnAgentHookSettingChanged" Unchecked="OnAgentHookSettingChanged" />
                                         <StackPanel x:Name="AgentHookRowsPanel" />
@@ -789,6 +895,38 @@
                                 Content="{Binding [update.now], Source={x:Static svc:L10nService.Instance}}"
                                 Click="OnDownloadInstallUpdateClicked" />
                     </WrapPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Native Full-Window Login-First Gate (active when TALLY_CLOUD_URL is configured and unauthenticated) -->
+        <Grid x:Name="CloudLoginGate" Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{DynamicResource DpCanvasBrush}"
+              Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+            <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="430"
+                    Background="{DynamicResource DpElevatedBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
+                    BorderThickness="1" CornerRadius="14" Padding="24">
+                <StackPanel>
+                    <TextBlock Text="Tally Cloud · 账号登录" FontSize="20" FontWeight="Medium" />
+                    <TextBlock x:Name="CloudLoginSubtitleText" Text="四端共享账号 · 登录以同步设备与 Pro 权益" FontSize="12"
+                               Foreground="{DynamicResource DpMutedBrush}" Margin="0,4,0,14" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                        <RadioButton x:Name="CloudLoginSignInRadio" Content="登录账号" IsChecked="True" Margin="0,0,14,0"
+                                     Checked="OnCloudLoginModeChanged" />
+                        <RadioButton x:Name="CloudLoginRegisterRadio" Content="注册新账号"
+                                     Checked="OnCloudLoginModeChanged" />
+                    </StackPanel>
+                    <TextBlock Text="用户名（4-32 位字母/数字/下划线）" FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,4" />
+                    <TextBox x:Name="CloudIdentifierBox" Padding="8,6" Margin="0,0,0,10" />
+                    <TextBlock Text="密码（6-18 位字符）" FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,4" />
+                    <PasswordBox x:Name="CloudPasswordBox" Padding="8,6" Margin="0,0,0,10" />
+                    <StackPanel x:Name="CloudConfirmPasswordRow" Visibility="Collapsed" Margin="0,0,0,10">
+                        <TextBlock Text="确认密码" FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,4" />
+                        <PasswordBox x:Name="CloudConfirmPasswordBox" Padding="8,6" />
+                    </StackPanel>
+                    <TextBlock x:Name="CloudLoginStatusText" FontSize="12" Foreground="{DynamicResource DpMutedBrush}"
+                               Margin="0,0,0,10" TextWrapping="Wrap" />
+                    <Button x:Name="CloudLoginSubmitBtn" Content="登录并进入工作台" Click="OnSubmitCloudLoginClicked"
+                            Style="{StaticResource FluidPrimaryButtonStyle}" Padding="14,8" />
                 </StackPanel>
             </Border>
         </Grid>

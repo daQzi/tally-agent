@@ -1,4 +1,5 @@
 import COpenUUCore
+import DingPinCore
 import Foundation
 import Network
 
@@ -28,6 +29,71 @@ struct ManagedNetworkEndpoints: Decodable, Sendable {
         return (try? JSONDecoder().decode(Self.self, from: Data(String(cString: raw).utf8)))
             ?? Self(coord_url: "", relay_url: "")
     }()
+}
+
+enum ManagedCloudConfigLoader {
+    static func current() -> CloudConfig {
+        let env = ProcessInfo.processInfo.environment
+        let envURL = (env["TALLY_CLOUD_URL"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let envPub = (env["TALLY_CLOUD_ENTITLEMENT_PUBKEY"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !envURL.isEmpty {
+            return CloudConfig(cloudURL: envURL, entitlementPubkeyB64: envPub)
+        }
+        guard let raw = openuu_get_cloud_config_json() else { return CloudConfig() }
+        defer { openuu_free_string(raw) }
+        return (try? JSONDecoder().decode(CloudConfig.self, from: Data(String(cString: raw).utf8)))
+            ?? CloudConfig()
+    }
+
+    static func verifyEd25519(pubkeyB64: String, payloadB64: String, signatureB64: String) -> Bool {
+        pubkeyB64.withCString { pk in
+            payloadB64.withCString { pl in
+                signatureB64.withCString { sig in
+                    openuu_verify_ed25519_b64(pk, pl, sig) == 1
+                }
+            }
+        }
+    }
+
+    struct CloudHTTPWireResult: Decodable, Sendable {
+        let status: Int
+        let body: String
+        let error: String
+    }
+
+    static func httpRequest(
+        method: String,
+        url: String,
+        headers: [String: String] = [:],
+        body: String? = nil,
+        timeoutMs: Int = 15_000
+    ) async -> CloudHTTPWireResult {
+        struct WireReq: Encodable {
+            let method: String
+            let url: String
+            let headers: [String: String]
+            let body: String?
+            let timeout_ms: Int
+        }
+        let req = WireReq(method: method, url: url, headers: headers, body: body, timeout_ms: timeoutMs)
+        guard let encoded = try? JSONEncoder().encode(req),
+              let reqStr = String(data: encoded, encoding: .utf8)
+        else {
+            return CloudHTTPWireResult(status: 0, body: "", error: "encode_failed")
+        }
+        return await Task.detached(priority: .userInitiated) {
+            guard let rawPtr = reqStr.withCString({ openuu_cloud_http_request_json($0) }) else {
+                return CloudHTTPWireResult(status: 0, body: "", error: "null_response")
+            }
+            defer { openuu_free_string(rawPtr) }
+            let respStr = String(cString: rawPtr)
+            if let data = respStr.data(using: .utf8),
+               let parsed = try? JSONDecoder().decode(CloudHTTPWireResult.self, from: data) {
+                return parsed
+            }
+            return CloudHTTPWireResult(status: 0, body: respStr, error: "decode_failed")
+        }.value
+    }
 }
 
 struct NetworkOperationsSettings: Codable, Equatable, Sendable {
@@ -308,6 +374,34 @@ final class OpenUUBridge: @unchecked Sendable {
 
     func notifyNetworkChange() {
         openuu_notify_network_change(runtime)
+    }
+
+    @discardableResult
+    func applyRuntimeRelayAuth(
+        _ token: RelayTokenResponse?,
+        cloudURL: String = "",
+        cloudBearerToken: String = ""
+    ) -> Int32 {
+        struct Payload: Encodable {
+            let coord_url: String
+            let relay_url: String
+            let relay_auth_token: String
+            let relay_profile: String
+            let cloud_url: String
+            let cloud_bearer_token: String
+        }
+        let payload = Payload(
+            coord_url: token?.coordURL ?? "",
+            relay_url: token?.relayURL ?? "",
+            relay_auth_token: token?.relayAuthToken ?? "",
+            relay_profile: token?.relayProfile.rawValue ?? "",
+            cloud_url: cloudURL,
+            cloud_bearer_token: cloudBearerToken
+        )
+        guard let json = try? JSONEncoder().encode(payload) else { return -4 }
+        return String(decoding: json, as: UTF8.self).withCString {
+            openuu_set_runtime_relay_auth_json(runtime, $0)
+        }
     }
 
     static func tailscaleAddresses() -> [String] {

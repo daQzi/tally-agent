@@ -85,15 +85,15 @@ public final class StudioDrawerPanel: NSPanel {
             onRelayoutCollapsed: { [weak self] in self?.relayoutCollapsedFrame(animated: false) },
             onToggleWorkspace: { [weak self] in
                 guard let self else { return }
+                if self.appState.isListenActive {
+                    self.appState.openActiveListenDrawer()
+                    return
+                }
                 if self.state.previewSampleEvent != nil && self.appState.totalUnreadCapsuleCount == 0 {
                     self.dismissAlertPeek()
                     return
                 }
-                guard self.appState.totalUnreadCapsuleCount > 0 else {
-                    self.appState.openMainHome()
-                    return
-                }
-                if self.state.isMinimized && self.appState.visitSingleCapsuleAlert() {
+                if self.state.isMinimized && self.appState.totalUnreadCapsuleCount == 1 && self.appState.visitSingleCapsuleAlert() {
                     self.dismissAlertPeek()
                     return
                 }
@@ -203,8 +203,8 @@ public final class StudioDrawerPanel: NSPanel {
                 returnFrame = anchor
                 minSize = .zero
                 maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-                let rows = min(5, max(2, appState.totalUnreadCapsuleCount))
-                let target = workspaceFrame(size: CGSize(width: 374, height: 116 + CGFloat(rows) * 74), in: visible)
+                let rows = min(5, max(2, max(appState.totalUnreadCapsuleCount, appState.agentHooks.sessions.count)))
+                let target = workspaceFrame(size: CGSize(width: 388, height: 186 + CGFloat(rows) * 96), in: visible)
                 setFrame(target, display: false)
                 contentView = workspaceView
                 minSize = NSSize(width: min(320, visible.width), height: min(202, visible.height))
@@ -433,28 +433,39 @@ public final class StudioDrawerPanel: NSPanel {
                 ? (unread.first(where: { $0.id == state.activePeekEventID }) ?? unread.first)
                 : nil
         )
-        let isWatching = appState.bots.runs.contains { !$0.paused }
+        let hasRunningAgent = appState.agentHooks.sessions.values.contains { $0.phase == .working }
+        let isListening = appState.isListenActive
+        let isLiveQA = appState.isLiveQAActive
+        let hasMeetingSuggestion = !isListening && activeEvent == nil && appState.meetingDetector.pendingMeetingSuggestion != nil
 
         let presState: CapsulePresentationState
         if activeEvent != nil {
             presState = .alertPeek
         } else if effectiveUnreadCount > 0 {
             presState = .unread
-        } else if state.isTucked && appState.persisted.studioCapsuleAutoTuck && !state.isCapsuleHovered {
-            presState = .tucked
-        } else if isWatching {
+        } else if isListening || hasRunningAgent {
             presState = .active
+        } else if state.isTucked && appState.persisted.studioCapsuleAutoTuck && !state.isCapsuleHovered && !hasMeetingSuggestion {
+            presState = .tucked
         } else {
             presState = .resting
         }
 
         let sizePreset = appState.persisted.studioCapsuleSizePreset
-        let capSize = CapsuleDockGeometry.capsuleSize(
-            edge: state.dockAnchor.edge,
-            sizePreset: sizePreset,
-            state: presState,
-            unreadCount: effectiveUnreadCount
-        )
+        let capSize: CGSize
+        if isLiveQA {
+            capSize = CGSize(width: 448, height: 38)
+        } else if isListening {
+            capSize = CGSize(width: 404, height: 38)
+        } else if effectiveUnreadCount > 0 {
+            capSize = CGSize(width: 176, height: 36)
+        } else if hasRunningAgent {
+            capSize = CGSize(width: 168, height: 36)
+        } else if presState == .tucked {
+            capSize = state.dockAnchor.edge.isVerticalSide ? CGSize(width: 12, height: 48) : CGSize(width: 78, height: 18)
+        } else {
+            capSize = state.dockAnchor.edge.isVerticalSide ? CGSize(width: 34, height: 112) : CGSize(width: 132, height: 34)
+        }
         let capFrame = CapsuleDockGeometry.computeCapsuleFrame(
             anchor: state.dockAnchor,
             capsuleSize: capSize,
@@ -464,9 +475,11 @@ public final class StudioDrawerPanel: NSPanel {
         let accessorySize: CGSize?
         if activeEvent != nil {
             let m = sizePreset.metrics
-            accessorySize = CGSize(width: m.alertCardWidth, height: m.alertCardHeight + 12)
-        } else if state.showsHoverSummary && state.isCapsuleHovered {
-            accessorySize = CGSize(width: 176, height: 28)
+            accessorySize = CGSize(width: max(330, m.alertCardWidth), height: max(96, m.alertCardHeight + 16))
+        } else if hasMeetingSuggestion {
+            accessorySize = CGSize(width: 356, height: 92)
+        } else if state.showsHoverSummary && !isListening {
+            accessorySize = CGSize(width: 306, height: 42)
         } else {
             accessorySize = nil
         }
@@ -554,6 +567,8 @@ public final class StudioDrawerPanel: NSPanel {
               !state.isDragging,
               !state.isCapsuleHovered,
               !state.isAlertPeeking,
+              !appState.isListenActive,
+              appState.meetingDetector.pendingMeetingSuggestion == nil,
               state.previewSampleEvent == nil,
               appState.totalUnreadCapsuleCount == 0 else {
             return
@@ -756,14 +771,29 @@ public final class StudioDrawerPanel: NSPanel {
         let menu = NSMenu()
         let currentEdge = state.dockAnchor.edge
 
+        let meetingItem = NSMenuItem(
+            title: appState.isMeetingSummaryActive ? "展开会议总结" : "开启会议总结",
+            action: #selector(CapsuleContextMenuHandler.startMeetingSummary(_:)),
+            keyEquivalent: ""
+        )
+        meetingItem.target = contextMenuHandler
+        menu.addItem(meetingItem)
+
+        let qaItem = NSMenuItem(
+            title: appState.isLiveQAActive ? "展开实时解答" : "开启实时解答（共享隐身）",
+            action: #selector(CapsuleContextMenuHandler.startLiveQA(_:)),
+            keyEquivalent: ""
+        )
+        qaItem.target = contextMenuHandler
+        menu.addItem(qaItem)
+
+        menu.addItem(.separator())
+
         let edgeHeader = NSMenuItem(title: "停靠边缘", action: nil, keyEquivalent: "")
         edgeHeader.isEnabled = false
         menu.addItem(edgeHeader)
 
-        let edges: [CapsuleDockEdge] = appState.persisted.studioCapsuleAllowFreeFloat
-            ? [.top, .left, .right, .floating]
-            : [.top, .left, .right]
-        for edge in edges {
+        for edge in [CapsuleDockEdge.top, .left, .right] {
             let item = NSMenuItem(
                 title: "  " + edge.displayName,
                 action: #selector(CapsuleContextMenuHandler.selectEdge(_:)),
@@ -777,40 +807,6 @@ public final class StudioDrawerPanel: NSPanel {
 
         menu.addItem(.separator())
 
-        let personaMenu = NSMenu()
-        for persona in StudioCapsulePersona.allCases {
-            let item = NSMenuItem(
-                title: persona.displayName,
-                action: #selector(CapsuleContextMenuHandler.selectPersona(_:)),
-                keyEquivalent: ""
-            )
-            item.target = contextMenuHandler
-            item.representedObject = persona.rawValue
-            item.state = appState.persisted.studioCapsulePersona == persona ? .on : .off
-            personaMenu.addItem(item)
-        }
-        let personaItem = NSMenuItem(title: "切换伙伴形象", action: nil, keyEquivalent: "")
-        personaItem.submenu = personaMenu
-        menu.addItem(personaItem)
-
-        let materialMenu = NSMenu()
-        for material in StudioCapsuleMaterial.allCases {
-            let item = NSMenuItem(
-                title: material.displayName,
-                action: #selector(CapsuleContextMenuHandler.selectMaterial(_:)),
-                keyEquivalent: ""
-            )
-            item.target = contextMenuHandler
-            item.representedObject = material.rawValue
-            item.state = appState.persisted.studioCapsuleMaterial == material ? .on : .off
-            materialMenu.addItem(item)
-        }
-        let materialItem = NSMenuItem(title: "胶囊材质", action: nil, keyEquivalent: "")
-        materialItem.submenu = materialMenu
-        menu.addItem(materialItem)
-
-        menu.addItem(.separator())
-
         let autoTuckItem = NSMenuItem(
             title: "闲置自动半藏",
             action: #selector(CapsuleContextMenuHandler.toggleAutoTuck(_:)),
@@ -820,55 +816,19 @@ public final class StudioDrawerPanel: NSPanel {
         autoTuckItem.state = appState.persisted.studioCapsuleAutoTuck ? .on : .off
         menu.addItem(autoTuckItem)
 
-        let tuckNowItem = NSMenuItem(
-            title: state.isTucked ? "展开胶囊" : "立即半藏",
-            action: #selector(CapsuleContextMenuHandler.toggleTuckNow(_:)),
+        let stealthItem = NSMenuItem(
+            title: "屏幕共享时隐身",
+            action: #selector(CapsuleContextMenuHandler.toggleStealth(_:)),
             keyEquivalent: ""
         )
-        tuckNowItem.target = contextMenuHandler
-        menu.addItem(tuckNowItem)
-
-        let simItem = NSMenuItem(
-            title: "模拟新消息提醒",
-            action: #selector(CapsuleContextMenuHandler.simulateAlert(_:)),
-            keyEquivalent: ""
-        )
-        simItem.target = contextMenuHandler
-        menu.addItem(simItem)
-
-        menu.addItem(.separator())
-
-        let patrolEnabled = appState.persisted.studioCapsuleWormConfig.patrolPace != .off
-        let wormPatrolItem = NSMenuItem(
-            title: "猫猫虫边缘巡游",
-            action: #selector(CapsuleContextMenuHandler.toggleWormPatrol(_:)),
-            keyEquivalent: ""
-        )
-        wormPatrolItem.target = contextMenuHandler
-        wormPatrolItem.state = patrolEnabled ? .on : .off
-        menu.addItem(wormPatrolItem)
-
-        let eatNowItem = NSMenuItem(
-            title: "立刻去吃一圈",
-            action: #selector(CapsuleContextMenuHandler.triggerWormEatRound(_:)),
-            keyEquivalent: ""
-        )
-        eatNowItem.target = contextMenuHandler
-        menu.addItem(eatNowItem)
-
-        let snakeGameItem = NSMenuItem(
-            title: state.isSnakeGameActive ? "结束边缘贪吃蛇" : "开始边缘贪吃蛇",
-            action: #selector(CapsuleContextMenuHandler.toggleSnakeGame(_:)),
-            keyEquivalent: ""
-        )
-        snakeGameItem.target = contextMenuHandler
-        snakeGameItem.state = state.isSnakeGameActive ? .on : .off
-        menu.addItem(snakeGameItem)
+        stealthItem.target = contextMenuHandler
+        stealthItem.state = appState.isStealthEnabled ? .on : .off
+        menu.addItem(stealthItem)
 
         menu.addItem(.separator())
 
         let homeItem = NSMenuItem(
-            title: "打开 Tally 工作台",
+            title: "打开 Tally 主页",
             action: #selector(CapsuleContextMenuHandler.openWorkspace(_:)),
             keyEquivalent: ""
         )
@@ -876,7 +836,7 @@ public final class StudioDrawerPanel: NSPanel {
         menu.addItem(homeItem)
 
         let settingsItem = NSMenuItem(
-            title: "外观与桌宠设置…",
+            title: "胶囊设置…",
             action: #selector(CapsuleContextMenuHandler.openCapsuleSettings(_:)),
             keyEquivalent: ""
         )
@@ -942,6 +902,18 @@ public final class StudioDrawerPanel: NSPanel {
         onToggleSnakeGame?()
     }
 
+    fileprivate func handleContextMenuStartMeetingSummary() {
+        appState.toggleDualLineListen(modeID: "meeting")
+    }
+
+    fileprivate func handleContextMenuStartLiveQA() {
+        appState.toggleDualLineListen(modeID: "interview")
+    }
+
+    fileprivate func handleContextMenuToggleStealth() {
+        appState.toggleStealth()
+    }
+
     fileprivate func handleContextMenuOpenWorkspace() {
         appState.openMainHome(section: .bots)
     }
@@ -990,8 +962,8 @@ public final class StudioDrawerPanel: NSPanel {
         let capScreen = state.containerLayout?.capsuleScreenFrame ?? frame
         let accScreen = state.containerLayout?.accessoryScreenFrame
 
-        let overCapsule = capScreen.insetBy(dx: -4, dy: -4).contains(mouse)
-        let overAccessory = accScreen?.insetBy(dx: -4, dy: -6).contains(mouse) ?? false
+        let overCapsule = capScreen.insetBy(dx: -6, dy: -6).contains(mouse)
+        let overAccessory = accScreen?.insetBy(dx: -6, dy: -8).contains(mouse) ?? false
         let interactive = overCapsule || overAccessory
 
         if ignoresMouseEvents == interactive {
@@ -999,9 +971,9 @@ public final class StudioDrawerPanel: NSPanel {
         }
 
         let wasHovered = state.isCapsuleHovered
-        if wasHovered != overCapsule {
-            state.isCapsuleHovered = overCapsule
-            if overCapsule {
+        if wasHovered != interactive {
+            state.isCapsuleHovered = interactive
+            if interactive {
                 autoTuckTask?.cancel()
                 if state.isTucked {
                     state.isTucked = false
@@ -1011,7 +983,7 @@ public final class StudioDrawerPanel: NSPanel {
                     state.activePeekEventID = appState.totalUnreadCapsuleAlerts.first?.id
                     state.isAlertPeeking = true
                     relayoutCollapsedFrame(animated: true)
-                } else {
+                } else if !appState.isListenActive && appState.meetingDetector.pendingMeetingSuggestion == nil {
                     scheduleHoverSummaryIfNeeded()
                 }
             } else {
@@ -1020,9 +992,7 @@ public final class StudioDrawerPanel: NSPanel {
                     state.showsHoverSummary = false
                     relayoutCollapsedFrame(animated: true)
                 }
-                if !interactive {
-                    scheduleAutoTuckIfNeeded()
-                }
+                scheduleAutoTuckIfNeeded()
             }
         }
 
@@ -1131,6 +1101,18 @@ private final class CapsuleContextMenuHandler: NSObject {
         owner?.handleContextMenuToggleSnakeGame()
     }
 
+    @objc func startMeetingSummary(_ sender: NSMenuItem) {
+        owner?.handleContextMenuStartMeetingSummary()
+    }
+
+    @objc func startLiveQA(_ sender: NSMenuItem) {
+        owner?.handleContextMenuStartLiveQA()
+    }
+
+    @objc func toggleStealth(_ sender: NSMenuItem) {
+        owner?.handleContextMenuToggleStealth()
+    }
+
     @objc func openWorkspace(_ sender: NSMenuItem) {
         owner?.handleContextMenuOpenWorkspace()
     }
@@ -1177,10 +1159,16 @@ struct StudioDrawerRootView: View {
                     onBuildContextMenu: onBuildContextMenu
                 )
                 .onChange(of: appState.totalUnreadCapsuleCount) { onRelayoutCollapsed() }
+                .onChange(of: appState.isListenActive) { onRelayoutCollapsed() }
+                .onChange(of: appState.isLiveQAActive) { onRelayoutCollapsed() }
+                .onChange(of: appState.meetingDetector.pendingMeetingSuggestion) { onRelayoutCollapsed() }
             } else {
-                BotCompactList(host: appState, collapse: onToggleMinimize)
-                    .background(BrushedReelBackdrop(isDark: isDark))
-                    .clipShape(RoundedRectangle(cornerRadius: BrushedReelTokens.panelRadius))
+                AgentCapsuleDrawerView(appState: appState, collapse: onToggleMinimize)
+                    .clipShape(RoundedRectangle(cornerRadius: BrushedReelTokens.panelRadius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: BrushedReelTokens.panelRadius, style: .continuous)
+                            .strokeBorder(paper.engraveDark, lineWidth: 0.75)
+                    )
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

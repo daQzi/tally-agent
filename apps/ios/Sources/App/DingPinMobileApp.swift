@@ -81,14 +81,14 @@ public struct DingPinMobileApp: App {
         WindowGroup {
             ZStack {
                 if viewModel.canUseApp {
-                    rootContent.id(l10n.revision)
-                        .fontDesign(.rounded)
-                        .overlay {
-                            if viewModel.route == .remote && !viewModel.watchedPins.isEmpty {
-                                MagneticWindowIsland(viewModel: viewModel, remote: true)
-                            }
-                        }
-                        .transition(pageTransition)
+                    if viewModel.cloudAccount.requiresLoginGate {
+                        MobileLoginGateView(cloudAccount: viewModel.cloudAccount)
+                            .id(l10n.revision)
+                            .transition(pageTransition)
+                    } else {
+                        rootContent.id(l10n.revision)
+                            .transition(pageTransition)
+                    }
                 } else {
                     Color(uiColor: .systemBackground).ignoresSafeArea()
                     if viewModel.introComplete && !viewModel.launchCheckComplete {
@@ -134,6 +134,11 @@ public struct DingPinMobileApp: App {
             .task { viewModel.startLaunchUpdateCheck() }
             .onChange(of: viewModel.canUseApp) { _, allowed in
                 if allowed && scenePhase == .active { viewModel.handleSceneDidBecomeActive() }
+            }
+            .onChange(of: viewModel.cloudAccount.isLoggedIn) { _, loggedIn in
+                if loggedIn && viewModel.canUseApp && scenePhase == .active {
+                    viewModel.handleSceneDidBecomeActive()
+                }
             }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
@@ -219,14 +224,8 @@ public struct DingPinMobileApp: App {
             PairingView(viewModel: viewModel)
                 .transition(pageTransition)
         case .home:
-            if let activePin = viewModel.activePinDetail {
-                PinDetailView(viewModel: viewModel, pin: activePin)
-                    .id(activePin.id)
-                    .transition(pageTransition)
-            } else {
-                HomeMonitorView(viewModel: viewModel)
-                    .transition(pageTransition)
-            }
+            HomeMonitorView(viewModel: viewModel)
+                .transition(pageTransition)
         case .remote:
             RemoteWorkspaceView(viewModel: viewModel)
                 .transition(pageTransition)

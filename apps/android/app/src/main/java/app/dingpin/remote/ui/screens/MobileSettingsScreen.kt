@@ -105,8 +105,7 @@ private enum class SettingsRoute {
     BEZEL,
     APPEARANCE,
     LANGUAGE,
-    ABOUT,
-    ADVANCED_NETWORK
+    ABOUT
 }
 
 internal data class DingPinNavTabItem(
@@ -122,57 +121,56 @@ internal fun DingPinBottomNavBar(
     items: List<DingPinNavTabItem>,
     colors: DingPinColors
 ) {
-    Surface(
-        color = colors.dockGlass,
-        shape = RoundedCornerShape(BrushedReelTokens.dockRadius.dp),
-        shadowElevation = 0.dp,
-        modifier = Modifier.navigationBarsPadding().fillMaxWidth()
+    // Porcelain Deck signature floating hairline tab capsule
+    Box(
+        modifier = Modifier
+            .navigationBarsPadding()
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 10.dp)
     ) {
-        Column(Modifier.fillMaxWidth()) {
-            HorizontalDivider(color = colors.border, thickness = 0.6.dp)
+        Surface(
+            color = colors.surface,
+            shape = CircleShape,
+            border = BorderStroke(0.6.dp, colors.border),
+            shadowElevation = if (colors.isDark) 0.dp else 6.dp,
+            modifier = Modifier.fillMaxWidth().height(64.dp)
+        ) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 62.dp).padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                Modifier.fillMaxSize().padding(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 items.forEach { item ->
                     Column(
                         Modifier
                             .weight(1f)
-                            .clickable(onClick = item.onClick)
-                            .padding(vertical = 4.dp),
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .background(if (item.selected) colors.recessed else Color.Transparent)
+                            .clickable(onClick = item.onClick),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Box(
-                            Modifier
-                                .width(52.dp)
-                                .height(30.dp)
-                                .background(
-                                    if (item.selected) colors.azureSoft else Color.Transparent,
-                                    RoundedCornerShape(999.dp)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
+                        Box(contentAlignment = Alignment.TopEnd) {
                             Icon(
                                 item.icon,
                                 contentDescription = null,
-                                tint = if (item.selected) colors.azure else colors.muted,
+                                tint = if (item.selected) colors.ink else colors.muted,
                                 modifier = Modifier.size(20.dp)
                             )
                             if (item.showBadgeDot) {
                                 Box(
                                     Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 3.dp, end = 10.dp)
-                                        .size(7.dp)
+                                        .size(6.dp)
                                         .background(colors.vermilion, CircleShape)
                                 )
                             }
                         }
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             item.label,
-                            color = if (item.selected) colors.azure else colors.muted,
-                            fontSize = 11.sp,
+                            color = if (item.selected) colors.ink else colors.muted,
+                            fontSize = 11.5.sp,
                             fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -194,6 +192,7 @@ fun MobileSettingsScreen(
 ) {
     val colors = LocalDingPinColors.current
     val quality by viewModel.streamQualityPreset.collectAsState()
+    val highRefreshEnabled by viewModel.highRefreshEnabled.collectAsState()
     val videoFit by viewModel.videoFitMode.collectAsState()
     val touchMode by viewModel.touchMode.collectAsState()
     val tailscaleReady by viewModel.tailscaleReady.collectAsState()
@@ -254,47 +253,26 @@ fun MobileSettingsScreen(
                     .padding(bottom = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(BrushedReelTokens.sectionGap.dp)
             ) {
-                WorkbenchTitle(tr("wb.tab_settings"), colors)
+                WorkbenchTitle(tr("mobile.tab.mine"), colors)
+                MobileAccountPlate(viewModel = viewModel)
 
                 SettingsSectionGroup(
                     title = tr("connection.device_group"),
                     colors = colors
                 ) {
-                    diagnosticDevice?.let { device ->
-                        SettingsNavigationRow(
-                            icon = Icons.Rounded.DesktopMac,
-                            iconTint = colors.azure,
-                            iconBg = colors.azureSoft,
-                            title = tr("connection.mode"),
-                            value = device.connectionMode.label,
-                            colors = colors,
-                            onClick = { route = SettingsRoute.CONNECTION }
-                        )
-                        SettingsRowDivider(colors)
-                    }
                     SettingsActionRow(
                         icon = Icons.Rounded.Speed,
-                        iconTint = colors.azure,
-                        iconBg = colors.azureSoft,
+                        iconTint = colors.ink,
+                        iconBg = Color.Transparent,
                         title = tr("tab.link_diagnostics"),
                         colors = colors,
                         onClick = { showDiagSheet = true }
                     )
                     SettingsRowDivider(colors)
-                    SettingsNavigationRow(
-                        icon = Icons.Rounded.Hub,
-                        iconTint = colors.azure,
-                        iconBg = colors.azureSoft,
-                        title = tr("wb.open_advanced_network"),
-                        value = "",
-                        colors = colors,
-                        onClick = { route = SettingsRoute.ADVANCED_NETWORK }
-                    )
-                    SettingsRowDivider(colors)
                     SettingsToggleRow(
                         icon = Icons.Rounded.Bolt,
-                        iconTint = colors.emerald,
-                        iconBg = colors.emeraldSoft,
+                        iconTint = colors.ink,
+                        iconBg = Color.Transparent,
                         title = tr("pair.auto_reconnect"),
                         subtitle = tr("connection.reconnect_method"),
                         checked = autoReconnect,
@@ -303,53 +281,30 @@ fun MobileSettingsScreen(
                     )
                 }
 
-                // Group 1: Remote Experience
+                // Group 1: Remote Experience (streamlined: frameless default, no bezel or offline clutter)
                 SettingsSectionGroup(
                     title = tr("settings.group_remote"),
                     colors = colors
                 ) {
                     SettingsNavigationRow(
                         icon = Icons.Rounded.Tune,
-                        iconTint = colors.azure,
-                        iconBg = colors.azureSoft,
+                        iconTint = colors.ink,
+                        iconBg = Color.Transparent,
                         title = tr("workspace.display_controls"),
                         value = quality.shortLabel,
                         colors = colors,
                         onClick = { route = SettingsRoute.CONTROLS }
                     )
-                    SettingsRowDivider(colors)
                     if (isConnected && layoutControl) {
+                        SettingsRowDivider(colors)
                         SettingsNavigationRow(
                             icon = Icons.Rounded.DesktopMac,
-                            iconTint = colors.indigo,
-                            iconBg = colors.indigoSoft,
+                            iconTint = colors.ink,
+                            iconBg = Color.Transparent,
                             title = tr("settings.layout"),
                             value = tr("settings.$layout"),
                             colors = colors,
                             onClick = { showLayouts = true }
-                        )
-                        SettingsRowDivider(colors)
-                    } else if (!isConnected) {
-                        Text(tr("settings.offline"), modifier = Modifier.padding(12.dp), color = colors.muted)
-                    }
-                    SettingsNavigationRow(
-                        icon = Icons.Rounded.Smartphone,
-                        iconTint = colors.azure,
-                        iconBg = colors.azureSoft,
-                        title = tr("ws.display_frame_title"),
-                        value = remoteBezelMode.label,
-                        colors = colors,
-                        onClick = { route = SettingsRoute.BEZEL }
-                    )
-                    if (isConnected) {
-                        SettingsRowDivider(colors)
-                        SettingsActionRow(
-                            icon = Icons.Rounded.Restore,
-                            iconTint = colors.emerald,
-                            iconBg = colors.emeraldSoft,
-                            title = tr("settings.restore_windows_title"),
-                            colors = colors,
-                            onClick = { viewModel.requestRestoreAllHostWindows() }
                         )
                     }
                 }
@@ -361,8 +316,8 @@ fun MobileSettingsScreen(
                 ) {
                     SettingsNavigationRow(
                         icon = Icons.Rounded.Palette,
-                        iconTint = Color(0xFF9333EA),
-                        iconBg = Color(0xFF9333EA).copy(alpha = 0.14f),
+                        iconTint = colors.ink,
+                        iconBg = Color.Transparent,
                         title = tr("theme.title"),
                         value = themeLabel,
                         colors = colors,
@@ -371,8 +326,8 @@ fun MobileSettingsScreen(
                     SettingsRowDivider(colors)
                     SettingsNavigationRow(
                         icon = Icons.Rounded.Language,
-                        iconTint = Color(0xFF0D9488),
-                        iconBg = Color(0xFF0D9488).copy(alpha = 0.14f),
+                        iconTint = colors.ink,
+                        iconBg = Color.Transparent,
                         title = tr("lang.title"),
                         value = L10n.displayLabel(appLanguage),
                         colors = colors,
@@ -381,8 +336,8 @@ fun MobileSettingsScreen(
                     SettingsRowDivider(colors)
                     SettingsNavigationRow(
                         icon = Icons.Rounded.Info,
-                        iconTint = colors.muted,
-                        iconBg = colors.recessed,
+                        iconTint = colors.ink,
+                        iconBg = Color.Transparent,
                         title = tr("update.about_title"),
                         value = "v${AppUpdater.currentVersion()}",
                         colors = colors,
@@ -430,6 +385,17 @@ fun MobileSettingsScreen(
                             viewModel.selectQuality(preset)
                         }
                     }
+                    SettingsRowDivider(colors)
+                    SettingsToggleRow(
+                        icon = Icons.Rounded.Bolt,
+                        iconTint = colors.emerald,
+                        iconBg = colors.emeraldSoft,
+                        title = tr("ws.high_refresh_title"),
+                        subtitle = tr("ws.high_refresh_desc"),
+                        checked = highRefreshEnabled,
+                        colors = colors,
+                        onCheckedChange = viewModel::setHighRefreshEnabled
+                    )
                 }
                 SettingsSectionGroup(title = tr("ws.zoom_label"), colors = colors) {
                     VideoFitMode.entries.forEachIndexed { index, mode ->
@@ -592,27 +558,6 @@ fun MobileSettingsScreen(
                             }
                         )
                     }
-                }
-            }
-        }
-
-        SettingsRoute.ADVANCED_NETWORK -> {
-            SettingsSubPageContainer(
-                title = tr("wb.open_advanced_network"),
-                colors = colors,
-                onBack = { route = SettingsRoute.ROOT }
-            ) {
-                SettingsSectionGroup(title = null, colors = colors) {
-                    SettingsToggleRow(
-                        icon = Icons.Rounded.Hub,
-                        iconTint = colors.azure,
-                        iconBg = colors.azureSoft,
-                        title = tr("net.mode_direct_only"),
-                        subtitle = tr("net.mode_direct_only_desc"),
-                        checked = directOnlyNoRelay,
-                        colors = colors,
-                        onCheckedChange = viewModel::setDirectOnlyNoRelay
-                    )
                 }
             }
         }
@@ -802,20 +747,21 @@ private fun SettingsSectionGroup(
     colors: DingPinColors,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(Modifier.padding(horizontal = BrushedReelTokens.pageMargin.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.padding(horizontal = BrushedReelTokens.pageMargin.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!title.isNullOrBlank()) {
             Text(
-                text = title.uppercase(),
+                text = title,
                 color = colors.muted,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
         }
         Surface(
             color = colors.surface,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(0.8.dp, colors.border),
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(0.6.dp, colors.border),
+            shadowElevation = if (colors.isDark) 0.dp else 2.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth(), content = content)
@@ -827,7 +773,7 @@ private fun SettingsSectionGroup(
 private fun SettingsRowDivider(colors: DingPinColors) {
     HorizontalDivider(
         color = colors.border,
-        thickness = 0.6.dp,
+        thickness = 0.5.dp,
         modifier = Modifier.padding(start = 52.dp)
     )
 }
@@ -839,13 +785,10 @@ private fun SettingsIconBadge(
     bg: Color
 ) {
     Box(
-        modifier = Modifier
-            .size(30.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(bg),
+        modifier = Modifier.size(24.dp),
         contentAlignment = Alignment.Center
     ) {
-        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(17.dp))
+        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
     }
 }
 
@@ -923,7 +866,7 @@ private fun SettingsToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = colors.azure)
+            colors = SwitchDefaults.colors(checkedTrackColor = colors.vermilion)
         )
     }
 }

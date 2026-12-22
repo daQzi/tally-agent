@@ -11,6 +11,10 @@ private let secretSQLiteTransient = unsafeBitCast(-1, to: sqlite3_destructor_typ
 public final class LocalEncryptedSecretStore: @unchecked Sendable {
     public static let defaultOpenAIAccount = "openai_compatible_api_key"
     public static let defaultSTTAccount = "openai_compatible_stt_api_key"
+    public static let cloudAccessTokenAccount = "tally_cloud_access_token"
+    public static let cloudRefreshTokenAccount = "tally_cloud_refresh_token"
+    public static let cloudEntitlementEnvelopeAccount = "tally_cloud_entitlement_envelope"
+    public static let cloudUserProfileAccount = "tally_cloud_user_profile"
     private static let hkdfSalt = Data("app.tally.vault.v1".utf8)
 
     private let lock = NSLock()

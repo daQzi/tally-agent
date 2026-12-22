@@ -17,7 +17,7 @@ private struct RawPayload: Encodable {
     let timestampMs: UInt64
 }
 
-private func collectAncestorPIDs(limit: Int = 8) -> [Int32] {
+private func collectAncestorPIDs(limit: Int = 16) -> [Int32] {
     var result: [Int32] = []
     var current = getppid()
     var seen = Set<Int32>([getpid()])

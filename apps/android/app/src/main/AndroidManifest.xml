@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -49,6 +50,11 @@
                 <data
                     android:host="alert"
                     android:scheme="tally" />
+                <data
+                    android:host="login"
+                    android:scheme="tally" />
+                <data
+                    android:scheme="tally-login" />
                 <data
                     android:host="pair"
                     android:scheme="dingpin" />

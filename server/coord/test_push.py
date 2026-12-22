@@ -141,6 +141,49 @@ class BlindPushRelayTests(unittest.TestCase):
         status_bad, _, _ = _asgi_request("POST", "/v1/push/send", json_body=bad_sig)
         self.assertEqual(status_bad, 401)
 
+    def test_cloud_push_quota_token_enforces_free_and_pro_daily_limits(self):
+        cloud_priv = Ed25519PrivateKey.generate()
+        cloud_pub_b64 = base64.urlsafe_b64encode(cloud_priv.public_key().public_bytes_raw()).rstrip(b"=").decode("ascii")
+        self.store.cloud_verify_pubkey = cloud_pub_b64
+
+        def make_quota_token(limit: int, exp_ms: int) -> str:
+            ep = self.key.public_key().public_bytes_raw().hex()
+            pl = base64.urlsafe_b64encode(
+                json.dumps({"sub": "usr_1", "ep": ep, "daily_push_limit": limit, "exp": exp_ms}, separators=(",", ":")).encode()
+            ).rstrip(b"=").decode("ascii")
+            sig = base64.urlsafe_b64encode(cloud_priv.sign(pl.encode("ascii"))).rstrip(b"=").decode("ascii")
+            return f"Bearer pq1.{pl}.{sig}"
+
+        reg = _sign_push(
+            self.key,
+            "register",
+            {"provider": "apns", "platform": "ios", "token": "tok-q"},
+            ts_ms=self.now,
+        )
+        self.assertEqual(_asgi_request("POST", "/v1/push/register", json_body=reg)[0], 200)
+
+        cipher = base64.b64encode(b"cipher-quota-bytes").decode("ascii")
+        nonce_b64 = base64.b64encode(os.urandom(12)).decode("ascii")
+
+        def send_with_header(auth_header: str) -> tuple[int, dict]:
+            req = _sign_push(self.key, "send", {"ciphertext_b64": cipher, "nonce_b64": nonce_b64}, ts_ms=self.now)
+            st, _, body = _asgi_request("POST", "/v1/push/send", headers={"Authorization": auth_header}, json_body=req)
+            return st, body
+
+        free_tok = make_quota_token(limit=2, exp_ms=self.now + 60_000)
+        self.assertEqual(send_with_header(free_tok)[0], 200)
+        self.assertEqual(send_with_header(free_tok)[0], 200)
+        st3, body3 = send_with_header(free_tok)
+        self.assertEqual(st3, 429)
+        self.assertEqual(body3["detail"], "push_quota_exceeded")
+
+        # Upgrading to Pro quota token immediately unlocks higher daily limit
+        pro_tok = make_quota_token(limit=2000, exp_ms=self.now + 60_000)
+        self.assertEqual(send_with_header(pro_tok)[0], 200)
+
+        # Invalid/tampered token is rejected with 401
+        self.assertEqual(send_with_header(pro_tok + "X")[0], 401)
+
 
 if __name__ == "__main__":
     unittest.main()

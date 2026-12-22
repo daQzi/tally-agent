@@ -16,6 +16,29 @@ public struct DeviceBookEntry: Codable, Identifiable, Equatable, Sendable {
     private var savedTailscaleAddress: String?
     var lanAddress: String?
     var certFingerprint: String?
+    public var endpointId: String?
+    public var cloudHostId: String?
+
+    public var resolvedEndpointId: String {
+        let ep = (endpointId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if Self.isHexEndpointId(ep) { return ep }
+        let cleanTarget = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return Self.isHexEndpointId(cleanTarget) ? cleanTarget : ""
+    }
+
+    public var resolvedCloudHostId: String {
+        (cloudHostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func isHexEndpointId(_ raw: String) -> Bool {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.count == 64 && clean.allSatisfy(\.isHexDigit)
+    }
+
+    public static func isCloudRecordId(_ raw: String) -> Bool {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.hasPrefix("dev_") || clean.hasPrefix("hst_")
+    }
 
     public var connectionMode: ConnectionMode {
         get { savedConnectionMode ?? (ConnectionMode.isTailscaleAddress(target) ? .tailscale : .dingpin) }
@@ -33,7 +56,11 @@ public struct DeviceBookEntry: Codable, Identifiable, Equatable, Sendable {
     }
 
     public var connectionTarget: String { connectionMode == .tailscale ? tailscaleAddress : target }
-    var peerHint: String { remoteDeviceId.isEmpty ? deviceCode : remoteDeviceId }
+    var peerHint: String {
+        if !remoteDeviceId.isEmpty { return remoteDeviceId }
+        if !resolvedEndpointId.isEmpty { return resolvedEndpointId }
+        return deviceCode
+    }
 
     var connectionOptions: ConnectionOptions {
         ConnectionOptions(mode: connectionMode, peer_hint: peerHint, device_code: deviceCode,
@@ -50,7 +77,9 @@ public struct DeviceBookEntry: Codable, Identifiable, Equatable, Sendable {
         notes: String = "",
         remoteDeviceId: String = "",
         deviceCode: String = "",
-        lastConnectedMs: UInt64 = 0
+        lastConnectedMs: UInt64 = 0,
+        endpointId: String? = nil,
+        cloudHostId: String? = nil
     ) {
         self.id = id
         self.alias = alias
@@ -62,6 +91,8 @@ public struct DeviceBookEntry: Codable, Identifiable, Equatable, Sendable {
         self.remoteDeviceId = remoteDeviceId
         self.deviceCode = deviceCode
         self.lastConnectedMs = lastConnectedMs
+        self.endpointId = endpointId
+        self.cloudHostId = cloudHostId
     }
 
     @MainActor
@@ -77,6 +108,9 @@ public struct DeviceBookEntry: Codable, Identifiable, Equatable, Sendable {
         if digits.count == 9 && clean.allSatisfy({ $0.isNumber || $0 == " " || $0 == "-" }) {
             let s = Array(digits)
             return "\(String(s[0..<3])) \(String(s[3..<6])) \(String(s[6..<9]))"
+        }
+        if clean.count == 64 && clean.allSatisfy({ $0.isHexDigit }) {
+            return "云端已同步 · 一键免扫码直连"
         }
         if clean.hasPrefix("tally://") || clean.hasPrefix("openuu://") || clean.hasPrefix("dingpin://") {
             if deviceCode.count == 9 {
@@ -114,47 +148,148 @@ public final class DeviceBookStore {
 
     public func loadEntries() -> [DeviceBookEntry] {
         guard let data = try? Data(contentsOf: fileURL),
-              let entries = try? JSONDecoder().decode([DeviceBookEntry].self, from: data)
+              let raw = try? JSONDecoder().decode([DeviceBookEntry].self, from: data)
         else {
             return []
         }
-        return sortEntries(entries)
+        let deduped = deduplicateEntries(raw)
+        if deduped.count != raw.count || deduped != sortEntries(raw) {
+            saveEntriesInternal(deduped)
+        }
+        return deduped
     }
 
     public func saveEntries(_ entries: [DeviceBookEntry]) {
+        saveEntriesInternal(deduplicateEntries(entries))
+    }
+
+    private func saveEntriesInternal(_ entries: [DeviceBookEntry]) {
         let sorted = sortEntries(entries)
         guard let data = try? JSONEncoder().encode(sorted) else { return }
         try? data.write(to: fileURL, options: [.atomic])
     }
 
+    private static let legacyPlaceholderAliases: Set<String> = [
+        "dingpin-mac", "dingpin-pc", "tally-mac", "tally-pc", "openuu-mac", "openuu-pc"
+    ]
+
+    private func isPlaceholderAlias(_ alias: String) -> Bool {
+        let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.contains("://") { return true }
+        if Self.legacyPlaceholderAliases.contains(trimmed.lowercased()) { return true }
+        let noPort = trimmed.split(separator: ":").first.map(String.init) ?? trimmed
+        if noPort.range(of: #"^\d{1,3}(\.\d{1,3}){3}$"#, options: .regularExpression) != nil { return true }
+        let digits = trimmed.filter(\.isNumber)
+        if digits.count == 9 && trimmed.allSatisfy({ $0.isNumber || $0.isWhitespace }) { return true }
+        return false
+    }
+
+    private func isRawLanIP(_ target: String) -> Bool {
+        let clean = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.range(of: #"^\d{1,3}(\.\d{1,3}){3}(:\d+)?$"#, options: .regularExpression) != nil
+            && !ConnectionMode.isTailscaleAddress(clean)
+    }
+
+    private func normalizeEntry(_ entry: DeviceBookEntry) -> DeviceBookEntry {
+        var out = entry
+        let cleanTarget = entry.target.trimmingCharacters(in: .whitespacesAndNewlines)
+        out.target = cleanTarget
+        let digits = entry.deviceCode.filter(\.isNumber)
+        if digits.count == 9 {
+            out.deviceCode = digits
+        } else {
+            let targetDigits = cleanTarget.filter(\.isNumber)
+            if targetDigits.count == 9 && cleanTarget.allSatisfy({ $0.isNumber || $0 == " " || $0 == "-" }) {
+                out.deviceCode = targetDigits
+            }
+        }
+        let ep = entry.resolvedEndpointId
+        out.endpointId = ep.isEmpty ? nil : ep
+        let ch = entry.resolvedCloudHostId.isEmpty
+            ? (entry.remoteDeviceId.hasPrefix("hst_") ? entry.remoteDeviceId : "")
+            : entry.resolvedCloudHostId
+        out.cloudHostId = ch.isEmpty ? nil : ch
+        if DeviceBookEntry.isCloudRecordId(entry.remoteDeviceId) {
+            out.remoteDeviceId = ""
+        }
+        return out
+    }
+
+    private func entriesMatch(_ lhs: DeviceBookEntry, _ rhs: DeviceBookEntry) -> Bool {
+        if !lhs.id.isEmpty && lhs.id == rhs.id { return true }
+        let lHost = lhs.resolvedCloudHostId
+        let rHost = rhs.resolvedCloudHostId
+        if !lHost.isEmpty && lHost == rHost { return true }
+        let lEp = lhs.resolvedEndpointId
+        let rEp = rhs.resolvedEndpointId
+        if !lEp.isEmpty && !rEp.isEmpty && lEp.caseInsensitiveCompare(rEp) == .orderedSame { return true }
+        let lCode = lhs.deviceCode.filter(\.isNumber)
+        let rCode = rhs.deviceCode.filter(\.isNumber)
+        if lCode.count == 9 && rCode.count == 9 && lCode == rCode { return true }
+        if !lhs.remoteDeviceId.isEmpty && !rhs.remoteDeviceId.isEmpty && lhs.remoteDeviceId == rhs.remoteDeviceId {
+            return true
+        }
+        let lt = lhs.target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rt = rhs.target.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !lt.isEmpty && lt == rt && lhs.port == rhs.port
+    }
+
+    private func combineEntries(_ existing: DeviceBookEntry, _ incoming: DeviceBookEntry, preserveDetails: Bool = true) -> DeviceBookEntry {
+        let prev = normalizeEntry(existing)
+        let next = normalizeEntry(incoming)
+        var merged = next
+        merged.id = prev.id
+        if preserveDetails {
+            if !isPlaceholderAlias(prev.alias) {
+                merged.alias = prev.alias
+            } else if !isPlaceholderAlias(next.alias) {
+                merged.alias = next.alias
+            } else {
+                merged.alias = prev.alias.isEmpty ? next.alias : prev.alias
+            }
+            if merged.savedPin.isEmpty { merged.savedPin = prev.savedPin }
+            merged.favorite = prev.favorite || next.favorite
+            if merged.notes.isEmpty { merged.notes = prev.notes }
+        }
+        if merged.remoteDeviceId.isEmpty { merged.remoteDeviceId = prev.remoteDeviceId }
+        if merged.deviceCode.isEmpty { merged.deviceCode = prev.deviceCode }
+        if merged.resolvedEndpointId.isEmpty && !prev.resolvedEndpointId.isEmpty {
+            merged.endpointId = prev.resolvedEndpointId
+        }
+        if merged.resolvedCloudHostId.isEmpty && !prev.resolvedCloudHostId.isEmpty {
+            merged.cloudHostId = prev.resolvedCloudHostId
+        }
+        if merged.tailscaleAddress.isEmpty { merged.tailscaleAddress = prev.tailscaleAddress }
+        if (merged.lanAddress ?? "").isEmpty { merged.lanAddress = prev.lanAddress }
+        if (merged.certFingerprint ?? "").isEmpty { merged.certFingerprint = prev.certFingerprint }
+        if isRawLanIP(merged.target) && !prev.target.isEmpty && !isRawLanIP(prev.target) {
+            merged.target = prev.target
+        }
+        merged.dingPinAvailable = prev.dingPinAvailable || next.dingPinAvailable
+        merged.lastConnectedMs = max(prev.lastConnectedMs, next.lastConnectedMs)
+        return merged
+    }
+
+    public func deduplicateEntries(_ entries: [DeviceBookEntry]) -> [DeviceBookEntry] {
+        var acc: [DeviceBookEntry] = []
+        for raw in entries {
+            let cleaned = normalizeEntry(raw)
+            if let idx = acc.firstIndex(where: { entriesMatch($0, cleaned) }) {
+                acc[idx] = combineEntries(acc[idx], cleaned)
+            } else {
+                acc.append(cleaned)
+            }
+        }
+        return sortEntries(acc)
+    }
+
     public func upsert(_ entry: DeviceBookEntry, preserveDetails: Bool = true) -> [DeviceBookEntry] {
         var list = loadEntries()
-        let cleanTarget = entry.target.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let idx = list.firstIndex(where: {
-            if $0.id == entry.id || (!entry.remoteDeviceId.isEmpty && $0.remoteDeviceId == entry.remoteDeviceId) {
-                return true
-            }
-            guard entry.remoteDeviceId.isEmpty || $0.remoteDeviceId.isEmpty else { return false }
-            return (!entry.deviceCode.isEmpty && $0.deviceCode == entry.deviceCode) ||
-                (!cleanTarget.isEmpty && $0.target == cleanTarget && $0.port == entry.port)
-        }) {
-            let previous = list[idx]
-            var merged = entry
-            merged.id = previous.id
-            if preserveDetails {
-                let alias = previous.alias
-                if !alias.isEmpty && !alias.contains("://") && alias != previous.target {
-                    merged.alias = alias
-                }
-                if merged.savedPin.isEmpty { merged.savedPin = previous.savedPin }
-                if merged.remoteDeviceId.isEmpty { merged.remoteDeviceId = previous.remoteDeviceId }
-                if merged.deviceCode.isEmpty { merged.deviceCode = previous.deviceCode }
-                merged.favorite = previous.favorite
-                merged.notes = previous.notes
-            }
-            list[idx] = merged
+        let normalized = normalizeEntry(entry)
+        if let idx = list.firstIndex(where: { entriesMatch($0, normalized) }) {
+            list[idx] = combineEntries(list[idx], normalized, preserveDetails: preserveDetails)
         } else {
-            list.append(entry)
+            list.append(normalized)
         }
         saveEntries(list)
         return loadEntries()
@@ -165,6 +300,115 @@ public final class DeviceBookStore {
         list.removeAll { $0.id == id }
         saveEntries(list)
         return list
+    }
+
+    public func mergeCloudDevices(_ cloudDevices: [MobileCloudDeviceItem]) -> [DeviceBookEntry] {
+        mergeCloudDevicesReconciled(cloudDevices, reconcileRemovals: false).entries
+    }
+
+    public func mergeCloudDevicesReconciled(
+        _ cloudDevices: [MobileCloudDeviceItem],
+        reconcileRemovals: Bool
+    ) -> (entries: [DeviceBookEntry], removedPeerIDs: [String]) {
+        var list = loadEntries()
+        var matchedIDs: Set<String> = []
+        for dev in cloudDevices where dev.deviceRole.lowercased() == "host" {
+            let cleanCode = dev.deviceCode.filter(\.isNumber)
+            let validCode = cleanCode.count == 9 ? cleanCode : ""
+            let cleanEp = dev.endpointID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let validEp = DeviceBookEntry.isHexEndpointId(cleanEp) ? cleanEp : ""
+            let cleanHostID = dev.hostID.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let primaryTarget: String
+            if !validCode.isEmpty {
+                primaryTarget = validCode
+            } else if !validEp.isEmpty {
+                primaryTarget = validEp
+            } else if !dev.tailscaleIP.isEmpty {
+                primaryTarget = dev.tailscaleIP
+            } else {
+                primaryTarget = dev.lanHint
+            }
+            guard !primaryTarget.isEmpty else { continue }
+
+            if let idx = list.firstIndex(where: {
+                (!cleanHostID.isEmpty && $0.resolvedCloudHostId == cleanHostID) ||
+                (!validEp.isEmpty && ($0.resolvedEndpointId.caseInsensitiveCompare(validEp) == .orderedSame ||
+                    $0.target.caseInsensitiveCompare(validEp) == .orderedSame)) ||
+                (!validCode.isEmpty && $0.deviceCode == validCode) ||
+                (!dev.deviceID.isEmpty && $0.remoteDeviceId == dev.deviceID)
+            }) {
+                var existing = list[idx]
+                if !cleanHostID.isEmpty { existing.cloudHostId = cleanHostID }
+                if !validEp.isEmpty { existing.endpointId = validEp }
+                if DeviceBookEntry.isCloudRecordId(existing.remoteDeviceId) {
+                    existing.remoteDeviceId = ""
+                }
+                if !validCode.isEmpty && existing.deviceCode != validCode {
+                    let targetWasCodeOrLanOrBlank = existing.target.isEmpty ||
+                        isRawLanIP(existing.target) ||
+                        existing.target.filter(\.isNumber).count == 9 ||
+                        DeviceBookEntry.isHexEndpointId(existing.target)
+                    existing.deviceCode = validCode
+                    if targetWasCodeOrLanOrBlank {
+                        existing.target = validCode
+                        existing.dingPinAvailable = true
+                    }
+                }
+                if (isRawLanIP(existing.target) || existing.target.isEmpty) && (!validCode.isEmpty || !validEp.isEmpty) {
+                    existing.target = primaryTarget
+                    existing.dingPinAvailable = true
+                }
+                if isPlaceholderAlias(existing.alias) && !dev.deviceName.isEmpty && !isPlaceholderAlias(dev.deviceName) {
+                    existing.alias = dev.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if !dev.tailscaleIP.isEmpty {
+                    existing.tailscaleAddress = dev.tailscaleIP
+                }
+                if !dev.lanHint.isEmpty {
+                    existing.lanAddress = dev.lanHint
+                }
+                list[idx] = existing
+                matchedIDs.insert(existing.id)
+            } else {
+                var entry = DeviceBookEntry(
+                    alias: dev.deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? primaryTarget : dev.deviceName.trimmingCharacters(in: .whitespacesAndNewlines),
+                    target: primaryTarget,
+                    port: DingPinLinkConstants.defaultPort,
+                    savedPin: "",
+                    favorite: false,
+                    notes: "",
+                    remoteDeviceId: "",
+                    deviceCode: validCode,
+                    lastConnectedMs: UInt64(max(0, dev.lastSeenMs)),
+                    endpointId: validEp.isEmpty ? nil : validEp,
+                    cloudHostId: cleanHostID.isEmpty ? nil : cleanHostID
+                )
+                entry.tailscaleAddress = dev.tailscaleIP
+                entry.lanAddress = dev.lanHint.isEmpty ? nil : dev.lanHint
+                entry.dingPinAvailable = !ConnectionMode.isTailscaleAddress(primaryTarget)
+                entry.connectionMode = entry.dingPinAvailable ? .dingpin : .tailscale
+                list.append(entry)
+                matchedIDs.insert(entry.id)
+            }
+        }
+
+        var removedPeerIDs: [String] = []
+        if reconcileRemovals {
+            var kept: [DeviceBookEntry] = []
+            for item in list {
+                if matchedIDs.contains(item.id) {
+                    kept.append(item)
+                } else if !item.remoteDeviceId.isEmpty && !DeviceBookEntry.isCloudRecordId(item.remoteDeviceId) {
+                    removedPeerIDs.append(item.remoteDeviceId)
+                }
+            }
+            list = kept
+        }
+
+        let finalEntries = deduplicateEntries(list)
+        saveEntriesInternal(finalEntries)
+        return (finalEntries, removedPeerIDs)
     }
 
     private func sortEntries(_ entries: [DeviceBookEntry]) -> [DeviceBookEntry] {

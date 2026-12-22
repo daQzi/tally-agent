@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private readonly ListenEngine _listenEngine;
     private readonly RemoteHostController _remoteHost;
     private readonly PinWindowManager _pinManager;
+    private readonly CloudAccountService _cloudAccount;
     private VisualWindowPickerWindow? _visualPicker;
     private readonly ObservableCollection<PinSession> _activePins = new();
     private readonly ObservableCollection<CandidateWindowInfo> _candidateWindows = new();
@@ -68,7 +69,8 @@ public partial class MainWindow : Window
         WatchEngine watchEngine,
         ListenEngine listenEngine,
         RemoteHostController remoteHost,
-        PinWindowManager pinManager)
+        PinWindowManager pinManager,
+        CloudAccountService? cloudAccount = null)
     {
         InitializeComponent();
         _settings = settings;
@@ -77,6 +79,7 @@ public partial class MainWindow : Window
         _listenEngine = listenEngine;
         _remoteHost = remoteHost;
         _pinManager = pinManager;
+        _cloudAccount = cloudAccount ?? new CloudAccountService(secrets);
 
         ActivePinsList.ItemsSource = _activePins;
         CandidateWindowsList.ItemsSource = _candidateWindows;
@@ -110,6 +113,7 @@ public partial class MainWindow : Window
         ListenModel.SelectedIndex = _settings.Current.ListenModel == LocalSpeechModel.SenseVoice.Id ? 1 : 0;
         RefreshPinsView();
         InitializeBots();
+        InitializeCloudUi();
         SwitchSection("bots");
         LinkDiagnosticsPanel.Bind(_remoteHost);
         RefreshRemoteView();
@@ -536,9 +540,12 @@ public partial class MainWindow : Window
             ? l10n["settings.remote.privacy_exit"]
             : l10n["settings.remote.privacy_btn"];
 
+        if (_cloudAccount.IsAuthenticated && string.IsNullOrEmpty(_cloudAccount.LatestBindingCode) && _remoteHost.EndpointId.Length == 64)
+            _ = _cloudAccount.CreateHostBindingCodeAsync();
         var payload = RemoteHostController.BuildPairingUri(
                 _servicePairing?.DeviceId ?? _remoteHost.DeviceId, _servicePairing?.Fingerprint ?? _remoteHost.PairingFingerprint, code, pin,
-                _servicePairing?.Lan ?? _remoteHost.LanIp, tailscale, port, allowDingPin, allowTailscale);
+                _servicePairing?.Lan ?? _remoteHost.LanIp, tailscale, port, allowDingPin, allowTailscale,
+                _cloudAccount.LatestBindingCode);
         PairingQrFrame.Visibility = payload.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (payload.Length == 0)
         {
@@ -599,10 +606,11 @@ public partial class MainWindow : Window
     {
         BotsPanel.Visibility = section == "bots" ? Visibility.Visible : Visibility.Collapsed;
         if (section == "bots") { RefreshBots(); RefreshShortcutRail(); }
+        ListenWorkspacePanel.Visibility = section == "listen" ? Visibility.Visible : Visibility.Collapsed;
         PinsPanel.Visibility = section == "pins" ? Visibility.Visible : Visibility.Collapsed;
         RemotePanel.Visibility = section == "remote" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPanel.Visibility = section == "settings" ? Visibility.Visible : Visibility.Collapsed;
-        if (section == "settings") { RefreshListenView(); RefreshAgentHookRows(); }
+        if (section == "settings") { RefreshListenView(); RefreshAgentHookRows(); RefreshCloudUi(); }
         if (section == "pins")
         {
             _ = RefreshCandidateWindowsAsync();
@@ -612,7 +620,7 @@ public partial class MainWindow : Window
             _remoteHost.StartHost();
         }
 
-        var btns = new[] { NavBotsBtn, NavRemoteBtn, NavSettingsBtn };
+        var btns = new[] { NavBotsBtn, NavListenBtn, NavRemoteBtn, NavSettingsBtn };
         foreach (var btn in btns)
         {
             var active = string.Equals(btn.Tag?.ToString(), section, StringComparison.OrdinalIgnoreCase);
@@ -989,11 +997,13 @@ public partial class MainWindow : Window
         var release = _requiredUpdate ?? (_showLaunchUpdate ? _pendingUpdate : null);
         bool required = _requiredUpdate is not null;
         var showingIntro = LaunchIntro.Visibility == Visibility.Visible;
-        var access = CanUseApp && !showingIntro;
+        var access = CanUseApp && !showingIntro && !_cloudAccount.RequiresLoginGate;
         MainNavigation.IsEnabled = access;
         MainContent.IsEnabled = access;
         var wasVisible = UpdateGate.Visibility == Visibility.Visible;
-        UpdateGate.Visibility = access || showingIntro ? Visibility.Collapsed : Visibility.Visible;
+        UpdateGate.Visibility = CanUseApp || showingIntro ? Visibility.Collapsed : Visibility.Visible;
+        CloudLoginGate.Visibility = CanUseApp && !showingIntro && _cloudAccount.RequiresLoginGate
+            ? Visibility.Visible : Visibility.Collapsed;
         UpdateGateActions.Visibility = _startupUpdateCheckComplete && release is not null
             ? Visibility.Visible : Visibility.Collapsed;
         UpdateGateTitle.Text = l10n.Get(

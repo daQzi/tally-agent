@@ -1,0 +1,1118 @@
+import CryptoKit
+import Foundation
+import Observation
+import Security
+import UIKit
+
+public struct MobileCloudConfig: Codable, Sendable, Equatable {
+    public let cloudURL: String
+    public let entitlementPubkeyB64: String
+
+    public init(cloudURL: String = "", entitlementPubkeyB64: String = "") {
+        self.cloudURL = cloudURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        self.entitlementPubkeyB64 = entitlementPubkeyB64.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var isEnabled: Bool { !cloudURL.isEmpty }
+
+    enum CodingKeys: String, CodingKey {
+        case cloudURL = "cloud_url"
+        case entitlementPubkeyB64 = "cloud_entitlement_pubkey"
+    }
+}
+
+public enum MobileMembershipPlan: String, Codable, Sendable, Equatable {
+    case free
+    case pro
+
+    public var badgeLabel: String { rawValue.uppercased() }
+}
+
+public enum MobileRelayProfileKind: String, Codable, Sendable, Equatable {
+    case economy
+    case pro
+}
+
+public struct MobileCloudUserProfile: Codable, Sendable, Equatable {
+    public let id: String
+    public let displayName: String
+    public let identifier: String
+    public let email: String
+    public let phone: String
+
+    public init(id: String, displayName: String, identifier: String, email: String = "", phone: String = "") {
+        self.id = id
+        self.displayName = displayName
+        self.identifier = identifier
+        self.email = email
+        self.phone = phone
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case displayName = "display_name"
+        case identifier
+        case email
+        case phone
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        identifier = try c.decodeIfPresent(String.self, forKey: .identifier) ?? ""
+        email = try c.decodeIfPresent(String.self, forKey: .email) ?? ""
+        phone = try c.decodeIfPresent(String.self, forKey: .phone) ?? ""
+    }
+}
+
+public struct MobileEntitlementFeatures: Codable, Sendable, Equatable {
+    public let managedAI: Bool
+    public let managedSTT: Bool
+    public let proRelay: Bool
+    public let accountDeviceSync: Bool
+    public let cloudBlindPush: Bool
+    public let mobileTeleprompter: Bool
+
+    public init(
+        managedAI: Bool = true,
+        managedSTT: Bool = true,
+        proRelay: Bool = false,
+        accountDeviceSync: Bool = true,
+        cloudBlindPush: Bool = true,
+        mobileTeleprompter: Bool = true
+    ) {
+        self.managedAI = managedAI
+        self.managedSTT = managedSTT
+        self.proRelay = proRelay
+        self.accountDeviceSync = accountDeviceSync
+        self.cloudBlindPush = cloudBlindPush
+        self.mobileTeleprompter = mobileTeleprompter
+    }
+}
+
+public struct MobileEntitlementLimits: Codable, Sendable, Equatable {
+    public let maxSyncedHosts: Int
+    public let maxSyncedMobiles: Int
+    public let relayProfile: MobileRelayProfileKind
+    public let relayMaxBitrateBps: Int
+    public let relayMaxFPS: Int
+    public let relayMaxLongEdge: Int
+    public let dailyRemoteCommands: Int
+    public let dailyPushLimit: Int
+    public let teleprompterFreeMinutes: Int
+
+    public init(
+        maxSyncedHosts: Int = 1,
+        maxSyncedMobiles: Int = 1,
+        relayProfile: MobileRelayProfileKind = .economy,
+        relayMaxBitrateBps: Int = 1_500_000,
+        relayMaxFPS: Int = 20,
+        relayMaxLongEdge: Int = 1600,
+        dailyRemoteCommands: Int = 20,
+        dailyPushLimit: Int = 30,
+        teleprompterFreeMinutes: Int = 5
+    ) {
+        self.maxSyncedHosts = maxSyncedHosts
+        self.maxSyncedMobiles = maxSyncedMobiles
+        self.relayProfile = relayProfile
+        self.relayMaxBitrateBps = relayMaxBitrateBps
+        self.relayMaxFPS = relayMaxFPS
+        self.relayMaxLongEdge = relayMaxLongEdge
+        self.dailyRemoteCommands = dailyRemoteCommands
+        self.dailyPushLimit = dailyPushLimit
+        self.teleprompterFreeMinutes = teleprompterFreeMinutes
+    }
+}
+
+public struct MobileEntitlementUsage: Codable, Sendable, Equatable {
+    public let aiCreditsUsed: Int
+    public let aiCreditsTotal: Int
+    public let sttMinutesUsed: Int
+    public let sttMinutesTotal: Int
+    public let remoteCommandsToday: Int
+    public let syncedDevicesCount: Int
+
+    public init(
+        aiCreditsUsed: Int = 0,
+        aiCreditsTotal: Int = 30,
+        sttMinutesUsed: Int = 0,
+        sttMinutesTotal: Int = 30,
+        remoteCommandsToday: Int = 0,
+        syncedDevicesCount: Int = 1
+    ) {
+        self.aiCreditsUsed = aiCreditsUsed
+        self.aiCreditsTotal = aiCreditsTotal
+        self.sttMinutesUsed = sttMinutesUsed
+        self.sttMinutesTotal = sttMinutesTotal
+        self.remoteCommandsToday = remoteCommandsToday
+        self.syncedDevicesCount = syncedDevicesCount
+    }
+}
+
+public struct MobileEntitlementPayload: Codable, Sendable, Equatable {
+    public let schemaVersion: Int
+    public let userID: String
+    public let plan: MobileMembershipPlan
+    public let planStatus: String
+    public let periodEndMs: Int64
+    public let issuedAtMs: Int64
+    public let expiresAtMs: Int64
+    public let graceUntilMs: Int64
+    public let features: MobileEntitlementFeatures
+    public let limits: MobileEntitlementLimits
+    public let usage: MobileEntitlementUsage
+
+    public static func freeFallback(userID: String = "") -> MobileEntitlementPayload {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        return MobileEntitlementPayload(
+            schemaVersion: 1,
+            userID: userID,
+            plan: .free,
+            planStatus: "active",
+            periodEndMs: 0,
+            issuedAtMs: nowMs,
+            expiresAtMs: nowMs + 86_400_000,
+            graceUntilMs: nowMs + 3 * 86_400_000,
+            features: MobileEntitlementFeatures(),
+            limits: MobileEntitlementLimits(),
+            usage: MobileEntitlementUsage()
+        )
+    }
+}
+
+public struct MobileRelayTokenResponse: Codable, Sendable, Equatable {
+    public let coordURL: String
+    public let relayURL: String
+    public let relayURLs: [String]
+    public let relayAuthToken: String
+    public let relayProfile: MobileRelayProfileKind
+    public let pushQuotaToken: String
+    public let expiresAtMs: Int64
+}
+
+public struct MobileCloudDeviceItem: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { deviceID.isEmpty ? hostID : deviceID }
+    public let deviceID: String
+    public let hostID: String
+    public let endpointID: String
+    public let deviceCode: String
+    public let deviceName: String
+    public let platform: String
+    public let deviceRole: String
+    public let lanHint: String
+    public let tailscaleIP: String
+    public let online: Bool
+    public let quotaState: String
+    public let lastSeenMs: Int64
+
+    public var isFrozenOverQuota: Bool {
+        quotaState.lowercased() == "frozen_over_quota"
+    }
+
+    public init(
+        deviceID: String,
+        hostID: String = "",
+        endpointID: String = "",
+        deviceCode: String = "",
+        deviceName: String,
+        platform: String,
+        deviceRole: String,
+        lanHint: String = "",
+        tailscaleIP: String = "",
+        online: Bool = false,
+        quotaState: String = "active",
+        lastSeenMs: Int64 = 0
+    ) {
+        self.deviceID = deviceID
+        self.hostID = hostID
+        self.endpointID = endpointID
+        self.deviceCode = deviceCode
+        self.deviceName = deviceName
+        self.platform = platform
+        self.deviceRole = deviceRole
+        self.lanHint = lanHint
+        self.tailscaleIP = tailscaleIP
+        self.online = online
+        self.quotaState = quotaState
+        self.lastSeenMs = lastSeenMs
+    }
+}
+
+public struct MobileAgentHookSession: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { sessionID }
+    public let sessionID: String
+    public let agent: String
+    public let agentName: String
+    public let projectName: String
+    public let cwd: String
+    public let phase: String
+    public let headline: String
+    public let detail: String
+    public let updatedAtMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case agent
+        case agentName = "agent_name"
+        case projectName = "project_name"
+        case cwd
+        case phase
+        case headline
+        case detail
+        case updatedAtMs = "updated_at_ms"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionID = try c.decodeIfPresent(String.self, forKey: .sessionID) ?? UUID().uuidString
+        agent = try c.decodeIfPresent(String.self, forKey: .agent) ?? "agent"
+        agentName = try c.decodeIfPresent(String.self, forKey: .agentName) ?? agent
+        projectName = try c.decodeIfPresent(String.self, forKey: .projectName) ?? ""
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        phase = try c.decodeIfPresent(String.self, forKey: .phase) ?? "running"
+        headline = try c.decodeIfPresent(String.self, forKey: .headline) ?? ""
+        detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+    }
+
+    public var needsAttention: Bool {
+        ["waiting_approval", "waiting_input", "error", "blocked"].contains(phase.lowercased())
+    }
+}
+
+public struct MobileLiveQATeleprompterEvent: Codable, Sendable, Equatable {
+    public let mode: String
+    public let active: Bool
+    public let question: String
+    public let answerMarkdown: String
+    public let isStreaming: Bool
+    public let citedSources: [String]
+    public let elapsedSeconds: Int
+    public let updatedAtMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case active
+        case question
+        case answerMarkdown = "answer_markdown"
+        case isStreaming = "is_streaming"
+        case citedSources = "cited_sources"
+        case elapsedSeconds = "elapsed_seconds"
+        case updatedAtMs = "updated_at_ms"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "live_qa"
+        active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? false
+        question = try c.decodeIfPresent(String.self, forKey: .question) ?? ""
+        answerMarkdown = try c.decodeIfPresent(String.self, forKey: .answerMarkdown) ?? ""
+        isStreaming = try c.decodeIfPresent(Bool.self, forKey: .isStreaming) ?? false
+        citedSources = try c.decodeIfPresent([String].self, forKey: .citedSources) ?? []
+        elapsedSeconds = try c.decodeIfPresent(Int.self, forKey: .elapsedSeconds) ?? 0
+        updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+    }
+}
+
+public struct MobileBoundHostQuotaConflictItem: Sendable, Equatable, Identifiable {
+    public var id: String { hostID }
+    public let hostID: String
+    public let displayName: String
+    public let platform: String
+    public let deviceCode: String
+    public let online: Bool
+
+    public init(hostID: String, displayName: String, platform: String, deviceCode: String = "", online: Bool = false) {
+        self.hostID = hostID
+        self.displayName = displayName
+        self.platform = platform
+        self.deviceCode = deviceCode
+        self.online = online
+    }
+}
+
+public struct MobileBindHostQuotaConflict: Sendable, Equatable {
+    public let maxBoundHosts: Int
+    public let activeCount: Int
+    public let planID: String
+    public let activeHosts: [MobileBoundHostQuotaConflictItem]
+
+    public init(maxBoundHosts: Int, activeCount: Int, planID: String, activeHosts: [MobileBoundHostQuotaConflictItem]) {
+        self.maxBoundHosts = maxBoundHosts
+        self.activeCount = activeCount
+        self.planID = planID
+        self.activeHosts = activeHosts
+    }
+}
+
+public enum MobileBindHostResult: Sendable, Equatable {
+    case bound
+    case quotaExceeded(MobileBindHostQuotaConflict)
+    case failed(String)
+}
+
+private struct MobileCloudErrorBody: Decodable {
+    let error: String?
+    let code: String?
+    let message: String?
+    let detail: String?
+}
+
+private enum CloudKeychainStore {
+    private static let service = "app.tally.ios.cloud"
+
+    static func save(_ value: String, account: String) {
+        let data = Data(value.utf8)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    static func load(account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data
+        else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func delete(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}
+
+/// Native iOS client for live `tally-cloud:password-v3` on `https://61.184.23.186` via pinned Rust TLS.
+@MainActor
+@Observable
+public final class CloudAccountStore {
+    public private(set) var config: MobileCloudConfig
+    public private(set) var user: MobileCloudUserProfile?
+    public private(set) var entitlement: MobileEntitlementPayload = .freeFallback()
+    public private(set) var relayToken: MobileRelayTokenResponse?
+    public private(set) var syncedDevices: [MobileCloudDeviceItem] = []
+    public private(set) var maxBoundHosts: Int = 1
+    public private(set) var activeHostCount: Int = 0
+    public private(set) var planExpiresAtText: String = ""
+    public private(set) var isBusy = false
+    public private(set) var errorMessage: String?
+    public private(set) var statusBanner: String?
+
+    public var isCloudEnabled: Bool { config.isEnabled }
+    public var isLoggedIn: Bool { user != nil && !(accessToken?.isEmpty ?? true) }
+    public var isPro: Bool { entitlement.plan == .pro && entitlement.planStatus != "expired" }
+    public var requiresLoginGate: Bool { isCloudEnabled && !isLoggedIn }
+    public var effectiveMaxBoundHosts: Int { max(maxBoundHosts, entitlement.limits.maxSyncedHosts, 1) }
+
+    @ObservationIgnored public var onDevicesSynced: (([MobileCloudDeviceItem]) -> Void)?
+    @ObservationIgnored public var onRelayTokenUpdated: ((MobileRelayTokenResponse) -> Void)?
+    @ObservationIgnored public var deviceIdentityProvider: (() -> (deviceID: String, endpointID: String))?
+
+    @ObservationIgnored private var accessToken: String?
+    @ObservationIgnored private var activeSessionID: String = ""
+    @ObservationIgnored private var activeRelayTicket: String = ""
+    @ObservationIgnored private var relayLeaseTask: Task<Void, Never>?
+
+    private static let installationIDKey = "tally.ios.cloud.installation_id"
+    private static let cachedEntitlementKey = "tally.ios.cloud.entitlement_v2"
+
+    public init() {
+        let envURL = ProcessInfo.processInfo.environment["TALLY_CLOUD_URL"] ?? ""
+        let envPubkey = ProcessInfo.processInfo.environment["TALLY_CLOUD_ENTITLEMENT_PUBKEY"] ?? ""
+        if !envURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.config = MobileCloudConfig(cloudURL: envURL, entitlementPubkeyB64: envPubkey)
+        } else {
+            self.config = DingPinTransportBridge.cloudConfig
+        }
+        restoreCachedSession()
+    }
+
+    private var stableInstallationID: String {
+        if let saved = UserDefaults.standard.string(forKey: Self.installationIDKey), !saved.isEmpty {
+            return saved
+        }
+        let fresh = "ios-\((UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString).lowercased())"
+        UserDefaults.standard.set(fresh, forKey: Self.installationIDKey)
+        return fresh
+    }
+
+    public func bootstrap() {
+        guard isCloudEnabled, isLoggedIn else { return }
+        Task { [weak self] in
+            await self?.refreshAll()
+        }
+    }
+
+    // MARK: - Auth (`tally-cloud:password-v3`)
+
+    public func registerWithPassword(username: String, password: String) async -> Bool {
+        await authenticatePassword(identifier: username, password: password, isRegister: true)
+    }
+
+    public func loginWithPassword(identifier: String, password: String) async -> Bool {
+        await authenticatePassword(identifier: identifier, password: password, isRegister: false)
+    }
+
+    private func authenticatePassword(identifier: String, password: String, isRegister: Bool) async -> Bool {
+        let clean = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !password.isEmpty else {
+            errorMessage = "请输入用户名与密码"
+            return false
+        }
+        if isRegister {
+            guard clean.range(of: #"^[a-zA-Z0-9_]{4,32}$"#, options: .regularExpression) != nil else {
+                errorMessage = "用户名需为 4-32 位字母、数字或下划线"
+                return false
+            }
+            guard password.count >= 6 && password.count <= 18 else {
+                errorMessage = "密码长度需为 6-18 位"
+                return false
+            }
+        } else {
+            guard password.count >= 6 else {
+                errorMessage = "密码长度至少 6 位"
+                return false
+            }
+        }
+        errorMessage = nil
+        statusBanner = nil
+        isBusy = true
+        defer { isBusy = false }
+
+        struct Req: Encodable {
+            let username: String
+            let password: String
+            let client_id: String
+            let installation_id: String
+            let device_name: String
+            let app_version: String
+        }
+        struct Resp: Decodable {
+            let token: String
+            let account_id: String
+            let device_id: String
+        }
+
+        do {
+            let resp: Resp = try await requestJSON(
+                method: "POST",
+                path: isRegister ? "/v1/auth/register" : "/v1/auth/login",
+                body: Req(
+                    username: clean.lowercased(),
+                    password: password,
+                    client_id: "tally.ios",
+                    installation_id: stableInstallationID,
+                    device_name: UIDevice.current.name,
+                    app_version: AppUpdateService.currentVersion
+                ),
+                authorized: false
+            )
+            accessToken = resp.token
+            let profile = MobileCloudUserProfile(id: resp.account_id, displayName: clean, identifier: clean)
+            user = profile
+            CloudKeychainStore.save(resp.token, account: "access_token")
+            if let data = try? JSONEncoder().encode(profile), let str = String(data: data, encoding: .utf8) {
+                CloudKeychainStore.save(str, account: "user_profile")
+            }
+            await refreshAll()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    public func bindHostWithCode(
+        _ bindingCode: String,
+        displayName: String? = nil,
+        replaceHostID: String? = nil
+    ) async -> MobileBindHostResult {
+        let clean = bindingCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isCloudEnabled, isLoggedIn, !clean.isEmpty, let token = accessToken, !token.isEmpty else {
+            return .failed("云端账号未登录或绑定码无效")
+        }
+        struct Req: Encodable {
+            let binding_code: String
+            let display_name: String?
+            let replace_host_id: String?
+        }
+        struct HintsDTO: Decodable {
+            let device_code: String?
+        }
+        struct ConflictHostDTO: Decodable {
+            let host_id: String
+            let display_name: String
+            let platform: String?
+            let online: Bool?
+            let connection_hints: HintsDTO?
+        }
+        struct ConflictResp: Decodable {
+            let code: String?
+            let error: String?
+            let limit: Int?
+            let max_bound_hosts: Int?
+            let active_count: Int?
+            let plan_id: String?
+            let active_hosts: [ConflictHostDTO]?
+        }
+        let cleanName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanReplace = replaceHostID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reqBody = Req(
+            binding_code: clean,
+            display_name: (cleanName?.isEmpty == false) ? cleanName : nil,
+            replace_host_id: (cleanReplace?.isEmpty == false) ? cleanReplace : nil
+        )
+        guard let bodyData = try? JSONEncoder().encode(reqBody),
+              let bodyStr = String(data: bodyData, encoding: .utf8)
+        else { return .failed("请求编码失败") }
+
+        let wire = await DingPinTransportBridge.cloudHTTPRequest(
+            method: "POST",
+            url: config.cloudURL + "/v1/products/tally/hosts/bind",
+            headers: [
+                "Authorization": "Bearer \(token)",
+                "Content-Type": "application/json",
+                "Idempotency-Key": UUID().uuidString
+            ],
+            body: bodyStr
+        )
+        guard wire.status > 0 else {
+            let msg = "连接云端失败：\(wire.error)"
+            errorMessage = msg
+            return .failed(msg)
+        }
+        let data = Data(wire.body.utf8)
+        if (200..<300).contains(wire.status) {
+            statusBanner = "电脑端已绑定到云端账号"
+            errorMessage = nil
+            await syncBoundHosts()
+            return .bound
+        }
+        if wire.status == 409,
+           let parsed = try? JSONDecoder().decode(ConflictResp.self, from: data),
+           (parsed.code == "host_quota_exceeded" || parsed.error == "host_quota_exceeded") {
+            let maxH = max(1, parsed.max_bound_hosts ?? parsed.limit ?? effectiveMaxBoundHosts)
+            let activeC = max(0, parsed.active_count ?? (parsed.active_hosts?.count ?? maxH))
+            let hosts = (parsed.active_hosts ?? []).map { h in
+                MobileBoundHostQuotaConflictItem(
+                    hostID: h.host_id,
+                    displayName: h.display_name,
+                    platform: h.platform ?? "macos",
+                    deviceCode: h.connection_hints?.device_code ?? "",
+                    online: h.online ?? false
+                )
+            }
+            errorMessage = nil
+            return .quotaExceeded(MobileBindHostQuotaConflict(
+                maxBoundHosts: maxH,
+                activeCount: activeC,
+                planID: parsed.plan_id ?? entitlement.plan.rawValue,
+                activeHosts: hosts
+            ))
+        }
+        let errBody = try? JSONDecoder().decode(MobileCloudErrorBody.self, from: data)
+        let rawCode = errBody?.code ?? errBody?.error ?? ""
+        let msg = Self.localizedError(code: rawCode, fallback: errBody?.message ?? errBody?.detail, status: wire.status)
+        errorMessage = msg
+        return .failed(msg)
+    }
+
+    public func confirmQRLogin(ticket: String) async -> Bool {
+        false
+    }
+
+    public func refreshAll() async {
+        guard isCloudEnabled, isLoggedIn else { return }
+        await fetchMe()
+        await fetchEntitlement()
+        await syncBoundHosts()
+    }
+
+    public func logout() async {
+        stopRelayLease()
+        if isCloudEnabled, !(accessToken?.isEmpty ?? true) {
+            struct EmptyResp: Decodable {}
+            let _: EmptyResp? = try? await requestJSON(method: "POST", path: "/v1/auth/logout", authorized: true)
+        }
+        clearSession()
+    }
+
+    // MARK: - Cloud Zero-QR Session Grant (`sgt_...`) & Optional Pro Relay Lease
+
+    public struct MobileCloudConnectAuth: Sendable {
+        public let grantToken: String
+        public let relayActive: Bool
+
+        public init(grantToken: String = "", relayActive: Bool = false) {
+            self.grantToken = grantToken
+            self.relayActive = relayActive
+        }
+    }
+
+    public func prepareCloudSessionForConnect(
+        targetEndpointOrCode: String,
+        remoteDeviceID: String,
+        allowRelay: Bool = true,
+        cloudHostID: String = "",
+        endpointID: String = ""
+    ) async -> MobileCloudConnectAuth {
+        stopRelayLease()
+        guard isCloudEnabled, isLoggedIn else { return MobileCloudConnectAuth() }
+        if syncedDevices.isEmpty {
+            await syncBoundHosts()
+        }
+        let cleanTarget = targetEndpointOrCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDigits = cleanTarget.filter(\.isNumber)
+        let cleanHostID = cloudHostID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEp = endpointID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (cleanTarget.count == 64 ? cleanTarget : "")
+            : endpointID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchedHost = syncedDevices.first(where: {
+            (!cleanHostID.isEmpty && $0.hostID == cleanHostID) ||
+            (cleanEp.count == 64 && $0.endpointID.caseInsensitiveCompare(cleanEp) == .orderedSame) ||
+            (cleanDigits.count == 9 && $0.deviceCode.filter(\.isNumber) == cleanDigits) ||
+            (!remoteDeviceID.isEmpty && ($0.deviceID == remoteDeviceID || $0.hostID == remoteDeviceID))
+        })
+
+        guard let host = matchedHost, !host.hostID.isEmpty, host.endpointID.count == 64 else {
+            return MobileCloudConnectAuth()
+        }
+
+        let canRelay = allowRelay && entitlement.features.proRelay
+        struct SessionReq: Encodable {
+            let host_id: String
+            let scope: String
+            let network_mode: String
+        }
+        struct SessionResp: Decodable {
+            let session_id: String
+            let grant_token: String?
+        }
+
+        guard let ses: SessionResp = try? await requestJSON(
+            method: "POST",
+            path: "/v1/products/tally/sessions",
+            body: SessionReq(host_id: host.hostID, scope: "control", network_mode: canRelay ? "relay" : "direct"),
+            authorized: true
+        ) else { return MobileCloudConnectAuth() }
+
+        let grant = ses.grant_token ?? ""
+        activeSessionID = ses.session_id
+
+        var relayActive = false
+        if canRelay, let mobileEp = deviceIdentityProvider?().endpointID, mobileEp.count == 64 {
+            await leaseMobileRelayOnce(mobileEp: mobileEp, hostEp: host.endpointID, hostID: host.hostID, sessionID: ses.session_id)
+            relayActive = !activeRelayTicket.isEmpty
+            if relayActive {
+                relayLeaseTask = Task { @MainActor [weak self] in
+                    while let self, !Task.isCancelled, !self.activeSessionID.isEmpty {
+                        try? await Task.sleep(for: .seconds(35))
+                        if Task.isCancelled { break }
+                        struct EmptyResp: Decodable {}
+                        let _: EmptyResp? = try? await self.requestJSON(
+                            method: "POST",
+                            path: "/v1/products/tally/sessions/\(self.activeSessionID)/renew",
+                            authorized: true
+                        )
+                        await self.leaseMobileRelayOnce(
+                            mobileEp: mobileEp,
+                            hostEp: host.endpointID,
+                            hostID: host.hostID,
+                            sessionID: self.activeSessionID
+                        )
+                    }
+                }
+            }
+        }
+        return MobileCloudConnectAuth(grantToken: grant, relayActive: relayActive)
+    }
+
+    public func startRelayLeaseIfEligible(hostID: String, hostEndpointID: String) async {
+        _ = await prepareCloudSessionForConnect(
+            targetEndpointOrCode: hostEndpointID,
+            remoteDeviceID: hostID,
+            allowRelay: true
+        )
+    }
+
+    public func stopRelayLease() {
+        relayLeaseTask?.cancel()
+        relayLeaseTask = nil
+        activeSessionID = ""
+        activeRelayTicket = ""
+    }
+
+    private func leaseMobileRelayOnce(mobileEp: String, hostEp: String, hostID: String, sessionID: String) async {
+        struct LeaseReq: Encodable {
+            let endpoint: String
+            let host: String
+            let host_id: String
+            let session_id: String
+            let ticket: String?
+        }
+        struct LeaseResp: Decodable {
+            let ticket: String
+            let ttl_seconds: Int
+            let relay_url: String
+        }
+        let renewTicket = activeRelayTicket.isEmpty ? nil : activeRelayTicket
+        guard let lease: LeaseResp = try? await requestJSON(
+            method: "POST",
+            path: "/v1/products/tally/relay/lease",
+            body: LeaseReq(endpoint: mobileEp, host: hostEp, host_id: hostID, session_id: sessionID, ticket: renewTicket),
+            authorized: true
+        ) else { return }
+        let changed = (lease.ticket != activeRelayTicket)
+        activeRelayTicket = lease.ticket
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let token = MobileRelayTokenResponse(
+            coordURL: config.cloudURL,
+            relayURL: lease.relay_url,
+            relayURLs: [lease.relay_url],
+            relayAuthToken: lease.ticket,
+            relayProfile: .pro,
+            pushQuotaToken: "",
+            expiresAtMs: nowMs + Int64(max(10, lease.ttl_seconds)) * 1000
+        )
+        relayToken = token
+        if changed {
+            onRelayTokenUpdated?(token)
+        }
+    }
+
+    // MARK: - Sync Helpers
+
+    private func fetchMe() async {
+        struct MeResp: Decodable {
+            let account_id: String
+            let masked_email: String
+        }
+        guard let me: MeResp = try? await requestJSON(method: "GET", path: "/v1/me", authorized: true) else { return }
+        let profile = MobileCloudUserProfile(id: me.account_id, displayName: me.masked_email, identifier: me.masked_email)
+        user = profile
+        if let data = try? JSONEncoder().encode(profile), let str = String(data: data, encoding: .utf8) {
+            CloudKeychainStore.save(str, account: "user_profile")
+        }
+    }
+
+    private struct LiveEntitlementSnapshot: Codable {
+        let product_id: String
+        let plan_id: String
+        let status: String
+        let expires_at: String?
+        let capabilities: [String: Bool]?
+        let quotas: [String: Int]?
+    }
+
+    private func fetchEntitlement() async {
+        guard let snap: LiveEntitlementSnapshot = try? await requestJSON(
+            method: "GET",
+            path: "/v1/products/tally/entitlements",
+            authorized: true
+        ) else { return }
+        applyLiveSnapshot(snap)
+    }
+
+    private func applyLiveSnapshot(_ snap: LiveEntitlementSnapshot) {
+        let isProPlan = snap.plan_id.lowercased() == "pro" && snap.status.lowercased() == "active"
+        let hostedRelay = snap.capabilities?["hosted_relay"] ?? isProPlan
+        let hostedAlerts = snap.capabilities?["hosted_alerts"] ?? isProPlan
+        let maxHosts = snap.quotas?["max_bound_hosts"] ?? (isProPlan ? 4 : 1)
+        maxBoundHosts = max(1, maxHosts)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        planExpiresAtText = Self.formatExpiryDate(snap.expires_at)
+
+        entitlement = MobileEntitlementPayload(
+            schemaVersion: 1,
+            userID: user?.id ?? "",
+            plan: isProPlan ? .pro : .free,
+            planStatus: snap.status,
+            periodEndMs: Self.parseISO8601Ms(snap.expires_at) ?? 0,
+            issuedAtMs: nowMs,
+            expiresAtMs: nowMs + 86_400_000,
+            graceUntilMs: nowMs + 3 * 86_400_000,
+            features: MobileEntitlementFeatures(
+                managedAI: true,
+                managedSTT: true,
+                proRelay: hostedRelay,
+                accountDeviceSync: true,
+                cloudBlindPush: hostedAlerts,
+                mobileTeleprompter: true
+            ),
+            limits: MobileEntitlementLimits(
+                maxSyncedHosts: maxHosts,
+                maxSyncedMobiles: isProPlan ? 5 : 2,
+                relayProfile: hostedRelay ? .pro : .economy,
+                relayMaxBitrateBps: hostedRelay ? 6_000_000 : 1_500_000,
+                relayMaxFPS: hostedRelay ? 60 : 20,
+                relayMaxLongEdge: hostedRelay ? 2560 : 1600,
+                dailyRemoteCommands: isProPlan ? 9999 : 20,
+                dailyPushLimit: isProPlan ? 1000 : 30,
+                teleprompterFreeMinutes: isProPlan ? 9999 : 5
+            ),
+            usage: MobileEntitlementUsage(
+                aiCreditsUsed: 0,
+                aiCreditsTotal: isProPlan ? 1000 : 30,
+                sttMinutesUsed: 0,
+                sttMinutesTotal: isProPlan ? 600 : 30,
+                remoteCommandsToday: 0,
+                syncedDevicesCount: max(1, syncedDevices.count)
+            )
+        )
+        if let data = try? JSONEncoder().encode(snap) {
+            UserDefaults.standard.set(data, forKey: Self.cachedEntitlementKey)
+        }
+    }
+
+    public func syncBoundHosts() async {
+        struct HintsDTO: Decodable {
+            let direct_addrs: [String]?
+            let tailscale_ip: String?
+            let device_code: String?
+        }
+        struct HostDTO: Decodable {
+            let host_id: String
+            let host_device_id: String
+            let platform: String
+            let display_name: String
+            let status: String
+            let quota_state: String?
+            let endpoint_id: String
+            let connection_hints: HintsDTO?
+            let online: Bool?
+        }
+        struct SeatsDTO: Decodable {
+            let used: Int?
+            let limit: Int?
+        }
+        struct HostsResp: Decodable {
+            let hosts: [HostDTO]
+            let seats: SeatsDTO?
+            let max_bound_hosts: Int?
+            let active_count: Int?
+        }
+
+        guard let resp: HostsResp = try? await requestJSON(
+            method: "GET",
+            path: "/v1/products/tally/hosts",
+            authorized: true
+        ) else { return }
+
+        let items = resp.hosts.map { h in
+            let qState = h.quota_state ?? (h.status == "suspended" ? "frozen_over_quota" : "active")
+            return MobileCloudDeviceItem(
+                deviceID: h.host_device_id,
+                hostID: h.host_id,
+                endpointID: h.endpoint_id,
+                deviceCode: h.connection_hints?.device_code ?? "",
+                deviceName: h.display_name,
+                platform: h.platform,
+                deviceRole: "host",
+                lanHint: h.connection_hints?.direct_addrs?.first ?? "",
+                tailscaleIP: h.connection_hints?.tailscale_ip ?? "",
+                online: h.online ?? (h.status == "active"),
+                quotaState: qState
+            )
+        }
+        maxBoundHosts = max(1, resp.max_bound_hosts ?? resp.seats?.limit ?? entitlement.limits.maxSyncedHosts)
+        activeHostCount = max(0, resp.active_count ?? resp.seats?.used ?? items.filter { !$0.isFrozenOverQuota }.count)
+        syncedDevices = items
+        onDevicesSynced?(items)
+    }
+
+    public func unbindHost(hostID: String) async -> Bool {
+        let clean = hostID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isCloudEnabled, isLoggedIn, !clean.isEmpty,
+              let encoded = clean.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+        else { return false }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        struct EmptyResp: Decodable {}
+        do {
+            let _: EmptyResp = try await requestJSON(
+                method: "DELETE",
+                path: "/v1/products/tally/hosts/\(encoded)",
+                authorized: true
+            )
+            await syncBoundHosts()
+            statusBanner = "已解绑该电脑并释放配额"
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    public func activateHost(hostID: String) async -> Bool {
+        let clean = hostID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isCloudEnabled, isLoggedIn, !clean.isEmpty,
+              let encoded = clean.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+        else { return false }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        struct EmptyResp: Decodable {}
+        do {
+            let _: EmptyResp = try await requestJSON(
+                method: "POST",
+                path: "/v1/products/tally/hosts/\(encoded)/activate",
+                body: EmptyBody(),
+                authorized: true
+            )
+            await syncBoundHosts()
+            statusBanner = "已设为当前生效设备"
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    private func restoreCachedSession() {
+        guard isCloudEnabled else { return }
+        accessToken = CloudKeychainStore.load(account: "access_token")
+        if let uStr = CloudKeychainStore.load(account: "user_profile"),
+           let uData = uStr.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(MobileCloudUserProfile.self, from: uData) {
+            user = decoded
+        }
+        if let cached = UserDefaults.standard.data(forKey: Self.cachedEntitlementKey),
+           let snap = try? JSONDecoder().decode(LiveEntitlementSnapshot.self, from: cached) {
+            applyLiveSnapshot(snap)
+        }
+    }
+
+    private func clearSession() {
+        accessToken = nil
+        user = nil
+        relayToken = nil
+        syncedDevices = []
+        maxBoundHosts = 1
+        activeHostCount = 0
+        planExpiresAtText = ""
+        entitlement = .freeFallback()
+        errorMessage = nil
+        statusBanner = nil
+        UserDefaults.standard.removeObject(forKey: Self.cachedEntitlementKey)
+        for key in ["access_token", "refresh_token", "user_profile", "entitlement_envelope"] {
+            CloudKeychainStore.delete(account: key)
+        }
+    }
+
+    // MARK: - Pinned HTTPS via Rust openuu_cloud_http_request_json
+
+    private struct EmptyBody: Encodable {}
+
+    private func requestJSON<R: Decodable>(
+        method: String,
+        path: String,
+        extraHeaders: [String: String] = [:],
+        authorized: Bool
+    ) async throws -> R {
+        try await requestJSON(
+            method: method,
+            path: path,
+            body: Optional<EmptyBody>.none,
+            extraHeaders: extraHeaders,
+            authorized: authorized
+        )
+    }
+
+    private func requestJSON<B: Encodable, R: Decodable>(
+        method: String,
+        path: String,
+        body: B?,
+        extraHeaders: [String: String] = [:],
+        authorized: Bool
+    ) async throws -> R {
+        var headers = extraHeaders
+        if authorized {
+            guard let token = accessToken, !token.isEmpty else {
+                throw NSError(domain: "TallyCloud", code: 401, userInfo: [NSLocalizedDescriptionKey: "登录状态已失效，请重新登录"])
+            }
+            headers["Authorization"] = "Bearer \(token)"
+        }
+        var bodyStr: String? = nil
+        if let body {
+            headers["Content-Type"] = "application/json"
+            let data = try JSONEncoder().encode(body)
+            bodyStr = String(data: data, encoding: .utf8)
+        }
+        let wire = await DingPinTransportBridge.cloudHTTPRequest(
+            method: method,
+            url: config.cloudURL + path,
+            headers: headers,
+            body: bodyStr
+        )
+        guard wire.status > 0 else {
+            throw NSError(domain: "TallyCloud", code: 0, userInfo: [NSLocalizedDescriptionKey: "连接云端失败：\(wire.error)"])
+        }
+        let data = Data(wire.body.utf8)
+        if (200..<300).contains(wire.status) {
+            if let decoded = try? JSONDecoder().decode(R.self, from: data) {
+                return decoded
+            }
+            if let empty = try? JSONDecoder().decode(R.self, from: Data("{}".utf8)) {
+                return empty
+            }
+            throw NSError(domain: "TallyCloud", code: wire.status, userInfo: [NSLocalizedDescriptionKey: "云端返回格式异常"])
+        }
+        let errBody = try? JSONDecoder().decode(MobileCloudErrorBody.self, from: data)
+        let rawCode = errBody?.code ?? errBody?.error ?? ""
+        let msg = Self.localizedError(code: rawCode, fallback: errBody?.message ?? errBody?.detail, status: wire.status)
+        if wire.status == 401 && authorized {
+            clearSession()
+        }
+        throw NSError(domain: "TallyCloud", code: wire.status, userInfo: [NSLocalizedDescriptionKey: msg])
+    }
+
+    private static func localizedError(code: String, fallback: String?, status: Int) -> String {
+        switch code {
+        case "invalid_credentials": return "用户名或密码错误"
+        case "username_taken": return "该用户名已被注册，请直接登录"
+        case "invalid_password": return "密码需为 6-18 位且不能与用户名相同"
+        case "validation_error": return "用户名需 4-32 位字母/数字/下划线，密码需 6-18 位"
+        case "too_many_attempts", "rate_limited": return "操作过于频繁，请稍后再试"
+        default:
+            if let fallback, !fallback.isEmpty { return fallback }
+            return code.isEmpty ? "请求失败 (HTTP \(status))" : "\(code) (HTTP \(status))"
+        }
+    }
+
+    private static func parseISO8601Ms(_ raw: String?) -> Int64? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = fmt.date(from: raw) { return Int64(d.timeIntervalSince1970 * 1000) }
+        fmt.formatOptions = [.withInternetDateTime]
+        if let d = fmt.date(from: raw) { return Int64(d.timeIntervalSince1970 * 1000) }
+        return nil
+    }
+
+    private static func formatExpiryDate(_ raw: String?) -> String {
+        guard let ms = parseISO8601Ms(raw), ms > 0 else { return "" }
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        return df.string(from: Date(timeIntervalSince1970: Double(ms) / 1000.0))
+    }
+}

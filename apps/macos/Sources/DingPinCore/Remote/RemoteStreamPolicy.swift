@@ -26,12 +26,12 @@ public struct RelayRTTProfile: Equatable, Sendable {
     public let maxAutoBitrate: Int
 
     private static let profiles = [
-        Self(thresholdMs: 260, maxLongEdge: 1280, maxFPS: 18, maxAutoBitrate: 1_300_000),
-        Self(thresholdMs: 250, maxLongEdge: 1600, maxFPS: 18, maxAutoBitrate: 1_300_000),
-        Self(thresholdMs: 180, maxLongEdge: 1600, maxFPS: 20, maxAutoBitrate: 1_800_000),
-        Self(thresholdMs: 160, maxLongEdge: 1920, maxFPS: 20, maxAutoBitrate: 1_800_000),
+        Self(thresholdMs: 250, maxLongEdge: 1280, maxFPS: 18, maxAutoBitrate: 1_300_000),
+        Self(thresholdMs: 180, maxLongEdge: 1600, maxFPS: 24, maxAutoBitrate: 1_800_000),
+        Self(thresholdMs: 110, maxLongEdge: 1920, maxFPS: 30, maxAutoBitrate: 2_600_000),
+        Self(thresholdMs: 55, maxLongEdge: 1920, maxFPS: 45, maxAutoBitrate: 4_000_000),
     ]
-    private static let healthy = Self(thresholdMs: 0, maxLongEdge: 1920, maxFPS: 24, maxAutoBitrate: 3_200_000)
+    private static let healthy = Self(thresholdMs: 0, maxLongEdge: 1920, maxFPS: 60, maxAutoBitrate: 5_500_000)
 
     public static func resolve(_ rttMs: UInt32, previous: Self? = nil) -> Self {
         profiles.first { profile in
@@ -39,14 +39,63 @@ public struct RelayRTTProfile: Equatable, Sendable {
             return rttMs >= profile.thresholdMs - (wasAbove ? 12 : 0)
         } ?? healthy
     }
+
+    /// Clamps WAN Relay media parameters to cloud-issued Free (economy) or Pro limits.
+    /// Direct LAN / Tailscale / WAN P2P links are never clamped by this cap.
+    public func applying(cap: EntitlementRelayCap?) -> Self {
+        guard let cap else { return self }
+        return Self(
+            thresholdMs: thresholdMs,
+            maxLongEdge: min(maxLongEdge, max(640, cap.maxLongEdge)),
+            maxFPS: min(maxFPS, max(12, cap.maxFPS)),
+            maxAutoBitrate: min(maxAutoBitrate, max(500_000, cap.maxBitrateBps))
+        )
+    }
+}
+
+public struct EntitlementRelayCap: Equatable, Sendable {
+    public let profile: RelayProfileKind
+    public let maxBitrateBps: Int
+    public let maxFPS: Int
+    public let maxLongEdge: Int
+
+    public init(profile: RelayProfileKind, maxBitrateBps: Int, maxFPS: Int, maxLongEdge: Int) {
+        self.profile = profile
+        self.maxBitrateBps = maxBitrateBps
+        self.maxFPS = maxFPS
+        self.maxLongEdge = maxLongEdge
+    }
+
+    public static let economy = EntitlementRelayCap(
+        profile: .economy,
+        maxBitrateBps: 1_500_000,
+        maxFPS: 20,
+        maxLongEdge: 1600
+    )
+
+    public static let pro = EntitlementRelayCap(
+        profile: .pro,
+        maxBitrateBps: 6_000_000,
+        maxFPS: 60,
+        maxLongEdge: 2560
+    )
+
+    public static func from(limits: EntitlementLimits) -> EntitlementRelayCap {
+        EntitlementRelayCap(
+            profile: limits.relayProfile,
+            maxBitrateBps: limits.relayMaxBitrateBps,
+            maxFPS: limits.relayMaxFPS,
+            maxLongEdge: limits.relayMaxLongEdge
+        )
+    }
 }
 
 /// Hysteresis-guarded direct/Tailscale RTT tiers. Only relax a limit after RTT drops 12 ms below entry.
 public enum DirectRTTProfile: UInt32, CaseIterable, Sendable {
     case fast = 0
-    case medium = 65
-    case reducedFPS = 95
-    case slow = 140
+    case medium = 45
+    case reducedFPS = 85
+    case slow = 135
     case reducedBitrate = 160
 
     public static func resolve(_ ms: UInt32, previous: Self? = nil) -> Self {
@@ -60,21 +109,27 @@ public enum DirectRTTProfile: UInt32, CaseIterable, Sendable {
     public var maxLongEdge: Int {
         switch self {
         case .fast: 2560
-        case .medium, .reducedFPS: 1600
+        case .medium: 1920
+        case .reducedFPS: 1600
         case .slow, .reducedBitrate: 1280
         }
     }
 
     public var maxFPS: Int {
-        self == .fast || self == .medium ? 45 : 30
+        switch self {
+        case .fast: 60
+        case .medium: 45
+        case .reducedFPS: 35
+        case .slow, .reducedBitrate: 24
+        }
     }
 }
 
 /// Single timer state machine for both step-wise congestion recovery and relay startup ramp.
 public struct CaptureRateControl: Sendable {
     public enum Ramp: Int, Sendable, Equatable {
-        case initial = 950_000
-        case intermediate = 1_800_000
+        case initial = 2_200_000
+        case intermediate = 3_600_000
     }
 
     private let isRelay: Bool
@@ -87,10 +142,10 @@ public struct CaptureRateControl: Sendable {
     }
 
     public var nextDelayMs: Int? {
-        if level > 0 { return isRelay ? 10_000 : 8_000 }
+        if level > 0 { return isRelay ? 6_000 : 3_500 }
         switch ramp {
-        case .initial: return 800
-        case .intermediate: return 1_400
+        case .initial: return 400
+        case .intermediate: return 700
         case nil: return nil
         }
     }
@@ -123,12 +178,13 @@ public enum StreamQualityMode: UInt32, Sendable, Equatable {
         let cap: Int
         switch self {
         case .stable: return RemoteStreamPolicy.stableTargetFPS(requestedFPS: requestedFPS)
-        case .auto, .high, .locked: cap = 60
+        case .auto, .high: cap = 120
+        case .locked: cap = 60
         case .balanced: cap = 45
         case .smooth: cap = 30
         case .low: cap = 24
         }
-        guard requestedFPS > 0 else { return min(45, cap) }
+        guard requestedFPS > 0 else { return min(60, cap) }
         return min(cap, max(self == .locked ? 1 : 15, requestedFPS))
     }
 }
@@ -141,10 +197,10 @@ public enum RemoteStreamPolicy {
         return max(1, min(baseFPS, detailFPS))
     }
 
-    /// Fixed frame-rate target for Stable FPS mode (defaults to 30 fps, clamped 15...60).
+    /// Fixed frame-rate target for Stable FPS mode (defaults to 60 fps, clamped 15...120 for high-refresh LAN/direct).
     public static func stableTargetFPS(requestedFPS: Int) -> Int {
-        let fallback = requestedFPS > 0 ? requestedFPS : 30
-        return max(15, min(60, fallback))
+        let fallback = requestedFPS > 0 ? requestedFPS : 60
+        return max(15, min(120, fallback))
     }
 
     /// Fixed long-edge spatial cap for Stable FPS mode (defaults to 1920 px, clamped 640...2560).

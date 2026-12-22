@@ -802,59 +802,12 @@ public partial class ClotheslineRackWindow : Window
 
     private void PopulateWormContextMenu(ContextMenu menu)
     {
-        var patrolOn = _wormConfig.PatrolPace != CapsuleWormPatrolPace.Off;
-        var patrolItem = new MenuItem { Header = "猫猫虫边缘巡游", IsCheckable = true, IsChecked = patrolOn };
-        patrolItem.Click += (_, _) => _wormOverlay?.TogglePatrolEnabled(_wormConfig);
-        menu.Items.Add(patrolItem);
-
-        AddMenuItem(menu, "立刻去吃一圈", () => TriggerWormEatRound());
-        AddMenuItem(menu, IsSnakeGameActive ? "结束边缘贪吃蛇" : "开始边缘贪吃蛇", () => ToggleSnakeGame());
-        menu.Items.Add(new Separator());
         AddMenuItem(menu, "打开工作台", () => WorkspaceRequested?.Invoke());
     }
 
     private void EnsureWormOverlay()
     {
-        if (_wormOverlay != null || _closed) return;
-        var overlay = new CapsuleWormOverlayWindow
-        {
-            TargetsProvider = GetWormTargets,
-            IsRackHoveredProvider = () => _revealed && (_hoveredCard != null || IslandCanvas.IsMouseOver || _draggingCard != null),
-            IsWorkspaceExpandedProvider = () => _workspace is { IsVisible: true, WindowState: not WindowState.Minimized },
-            IconResolver = id => _cards.TryGetValue(id, out var card) ? card.IconSource : null
-        };
-        overlay.UpdateWorkArea(_workArea);
-        overlay.SetStealthEnabled(_excludeFromCapture);
-        overlay.WormActiveChanged += active =>
-        {
-            CapsuleControl.Opacity = active ? 0 : 1;
-            CapsuleControl.IsHitTestVisible = !active;
-        };
-        overlay.AppReactionsUpdated += ApplyWormReactions;
-        overlay.SettledAtPoint += pt =>
-        {
-            var proposed = new Point(pt.X - (Left + Width * 0.5), pt.Y - (_workArea.Top + 10 + CapsuleControl.Height * 0.5));
-            MoveRack(proposed);
-        };
-        overlay.WormClicked += () =>
-        {
-            if (TotalUnreadCount > 0) AlertsRequested?.Invoke();
-            else WorkspaceRequested?.Invoke();
-        };
-        overlay.WormDragStarted += pt =>
-        {
-            var proposed = new Point(pt.X - (Left + Width * 0.5), pt.Y - (_workArea.Top + 10 + CapsuleControl.Height * 0.5));
-            MoveRack(proposed);
-        };
-        overlay.ConfigStatsUpdated += cfg =>
-        {
-            _wormConfig = cfg;
-            WormConfigStatsUpdated?.Invoke(cfg);
-        };
-        overlay.ContextMenuRequested += PopulateWormContextMenu;
-        _wormOverlay = overlay;
-        SyncWormAnchorPoint();
-        overlay.ApplyConfig(_wormConfig);
+        // Capsule worm / edge snake mini-game removed from desktop product scope.
     }
 
     private void SyncWormAnchorPoint()

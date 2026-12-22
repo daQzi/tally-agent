@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import DingPinCore
 import Foundation
 
@@ -13,7 +14,7 @@ import Foundation
     var syncedBinaryPath: String = AgentHookInstaller.defaultHookBinaryURL().path
     var statusMessage: String = ""
 
-    @ObservationIgnored private var unpinnedWindowTargets: [UUID: (pid: Int32, windowID: UInt32?, cwd: String, agent: AgentKind)] = [:]
+    @ObservationIgnored private var unpinnedWindowTargets: [UUID: (pid: Int32, ancestorPIDs: [Int32], windowID: UInt32?, cwd: String, projectName: String, agent: AgentKind)] = [:]
     @ObservationIgnored private var recentHookByPin: [UUID: Date] = [:]
     @ObservationIgnored private var lastHookActivityByPin: [UUID: Date] = [:]
     @ObservationIgnored private var lastHookActivityByAgent: [AgentKind: Date] = [:]
@@ -21,6 +22,7 @@ import Foundation
 
     var codexStatus = ""
     private var checkingCodex = false
+    var onSessionsChanged: (@MainActor () -> Void)?
 
     func start() {
         server.start { [weak self] payload in
@@ -35,6 +37,16 @@ import Foundation
             syncHookBinary()
             refreshStatuses()
         }
+    }
+
+    /// Re-checks installed coding tools (e.g. after login or app foreground) and auto-enables newly installed agents.
+    func rescanIfNeeded() {
+        guard host?.persisted.agentHookConfig.enabled == true,
+              host?.persisted.agentHookConfig.autoInstallDetectedAgents == true else {
+            refreshStatuses()
+            return
+        }
+        autoInstallDetectedAgents()
     }
 
     private func prepareHelper() -> Bool {
@@ -92,21 +104,194 @@ import Foundation
 
     nonisolated private static func codexInventory(confirmed: String? = nil) async -> String {
         await Task.detached(priority: .utility) {
-            guard let runtime = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("TallyPi"),
-                  let script = Bundle.main.resourceURL?.appendingPathComponent("Pi/codex-hooks.mjs") else { return "manual" }
-            let process = Process()
-            let output = Pipe()
-            process.executableURL = runtime
-            process.arguments = [script.path] + (confirmed.map { [$0] } ?? [])
-            process.standardOutput = output
-            process.standardError = FileHandle.nullDevice
-            process.standardInput = FileHandle.nullDevice
-            do { try process.run() } catch { return "manual" }
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return "manual" }
-            return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            Self.runNativeCodexInventory(confirmed: confirmed)
         }.value
+    }
+
+    nonisolated private static func runNativeCodexInventory(confirmed: String?) -> String {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        let candidates: [String] = ["/Applications", "\(home)/Applications"].flatMap { root in
+            ["ChatGPT", "Codex"].flatMap { app in
+                [
+                    "\(root)/\(app).app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+                    "\(root)/\(app).app/Contents/Resources/codex",
+                ]
+            }
+        } + [
+            "\(home)/.local/bin/codex",
+            "/opt/homebrew/bin/codex",
+            "/usr/local/bin/codex",
+            "\(home)/.npm-global/bin/codex",
+        ]
+        guard let executable = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) else {
+            return "manual"
+        }
+        let configDir = "\(home)/.codex"
+        if let envHome = ProcessInfo.processInfo.environment["CODEX_HOME"], !envHome.isEmpty,
+           URL(fileURLWithPath: envHome).standardizedFileURL.path != URL(fileURLWithPath: configDir).standardizedFileURL.path {
+            return "manual"
+        }
+        let hooksFile = "\(configDir)/hooks.json"
+        let binary = "\(home)/Library/Application Support/Tally/bin/tally-hook"
+        guard let originalURL = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("tally-hook"),
+              let hookAttrs = try? fm.attributesOfItem(atPath: hooksFile),
+              (hookAttrs[.type] as? FileAttributeType) == .typeRegular,
+              let binAttrs = try? fm.attributesOfItem(atPath: binary),
+              (binAttrs[.type] as? FileAttributeType) == .typeRegular,
+              let origData = try? Data(contentsOf: originalURL),
+              let binData = try? Data(contentsOf: URL(fileURLWithPath: binary)),
+              origData == binData
+        else { return "manual" }
+        if binary.rangeOfCharacter(from: CharacterSet(charactersIn: "\"`$%\r\n")) != nil {
+            return "manual"
+        }
+
+        let process = Process()
+        let stdinPipe = Pipe()
+        let stdoutPipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = ["app-server"]
+        process.currentDirectoryURL = URL(fileURLWithPath: home)
+        process.standardInput = stdinPipe
+        process.standardOutput = stdoutPipe
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return "manual" }
+
+        let killTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        killTimer.schedule(deadline: .now() + .seconds(8))
+        killTimer.setEventHandler {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
+        killTimer.resume()
+        defer {
+            killTimer.cancel()
+            try? stdinPipe.fileHandleForWriting.close()
+            if process.isRunning {
+                process.terminate()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .seconds(1)) {
+                    if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                }
+            }
+        }
+
+        var readBuffer = Data()
+        let reader = stdoutPipe.fileHandleForReading
+        let writer = stdinPipe.fileHandleForWriting
+        _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+
+        func readLine() -> String? {
+            while true {
+                if let nl = readBuffer.firstIndex(of: 0x0a) {
+                    let slice = readBuffer.subdata(in: readBuffer.startIndex..<nl)
+                    readBuffer.removeSubrange(readBuffer.startIndex...nl)
+                    return String(data: slice, encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+                }
+                let chunk = reader.availableData
+                if chunk.isEmpty {
+                    guard !readBuffer.isEmpty else { return nil }
+                    let tail = String(data: readBuffer, encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+                    readBuffer.removeAll()
+                    return tail
+                }
+                readBuffer.append(chunk)
+            }
+        }
+
+        var nextID = 0
+        func rpc(_ method: String, params: [String: Any]) -> [String: Any]? {
+            nextID += 1
+            let reqID = nextID
+            let payload: [String: Any] = ["method": method, "params": params, "id": reqID]
+            guard var data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+            data.append(0x0a)
+            do { try writer.write(contentsOf: data) } catch { return nil }
+            while let line = readLine() {
+                guard let lineData = line.data(using: .utf8),
+                      let msg = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any]
+                else { continue }
+                guard (msg["id"] as? Int) == reqID else { continue }
+                if msg["error"] != nil { return nil }
+                return msg["result"] as? [String: Any]
+            }
+            return nil
+        }
+
+        func reviewInventory() -> (status: String, updates: [String: [String: String]]?) {
+            guard let result = rpc("hooks/list", params: ["cwds": [home]]),
+                  let dataArr = result["data"] as? [[String: Any]],
+                  let entry = dataArr.first else {
+                return ("manual", nil)
+            }
+            let errors = entry["errors"] as? [Any] ?? []
+            let warnings = entry["warnings"] as? [Any] ?? []
+            guard errors.isEmpty, warnings.isEmpty,
+                  let hooks = entry["hooks"] as? [[String: Any]] else {
+                return ("manual", nil)
+            }
+            let events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Stop", "Interrupt"]
+            var pendingPairs: [[Any]] = []
+            var updates: [String: [String: String]] = [:]
+            for name in events {
+                let lowerEvent = name.prefix(1).lowercased() + name.dropFirst()
+                let expectedCmd = "\"\(binary)\" --agent codex --event \(name)"
+                let matches = hooks.filter { h in
+                    (h["source"] as? String) == "user"
+                        && (h["sourcePath"] as? String) == hooksFile
+                        && (h["handlerType"] as? String) == "command"
+                        && (h["eventName"] as? String) == lowerEvent
+                        && (h["command"] as? String) == expectedCmd
+                }
+                guard matches.count == 1, let h = matches.first else { return ("manual", nil) }
+                if (h["enabled"] as? Bool) != true { return ("disabled", nil) }
+                let trust = h["trustStatus"] as? String ?? ""
+                if trust == "trusted" { continue }
+                let isManaged = (h["isManaged"] as? Bool) ?? false
+                let isAsync = (h["async"] as? Bool) ?? false
+                let hasMatcher = !(h["matcher"] as? String ?? "").isEmpty
+                let hasPlugin = !(h["pluginId"] as? String ?? "").isEmpty
+                let hasEnv = !(h["environmentId"] as? String ?? "").isEmpty
+                guard trust == "untrusted", !isManaged, !isAsync, !hasMatcher, !hasPlugin, !hasEnv,
+                      let key = h["key"] as? String, !key.isEmpty,
+                      let curHash = h["currentHash"] as? String, !curHash.isEmpty else {
+                    return ("manual", nil)
+                }
+                pendingPairs.append([key, ["trusted_hash": curHash]])
+                updates[key] = ["trusted_hash": curHash]
+            }
+            if pendingPairs.isEmpty { return ("trusted", nil) }
+            guard let jsonBytes = try? JSONSerialization.data(withJSONObject: pendingPairs) else {
+                return ("manual", nil)
+            }
+            let digest = SHA256.hash(data: jsonBytes).map { String(format: "%02x", $0) }.joined()
+            return ("review:\(digest)", updates)
+        }
+
+        guard rpc(
+            "initialize",
+            params: [
+                "clientInfo": ["name": "tally", "version": "1"],
+                "capabilities": ["experimentalApi": true],
+            ]
+        ) != nil else { return "manual" }
+        try? writer.write(contentsOf: Data("{\"method\":\"initialized\"}\n".utf8))
+
+        let current = reviewInventory()
+        guard let confirmed, let updates = current.updates, confirmed == current.status else {
+            return current.status
+        }
+        guard rpc(
+            "config/batchWrite",
+            params: [
+                "edits": [[
+                    "keyPath": "hooks.state",
+                    "value": updates,
+                    "mergeStrategy": "upsert",
+                ]],
+                "reloadUserConfig": true,
+            ]
+        ) != nil else { return "manual" }
+        return reviewInventory().status
     }
 
     func stop() {
@@ -195,19 +380,21 @@ import Foundation
             MacSystemNotificationNotifier.shared.dismissBotAlerts([event.id])
         }
         host?.refreshSpatialHUDs()
-        guard let meta else { return }
-        if !WindowDiscovery.activateSourceWindow(pid: meta.pid, windowID: meta.windowID) {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let snap = try? await WindowDiscovery.fetchSelectableTargets()
-                if let match = snap?.windows.first(where: {
-                    $0.processID == meta.pid ||
-                    (!meta.cwd.isEmpty && $0.title.localizedCaseInsensitiveContains(URL(fileURLWithPath: meta.cwd).lastPathComponent))
-                }) {
-                    WindowDiscovery.activateSourceWindow(pid: match.processID, windowID: match.windowID, frame: match.frame)
-                }
-                self.host?.refreshSpatialHUDs()
-            }
+        if let meta {
+            activateAgentWindow(
+                agent: meta.agent,
+                projectName: meta.projectName,
+                cwd: meta.cwd,
+                matchedPID: meta.pid > 0 ? meta.pid : nil,
+                ancestorPIDs: meta.ancestorPIDs,
+                matchedWindowID: meta.windowID
+            )
+            return
+        }
+        if let fallbackSession = sessions.values
+            .sorted(by: { $0.updatedAt > $1.updatedAt })
+            .first(where: { $0.agent.displayName == event.source }) {
+            activateSessionWindow(fallbackSession)
         }
     }
 
@@ -238,6 +425,12 @@ import Foundation
         let now = Date()
         lastHookActivityByAgent[event.agent] = now
 
+        let resolvedAncestors = expandedAncestorChain(from: event.ancestorPIDs + (event.pid > 0 ? [event.pid] : []))
+        let previousSession = sessions[event.sessionID]
+        let resolvedGUIPID = primaryMatch?.pin.controller.currentTargetPID()
+            ?? resolveLiveGUIPID(from: resolvedAncestors)
+            ?? previousSession?.matchedPID
+
         sessions[event.sessionID] = AgentSessionSnapshot(
             id: event.sessionID,
             agent: event.agent,
@@ -248,12 +441,14 @@ import Foundation
             headline: event.headline,
             detail: event.detail,
             matchedPinID: primaryMatch?.pin.id,
-            matchedWindowID: primaryMatch?.pin.record.source.windowID,
-            matchedPID: primaryMatch?.pin.controller.currentTargetPID() ?? event.ancestorPIDs.first,
+            matchedWindowID: primaryMatch?.pin.record.source.windowID ?? previousSession?.matchedWindowID,
+            matchedPID: resolvedGUIPID,
+            ancestorPIDs: resolvedAncestors.isEmpty ? (previousSession?.ancestorPIDs ?? []) : resolvedAncestors,
             updatedAt: now,
-            lastAlertAt: event.phase.shouldNotify(notifyOnCompletion: cfg.notifyOnCompletion) ? now : sessions[event.sessionID]?.lastAlertAt
+            lastAlertAt: event.phase.shouldNotify(notifyOnCompletion: cfg.notifyOnCompletion) ? now : previousSession?.lastAlertAt
         )
         pruneOldSessions()
+        onSessionsChanged?()
 
         // Strict global mute / pause kill-switch: always update internal session state, never notify or push.
         guard !host.persisted.watchAlertsPaused, !isMuted else { return }
@@ -269,13 +464,269 @@ import Foundation
             return
         }
 
-        // Strict active-watch gating: by default do NOT notify or push if no running watch covers this window.
-        guard cfg.autoWatchUnpinnedSessions,
-              event.phase.shouldNotify(notifyOnCompletion: cfg.notifyOnCompletion) else {
+        // In Tally's dual-line Agent Companion model, all detected coding agent sessions are first-class
+        // and notify directly without requiring a pinned watch window.
+        guard event.phase.shouldNotify(notifyOnCompletion: cfg.notifyOnCompletion) else {
             return
         }
 
         dispatchUnpinnedAlert(event, host: host)
+    }
+
+    /// Receives a Sharkode-style voice-to-draft or quick-chip reply from the paired mobile client,
+    /// activates the corresponding coding agent window, and injects the text via pasteboard + optional Return.
+    @discardableResult
+    func receiveMobileVoiceDraftReply(_ reply: AgentVoiceReplyPayload) -> Bool {
+        let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return false }
+        let target = sessions[reply.sessionID]
+            ?? sessions.values.sorted(by: { $0.updatedAt > $1.updatedAt }).first(where: {
+                reply.agent.isEmpty || $0.agent.rawValue.caseInsensitiveCompare(reply.agent) == .orderedSame
+            })
+        guard let target else { return false }
+
+        activateSessionWindow(target)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+
+        if AXIsProcessTrusted() {
+            let src = CGEventSource(stateID: .hidSystemState)
+            // Cmd+V
+            if let vDown = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: true),
+               let vUp = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: false) {
+                vDown.flags = .maskCommand
+                vUp.flags = .maskCommand
+                vDown.post(tap: .cghidEventTap)
+                vUp.post(tap: .cghidEventTap)
+            }
+            if reply.submit {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    if let rDown = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: true),
+                       let rUp = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: false) {
+                        rDown.post(tap: .cghidEventTap)
+                        rUp.post(tap: .cghidEventTap)
+                    }
+                }
+            }
+        }
+
+        let now = Date()
+        sessions[target.sessionID] = AgentSessionSnapshot(
+            id: target.sessionID,
+            agent: target.agent,
+            sessionID: target.sessionID,
+            cwd: target.cwd,
+            projectName: target.projectName,
+            phase: .working,
+            headline: "已收到手机指令 · 正在执行",
+            detail: "来自手机草稿：\(String(text.prefix(160)))",
+            matchedPinID: target.matchedPinID,
+            matchedWindowID: target.matchedWindowID,
+            matchedPID: target.matchedPID,
+            ancestorPIDs: target.ancestorPIDs,
+            updatedAt: now,
+            lastAlertAt: target.lastAlertAt
+        )
+        unpinnedAlerts.removeAll { $0.source == target.agent.displayName }
+        onSessionsChanged?()
+        return true
+    }
+
+    func activateSessionWindow(_ session: AgentSessionSnapshot) {
+        activateAgentWindow(
+            agent: session.agent,
+            projectName: session.projectName,
+            cwd: session.cwd,
+            matchedPID: session.matchedPID,
+            ancestorPIDs: session.ancestorPIDs,
+            matchedWindowID: session.matchedWindowID
+        )
+    }
+
+    private func activateAgentWindow(
+        agent: AgentKind,
+        projectName: String,
+        cwd: String,
+        matchedPID: Int32?,
+        ancestorPIDs: [Int32],
+        matchedWindowID: UInt32?
+    ) {
+        let runningApps = collectRunningAppCandidates()
+        let liveWindows = collectLiveWindowCandidates(runningApps: runningApps)
+        let expandedAncestors = expandedAncestorChain(
+            from: ([matchedPID].compactMap { $0 } + ancestorPIDs).filter { $0 > 0 }
+        )
+        let titleHint = projectName.isEmpty
+            ? (cwd.isEmpty ? nil : URL(fileURLWithPath: cwd).lastPathComponent)
+            : projectName
+
+        if let resolved = AgentWindowTargetResolver.resolveTarget(
+            agent: agent,
+            projectName: projectName,
+            cwd: cwd,
+            matchedPID: matchedPID,
+            ancestorPIDs: expandedAncestors,
+            matchedWindowID: matchedWindowID,
+            runningApps: runningApps,
+            windows: liveWindows
+        ) {
+            if WindowDiscovery.activateSourceWindow(
+                pid: resolved.pid,
+                windowID: resolved.windowID,
+                preferredTitle: titleHint
+            ) {
+                return
+            }
+        }
+
+        // Async ScreenCaptureKit fallback when CGWindowList/AX could not see titles or windows on another Space.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let snap = try? await WindowDiscovery.fetchSelectableTargets()
+            let scWindows = (snap?.windows ?? []).map {
+                AgentWindowTargetResolver.WindowCandidate(
+                    pid: $0.processID,
+                    windowID: $0.windowID,
+                    title: $0.title,
+                    bundleID: $0.bundleID,
+                    appName: $0.appName
+                )
+            }
+            let currentApps = self.collectRunningAppCandidates()
+            if let resolved = AgentWindowTargetResolver.resolveTarget(
+                agent: agent,
+                projectName: projectName,
+                cwd: cwd,
+                matchedPID: matchedPID,
+                ancestorPIDs: expandedAncestors,
+                matchedWindowID: matchedWindowID,
+                runningApps: currentApps,
+                windows: scWindows
+            ) {
+                let frame = snap?.windows.first(where: { $0.windowID == resolved.windowID })?.frame
+                _ = WindowDiscovery.activateSourceWindow(
+                    pid: resolved.pid,
+                    windowID: resolved.windowID,
+                    frame: frame,
+                    preferredTitle: titleHint
+                )
+            }
+        }
+    }
+
+    private func collectRunningAppCandidates() -> [AgentWindowTargetResolver.RunningAppCandidate] {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        return NSWorkspace.shared.runningApplications.compactMap { app in
+            let pid = app.processIdentifier
+            guard pid > 0, pid != ownPID, !app.isTerminated else { return nil }
+            return AgentWindowTargetResolver.RunningAppCandidate(
+                pid: pid,
+                bundleID: app.bundleIdentifier ?? "",
+                appName: app.localizedName ?? "",
+                isRegularApp: app.activationPolicy == .regular
+            )
+        }
+    }
+
+    private func collectLiveWindowCandidates(
+        runningApps: [AgentWindowTargetResolver.RunningAppCandidate]
+    ) -> [AgentWindowTargetResolver.WindowCandidate] {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let appsByPID = Dictionary(uniqueKeysWithValues: runningApps.map { ($0.pid, $0) })
+        var results: [AgentWindowTargetResolver.WindowCandidate] = []
+        var seenWindowIDs = Set<UInt32>()
+
+        // 1. AX windows across relevant running GUI apps (preserves real titles even without Screen Recording).
+        if AXIsProcessTrusted() {
+            for app in runningApps where app.isRegularApp {
+                for axWin in AXWindowLookup.allWindows(pid: app.pid) {
+                    guard let wid = AXWindowLookup.windowID(of: axWin), wid != 0 else { continue }
+                    guard seenWindowIDs.insert(wid).inserted else { continue }
+                    let title = (AXWindowLookup.title(of: axWin) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    results.append(AgentWindowTargetResolver.WindowCandidate(
+                        pid: app.pid,
+                        windowID: wid,
+                        title: title,
+                        bundleID: app.bundleID,
+                        appName: app.appName
+                    ))
+                }
+            }
+        }
+
+        // 2. CGWindowList (.optionAll) catches windows across Spaces / non-AX apps.
+        if let rawList = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            for info in rawList {
+                guard let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                      pid > 0, pid != ownPID else { continue }
+                let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+                guard layer == 0 else { continue }
+                guard let wid = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                      wid != 0 else { continue }
+                if let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                   let rect = CGRect(dictionaryRepresentation: boundsDict),
+                   (rect.width < 120 || rect.height < 80) {
+                    continue
+                }
+                let cgTitle = (info[kCGWindowName as String] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if seenWindowIDs.contains(wid) {
+                    if !cgTitle.isEmpty,
+                       let idx = results.firstIndex(where: { $0.windowID == wid && $0.title.isEmpty }) {
+                        let prev = results[idx]
+                        results[idx] = AgentWindowTargetResolver.WindowCandidate(
+                            pid: prev.pid,
+                            windowID: prev.windowID,
+                            title: cgTitle,
+                            bundleID: prev.bundleID,
+                            appName: prev.appName
+                        )
+                    }
+                    continue
+                }
+                seenWindowIDs.insert(wid)
+                let app = appsByPID[pid]
+                results.append(AgentWindowTargetResolver.WindowCandidate(
+                    pid: pid,
+                    windowID: wid,
+                    title: cgTitle,
+                    bundleID: app?.bundleID ?? "",
+                    appName: app?.appName ?? (info[kCGWindowOwnerName as String] as? String ?? "")
+                ))
+            }
+        }
+        return results
+    }
+
+    private func resolveLiveGUIPID(from candidatePIDs: [Int32]) -> Int32? {
+        let runningApps = collectRunningAppCandidates()
+        return AgentWindowTargetResolver.resolveGUIProcessID(
+            candidatePIDs: candidatePIDs,
+            runningApps: runningApps
+        )
+    }
+
+    /// Walks up `kp_eproc.e_ppid` from every still-alive PID in `seedPIDs` so we never stop at a helper/shell.
+    private func expandedAncestorChain(from seedPIDs: [Int32], limit: Int = 20) -> [Int32] {
+        var result: [Int32] = []
+        var seen = Set<Int32>()
+        for seed in seedPIDs where seed > 1 {
+            var current = seed
+            while current > 1, result.count < limit, seen.insert(current).inserted {
+                result.append(current)
+                var info = kinfo_proc()
+                var size = MemoryLayout<kinfo_proc>.stride
+                var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, current]
+                guard sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0) == 0,
+                      size == MemoryLayout<kinfo_proc>.stride else {
+                    break
+                }
+                let next = info.kp_eproc.e_ppid
+                if next <= 1 || next == current { break }
+                current = next
+            }
+        }
+        return result
     }
 
     private func dispatchUnpinnedAlert(_ event: AgentHookEvent, host: AppState) {
@@ -317,10 +768,14 @@ import Foundation
                 for old in overflow { unpinnedWindowTargets.removeValue(forKey: old.id) }
                 unpinnedAlerts = Array(unpinnedAlerts.prefix(24))
             }
+            let expanded = expandedAncestorChain(from: event.ancestorPIDs + (event.pid > 0 ? [event.pid] : []))
+            let guiPID = resolveLiveGUIPID(from: expanded) ?? event.ancestorPIDs.first ?? event.pid
             unpinnedWindowTargets[obs.id] = (
-                pid: event.ancestorPIDs.first ?? event.pid,
+                pid: guiPID,
+                ancestorPIDs: expanded,
                 windowID: nil,
                 cwd: event.cwd,
+                projectName: event.projectName,
                 agent: event.agent
             )
         }
@@ -354,7 +809,10 @@ import Foundation
             host.dispatchExternalPush(alert: alert, pinID: nil)
         }
 
+        // Always wake the unified desktop capsule so agent hook alerts never disappear silently.
+        host.ensureCapsuleVisibleForAlert()
         host.refreshSpatialHUDs()
+        host.companionController?.pushAgentHooksFeed()
     }
 
     private func findMatchingRuns(for event: AgentHookEvent, host: AppState) -> [(run: BotRun, pin: PinSession)] {
@@ -408,35 +866,11 @@ import Foundation
     }
 
     private func isDirectAgentApp(bundleID: String, appName: String, agent: AgentKind) -> Bool {
-        let hay = (bundleID + " " + appName).lowercased()
-        switch agent {
-        case .antigravity: return hay.contains("antigravity")
-        case .cursor: return hay.contains("cursor")
-        case .windsurf: return hay.contains("windsurf") || hay.contains("codeium")
-        case .trae: return hay.contains("trae")
-        case .kiro: return hay.contains("kiro")
-        case .codex: return hay.contains("codex") || hay.contains("aperitif")
-        case .workBuddy: return hay.contains("workbuddy") || hay.contains("codebuddy")
-        case .deepSeekHarness: return hay.contains("deepseek") || hay.contains("dsh")
-        case .cline: return hay.contains("cline")
-        case .qwenCode: return hay.contains("qwen")
-        case .iFlow: return hay.contains("iflow")
-        case .augment: return hay.contains("augment")
-        case .claudeCode: return hay.contains("claude")
-        default: return false
-        }
+        AgentWindowTargetResolver.isDirectAgentApp(bundleID: bundleID, appName: appName, agent: agent)
     }
 
     private func isLikelyAgentContainer(bundleID: String, appName: String, agent: AgentKind) -> Bool {
-        if isDirectAgentApp(bundleID: bundleID, appName: appName, agent: agent) { return true }
-        let hay = (bundleID + " " + appName).lowercased()
-        let containers = [
-            "terminal", "iterm", "ghostty", "wezterm", "alacritty", "kitty", "warp",
-            "tabby", "hyper", "rio", "cmux", "vscode", "code", "zed", "fleet",
-            "cursor", "windsurf", "trae", "kiro", "droid", "factory", "codex",
-            "claude", "workbuddy", "codebuddy", "deepseek", "dsh", "cline", "qwen", "iflow", "augment", "antigravity", "chatgpt", "orca", "xcode", "idea"
-        ]
-        return containers.contains { hay.contains($0) }
+        AgentWindowTargetResolver.isLikelyAgentContainer(bundleID: bundleID, appName: appName, agent: agent)
     }
 
     private func pruneOldSessions() {

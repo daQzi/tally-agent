@@ -187,17 +187,38 @@ public enum WindowDiscovery {
 
     @MainActor
     @discardableResult
-    public static func activateSourceWindow(pid: Int32, windowID: UInt32?, frame: CGRect? = nil) -> Bool {
-        let axWindow: AXUIElement? = AXIsProcessTrusted()
-            ? AXWindowLookup.find(pid: pid, windowID: windowID ?? 0, frame: frame)
-            : nil
+    public static func activateSourceWindow(
+        pid: Int32,
+        windowID: UInt32?,
+        frame: CGRect? = nil,
+        preferredTitle: String? = nil
+    ) -> Bool {
+        let running = NSRunningApplication(processIdentifier: pid)
+        let axWindow: AXUIElement? = {
+            guard AXIsProcessTrusted() else { return nil }
+            if let exact = AXWindowLookup.find(pid: pid, windowID: windowID ?? 0, frame: frame) {
+                return exact
+            }
+            if (windowID ?? 0) == 0 && frame == nil {
+                return AXWindowLookup.preferredWindow(pid: pid, preferredTitle: preferredTitle)
+            }
+            return nil
+        }()
+        let resolvedWindowID: UInt32 = {
+            if let wid = windowID, wid != 0 { return wid }
+            if let axWindow, let wid = AXWindowLookup.windowID(of: axWindow) { return wid }
+            return 0
+        }()
+
+        guard running != nil || axWindow != nil else { return false }
+
         if let axWindow {
             AXWindowLookup.raise(axWindow)
         }
 
-        AXWindowLookup.activateProcess(pid, windowID: windowID ?? 0)
+        AXWindowLookup.activateProcess(pid, windowID: resolvedWindowID)
 
-        if let bundleURL = NSRunningApplication(processIdentifier: pid)?.bundleURL {
+        if let bundleURL = running?.bundleURL {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
             config.createsNewApplicationInstance = false
@@ -206,12 +227,12 @@ public enum WindowDiscovery {
 
         if let axWindow {
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(60))
-                AXWindowLookup.activateProcess(pid, windowID: windowID ?? 0)
+                try? await Task.sleep(for: .milliseconds(90))
+                AXWindowLookup.activateProcess(pid, windowID: resolvedWindowID)
                 AXWindowLookup.raise(axWindow)
             }
         }
-        DiagnosticLogger.ui.debug("Requested source window activation pid=\(pid) windowID=\(windowID ?? 0)")
-        return axWindow != nil
+        DiagnosticLogger.ui.debug("Requested source window activation pid=\(pid) windowID=\(resolvedWindowID)")
+        return axWindow != nil || running != nil
     }
 }

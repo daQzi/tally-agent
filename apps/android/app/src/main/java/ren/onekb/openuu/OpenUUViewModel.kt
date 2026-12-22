@@ -28,6 +28,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.dingpin.remote.BuildConfig
+import app.dingpin.remote.core.cloud.CloudAccountRepository
+import app.dingpin.remote.core.cloud.CloudUiState
+import app.dingpin.remote.core.cloud.MobileAgentHookSession
+import app.dingpin.remote.core.cloud.MobileAgentHooksFeedPayload
+import app.dingpin.remote.core.cloud.MobileLiveQATeleprompterEvent
 import app.dingpin.remote.core.diagnostics.ConnectionDebugLog
 import app.dingpin.remote.core.diagnostics.EvaluatedLinkDiagnosis
 import app.dingpin.remote.core.diagnostics.LinkDiagReport
@@ -424,6 +429,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     private var bannerClearJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var lowLatencyWifiLock: WifiManager.WifiLock? = null
     private var nsdManager: NsdManager? = null
     private var nsdDiscoveryListener: NsdManager.DiscoveryListener? = null
     private val nsdResolveQueue = Channel<Pair<NsdManager.DiscoveryListener, NsdServiceInfo>>(Channel.UNLIMITED)
@@ -435,6 +441,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     private var diagnosticTarget = ""
     private var diagnosticPin = ""
     private var pendingConnection: DeviceBookEntry? = null
+    private var pendingCloudBindJob: Job? = null
+    private val _pendingScanBindConflict = MutableStateFlow<PendingScanBindConflict?>(null)
+    val pendingScanBindConflict: StateFlow<PendingScanBindConflict?> = _pendingScanBindConflict.asStateFlow()
     private val _connectionSource = MutableStateFlow("")
     val connectionSource = _connectionSource.asStateFlow()
     private val _scannedPairing = MutableStateFlow<DeviceBookEntry?>(null)
@@ -467,6 +476,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     // --- Connection, Discovery, Device Book, WAN ---
     private val _connectionPhase = MutableStateFlow<ConnectionPhase>(ConnectionPhase.Idle)
     val connectionPhase: StateFlow<ConnectionPhase> = _connectionPhase.asStateFlow()
+    private val _connectionProgress = MutableStateFlow<ConnectionProgressState?>(null)
+    val connectionProgress: StateFlow<ConnectionProgressState?> = _connectionProgress.asStateFlow()
+    private val _relayProPrompt = MutableStateFlow<RelayProPromptState?>(null)
+    val relayProPrompt: StateFlow<RelayProPromptState?> = _relayProPrompt.asStateFlow()
     private val _showsPairingPinPrompt = MutableStateFlow(false)
     val showsPairingPinPrompt = _showsPairingPinPrompt.asStateFlow()
 
@@ -559,6 +572,11 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         StreamQualityPreset.fromPref(prefs.getString(KEY_QUALITY_PRESET, StreamQualityPreset.STABLE.prefValue))
     )
     val streamQualityPreset: StateFlow<StreamQualityPreset> = _streamQualityPreset.asStateFlow()
+
+    private val _highRefreshEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_HIGH_REFRESH, false)
+    )
+    val highRefreshEnabled: StateFlow<Boolean> = _highRefreshEnabled.asStateFlow()
 
     private val _stickyModifiers = MutableStateFlow(0)
     val stickyModifiers: StateFlow<Int> = _stickyModifiers.asStateFlow()
@@ -712,6 +730,15 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _inAppWatchAlert = MutableStateFlow<RemoteWatchAlertPush?>(null)
     val inAppWatchAlert: StateFlow<RemoteWatchAlertPush?> = _inAppWatchAlert.asStateFlow()
+
+    val cloudAccount = CloudAccountRepository(appContext, viewModelScope)
+    val cloudUiState: StateFlow<CloudUiState> = cloudAccount.state
+
+    private val _agentHookSessions = MutableStateFlow<List<MobileAgentHookSession>>(emptyList())
+    val agentHookSessions: StateFlow<List<MobileAgentHookSession>> = _agentHookSessions.asStateFlow()
+
+    private val _liveQATeleprompter = MutableStateFlow<MobileLiveQATeleprompterEvent?>(null)
+    val liveQATeleprompter: StateFlow<MobileLiveQATeleprompterEvent?> = _liveQATeleprompter.asStateFlow()
 
     private val _listenSessions = MutableStateFlow<List<RemoteListenSessionSummary>>(emptyList())
     val listenSessions: StateFlow<List<RemoteListenSessionSummary>> = _listenSessions.asStateFlow()
@@ -1063,6 +1090,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 diagnosticPin = ""
                 _diagIsRunning.value = false
                 _diagProgressText.value = ""
+                releaseLowLatencyWifiLockIfIdle()
                 if (rep != null) {
                     _diagReport.value = rep
                     _diagEvaluated.value = eval
@@ -1096,6 +1124,43 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         if (runtimeHandle != 0L) {
             applyNetworkPreference()
             refreshIdentityAndBook()
+            wireCloudAccountCallbacks()
+            cloudAccount.bootstrap()
+        }
+    }
+
+    private fun wireCloudAccountCallbacks() {
+        cloudAccount.deviceIdentityProvider = {
+            val snap = _identitySnapshot.value
+            snap.deviceId to snap.endpointId
+        }
+        cloudAccount.onDevicesSynced = { cloudDevices ->
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                val (merged, removedPeerIds) = deviceBookRepo.syncFromCloudDevicesReconciled(
+                    cloudDevices = cloudDevices,
+                    reconcileRemovals = cloudAccount.state.value.isCloudEnabled && cloudAccount.state.value.isLoggedIn
+                )
+                if (runtimeHandle != 0L) {
+                    removedPeerIds.forEach { peerId ->
+                        OpenUUNativeBridge.nativeRemoveTrustedPeer(runtimeHandle, peerId)
+                    }
+                }
+                _deviceBook.value = merged
+                probeSavedDevices(merged)
+            }
+        }
+        cloudAccount.onRelayTokenUpdated = { token ->
+            val payload = JSONObject()
+                .put("coord_url", token.coordUrl)
+                .put("relay_url", token.relayUrl)
+                .put("relay_auth_token", token.relayAuthToken)
+                .put("relay_profile", token.relayProfile)
+                .put("expires_at_ms", token.expiresAtMs)
+                .toString()
+            OpenUUNativeBridge.setRuntimeRelayAuthJsonSafe(runtimeHandle, payload)
+        }
+        cloudAccount.state.value.relayToken?.let { cached ->
+            cloudAccount.onRelayTokenUpdated?.invoke(cached)
         }
     }
 
@@ -1112,6 +1177,39 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             }
         }.onFailure {
             Log.w("DingPinVM", "Failed to acquire MulticastLock", it)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireLowLatencyWifiLock() {
+        runCatching {
+            val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            if (lowLatencyWifiLock == null) {
+                val mode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                lowLatencyWifiLock = wifi.createWifiLock(mode, "tally-low-latency-wifi-lock").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (lowLatencyWifiLock?.isHeld == false) {
+                lowLatencyWifiLock?.acquire()
+            }
+        }.onFailure {
+            Log.w("DingPinVM", "Failed to acquire low-latency WifiLock", it)
+        }
+    }
+
+    private fun releaseLowLatencyWifiLockIfIdle(force: Boolean = false) {
+        if (!force && (_connectionPhase.value.isConnected || _connectionPhase.value.isConnecting || _diagIsRunning.value)) {
+            return
+        }
+        runCatching {
+            if (lowLatencyWifiLock?.isHeld == true) {
+                lowLatencyWifiLock?.release()
+            }
         }
     }
 
@@ -1235,7 +1333,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         val raw = OpenUUNativeBridge.nativeGetIdentityJson(runtimeHandle)
         val snap = IdentitySnapshot.parse(raw)
         _identitySnapshot.value = snap
-        val synced = deviceBookRepo.syncFromTrustedPeers(snap.trustedPeers)
+        val allowCreate = !(cloudAccount.state.value.isCloudEnabled && cloudAccount.state.value.isLoggedIn)
+        val synced = deviceBookRepo.syncFromTrustedPeers(snap.trustedPeers, allowCreateNew = allowCreate)
         _deviceBook.value = synced
         probeSavedDevices(synced)
     }
@@ -1374,10 +1473,14 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         savedDeviceMonitorJob?.cancel()
         savedDeviceMonitorJob = null
         finishNearbyDiscovery()
+        if (!_connectionPhase.value.isConnected) {
+            releaseLowLatencyWifiLockIfIdle(force = true)
+        }
     }
 
     // --- Connection Lifecycle ---
     fun connectWithScannedQr(rawQrText: String, fromScanner: Boolean = false) {
+        if (handleCloudLoginQrIfNeeded(rawQrText)) return
         if (_connectionPhase.value.isConnected || _connectionPhase.value.isConnecting) return
         didTriggerAutoReconnect = true
         val parsed = DingPinPairUri.parse(rawQrText)
@@ -1391,6 +1494,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        val bindingCode = runCatching { android.net.Uri.parse(rawQrText).getQueryParameter("bc").orEmpty().trim() }.getOrDefault("")
         val code = DeviceBookRepository.extractNineDigitCode(parsed.code)
         val tailnet = parsed.ts.ifBlank { parsed.lan.takeIf(::looksLikeTailscaleAddress).orEmpty() }
         val dingPinAvailable = parsed.dingPinTarget.isNotBlank()
@@ -1398,12 +1502,14 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             showToast(L10n.t("pair.scan_prompt"))
             return
         }
+        val parsedEndpoint = parsed.dingPinTarget.trim().lowercase()
+            .takeIf { DeviceBookRepository.isHexEndpointId(it) }.orEmpty()
         val known = _deviceBook.value.firstOrNull {
-            val compatibleIdentity = parsed.deviceId.isBlank() || it.remoteDeviceId.isBlank()
-            (parsed.deviceId.isNotBlank() && it.remoteDeviceId == parsed.deviceId) ||
-                (compatibleIdentity && code.isNotBlank() && it.deviceCode == code) ||
-                (compatibleIdentity && code.isBlank() && tailnet.isNotBlank() &&
-                    it.tailscaleAddress == tailnet && parsed.port == it.port)
+            (parsedEndpoint.length == 64 && (it.endpointId.equals(parsedEndpoint, ignoreCase = true) ||
+                it.target.equals(parsedEndpoint, ignoreCase = true))) ||
+                (code.isNotBlank() && it.deviceCode == code) ||
+                (parsed.deviceId.isNotBlank() && it.remoteDeviceId == parsed.deviceId) ||
+                (code.isBlank() && tailnet.isNotBlank() && it.tailscaleAddress == tailnet && parsed.port == it.port)
         }
         val directLAN = dingPinAvailable && parsed.dingPinTarget == parsed.lan && code.isBlank() && tailnet.isBlank()
         val mode = when {
@@ -1425,17 +1531,92 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             dingPinAvailable = dingPinAvailable,
             tailscaleAddress = tailnet,
             lanAddress = parsed.lan.takeIf { dingPinAvailable && !looksLikeTailscaleAddress(it) }.orEmpty(),
-            certFingerprint = parsed.certFingerprint.ifBlank { known?.certFingerprint.orEmpty() }
+            certFingerprint = parsed.certFingerprint.ifBlank { known?.certFingerprint.orEmpty() },
+            endpointId = parsedEndpoint.ifBlank { known?.endpointId.orEmpty() },
+            cloudHostId = known?.cloudHostId.orEmpty()
         )
         _connectionPhase.value = ConnectionPhase.Idle
-        // Keep the old address until storeSuccessfulConnection. External links and
-        // first-time scans always show the connection sheet for confirmation.
         _connectionSource.value = "scan"
-        _scannedPairing.value = entry
+
         val trusted = _identitySnapshot.value.trustedPeers.firstOrNull { it.deviceId == parsed.deviceId }
-        if (fromScanner && parsed.canReconnectFromScanner(known?.remoteDeviceId, trusted?.certFingerprint)) {
+        val shouldAutoReconnect = fromScanner && parsed.canReconnectFromScanner(known?.remoteDeviceId, trusted?.certFingerprint)
+
+        if (bindingCode.isNotEmpty() && cloudAccount.state.value.isLoggedIn) {
+            pendingCloudBindJob = viewModelScope.launch {
+                when (val res = cloudAccount.bindHostWithCode(bindingCode, parsed.name.ifBlank { null })) {
+                    is app.dingpin.remote.core.cloud.BindHostResult.Bound -> {
+                        _scannedPairing.value = entry
+                        if (shouldAutoReconnect) {
+                            beginConnection(entry, "scan")
+                        }
+                    }
+                    is app.dingpin.remote.core.cloud.BindHostResult.QuotaExceeded -> {
+                        _scannedPairing.value = null
+                        _pendingScanBindConflict.value = PendingScanBindConflict(
+                            bindingCode = bindingCode,
+                            scannedEntry = entry,
+                            conflict = res.conflict
+                        )
+                    }
+                    is app.dingpin.remote.core.cloud.BindHostResult.Failed -> {
+                        showToast(res.message)
+                        _scannedPairing.value = entry
+                    }
+                }
+            }
+            return
+        }
+        _scannedPairing.value = entry
+        if (shouldAutoReconnect) {
             beginConnection(entry, "scan")
         }
+    }
+
+    fun confirmReplaceAndBindScannedHost(replaceHostId: String) {
+        val pending = _pendingScanBindConflict.value ?: return
+        if (replaceHostId.isBlank()) return
+        viewModelScope.launch {
+            when (
+                val res = cloudAccount.bindHostWithCode(
+                    bindingCode = pending.bindingCode,
+                    displayName = pending.scannedEntry.alias.ifBlank { null },
+                    replaceHostId = replaceHostId
+                )
+            ) {
+                is app.dingpin.remote.core.cloud.BindHostResult.Bound -> {
+                    _pendingScanBindConflict.value = null
+                    val matched = _deviceBook.value.firstOrNull {
+                        (pending.scannedEntry.endpointId.length == 64 &&
+                            it.endpointId.equals(pending.scannedEntry.endpointId, ignoreCase = true)) ||
+                            (pending.scannedEntry.deviceCode.length == 9 &&
+                                it.deviceCode == pending.scannedEntry.deviceCode)
+                    }
+                    val targetEntry = matched?.copy(
+                        savedPin = pending.scannedEntry.savedPin.ifBlank { matched.savedPin },
+                        lanAddress = pending.scannedEntry.lanAddress.ifBlank { matched.lanAddress }
+                    ) ?: pending.scannedEntry
+                    _scannedPairing.value = targetEntry
+                    beginConnection(targetEntry, "scan")
+                }
+                is app.dingpin.remote.core.cloud.BindHostResult.QuotaExceeded -> {
+                    _pendingScanBindConflict.value = pending.copy(conflict = res.conflict)
+                }
+                is app.dingpin.remote.core.cloud.BindHostResult.Failed -> {
+                    showToast(res.message)
+                }
+            }
+        }
+    }
+
+    fun continueScannedAsTemporary() {
+        val pending = _pendingScanBindConflict.value ?: return
+        _pendingScanBindConflict.value = null
+        _scannedPairing.value = pending.scannedEntry
+        beginConnection(pending.scannedEntry, "scan")
+    }
+
+    fun dismissScanBindConflict() {
+        _pendingScanBindConflict.value = null
     }
 
     fun dismissScannedPairing() {
@@ -1461,8 +1642,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     fun connectToDiscoveredPeer(peer: DiscoveredPeer, pin: String) {
         val lanAddress = peer.addresses.firstOrNull { !looksLikeTailscaleAddress(it) }.orEmpty()
         val code = peer.deviceCode
-        val known = _deviceBook.value.firstOrNull { it.remoteDeviceId == peer.deviceId ||
-            (it.remoteDeviceId.isBlank() && code.isNotBlank() && it.deviceCode == code) }
+        val known = _deviceBook.value.firstOrNull {
+            (peer.endpointId.length == 64 && (it.endpointId.equals(peer.endpointId, ignoreCase = true) ||
+                it.target.equals(peer.endpointId, ignoreCase = true))) ||
+                (code.length == 9 && it.deviceCode == code) ||
+                (peer.deviceId.isNotBlank() && it.remoteDeviceId == peer.deviceId)
+        }
         if (known != null) {
             connectToDeviceBookEntry(known)
             return
@@ -1470,7 +1655,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         val target = code.takeIf { it.length == 9 }.orEmpty().ifBlank { lanAddress }.ifBlank { peer.endpointId }
         val entry = DeviceBookEntry(
             id = "", alias = peer.deviceName, target = target, port = peer.port, savedPin = pin,
-            remoteDeviceId = peer.deviceId, deviceCode = code, lanAddress = lanAddress
+            remoteDeviceId = peer.deviceId, deviceCode = code, lanAddress = lanAddress,
+            endpointId = peer.endpointId
         )
         beginConnection(entry, "nearby:${peer.deviceId}")
     }
@@ -1520,24 +1706,79 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
         lastConnectTarget = entry.connectionTarget
         lastConnectPin = entry.savedPin
+        _relayProPrompt.value = null
+        _connectionProgress.value = ConnectionProgressState(targetLabel = entry.displayAlias)
         _connectionPhase.value = ConnectionPhase.Connecting
+        finishNearbyDiscovery()
+        acquireLowLatencyWifiLock()
         connectionDebugLog.apply {
             record("开始连接 mode=${entry.connectionMode.wireName} passwordProvided=${entry.savedPin.isNotEmpty()} " +
                 "directOnly=${_directOnlyNoRelay.value} ${networkSummary()}")
         }
         val options = if (source == "scan" && entry.isLanPairing) entry.connectionOptions().toString() else connectionOptions(entry)
-        val rc = OpenUUNativeBridge.nativeConnectInMode(runtimeHandle, entry.connectionTarget, entry.port,
-            entry.savedPin, options)
-        if (rc != 0) {
-            connectionDebugLog.record("传输组件未接受连接请求 rc=$rc")
-            _connectionPhase.value = ConnectionPhase.Error(L10n.t("pair.connection_failed"))
+        val shouldUseCloudSession = cloudAccount.state.value.isLoggedIn &&
+            (entry.connectionMode == ConnectionMode.DINGPIN || entry.savedPin.isBlank())
+        if (shouldUseCloudSession) {
+            val allowRelay = entry.connectionMode == ConnectionMode.DINGPIN &&
+                !entry.isLanPairing &&
+                !_directOnlyNoRelay.value
+            viewModelScope.launch {
+                pendingCloudBindJob?.join()
+                pendingCloudBindJob = null
+                if (_pendingScanBindConflict.value != null) {
+                    _connectionProgress.value = null
+                    _connectionPhase.value = ConnectionPhase.Idle
+                    releaseLowLatencyWifiLockIfIdle()
+                    return@launch
+                }
+                val cloudAuth = cloudAccount.prepareCloudSessionForConnect(
+                    targetEndpointOrCode = entry.target,
+                    remoteDeviceId = entry.remoteDeviceId,
+                    allowRelay = allowRelay,
+                    cloudHostId = entry.cloudHostId,
+                    endpointId = entry.endpointId
+                )
+                val effectivePin = entry.savedPin.ifBlank { cloudAuth.grantToken }
+                if (_connectionPhase.value is ConnectionPhase.Connecting && pendingConnection == entry) {
+                    val rc = OpenUUNativeBridge.nativeConnectInMode(
+                        runtimeHandle,
+                        entry.connectionTarget,
+                        entry.port,
+                        effectivePin,
+                        options
+                    )
+                    if (rc != 0) {
+                        connectionDebugLog.record("传输组件未接受连接请求 rc=$rc")
+                        _connectionPhase.value = ConnectionPhase.Error(L10n.t("pair.connection_failed"))
+                        releaseLowLatencyWifiLockIfIdle()
+                    }
+                }
+            }
+        } else {
+            val rc = OpenUUNativeBridge.nativeConnectInMode(
+                runtimeHandle,
+                entry.connectionTarget,
+                entry.port,
+                entry.savedPin,
+                options
+            )
+            if (rc != 0) {
+                connectionDebugLog.record("传输组件未接受连接请求 rc=$rc")
+                _connectionPhase.value = ConnectionPhase.Error(L10n.t("pair.connection_failed"))
+                releaseLowLatencyWifiLockIfIdle()
+            }
         }
     }
 
     private fun connectionOptions(entry: DeviceBookEntry): String {
         val options = entry.connectionOptions()
         if (entry.connectionMode == ConnectionMode.DINGPIN && !entry.connectionTarget.startsWith("openuu://")) {
-            val peer = findMatchingLanPeer(_discoveredPeers.value, entry.connectionTarget, entry.remoteDeviceId)
+            val peer = findMatchingLanPeer(
+                _discoveredPeers.value,
+                entry.connectionTarget,
+                entry.remoteDeviceId,
+                entry.endpointId
+            )
             val address = peer?.addresses?.firstOrNull { !looksLikeTailscaleAddress(it) }
             if (peer != null && address != null) {
                 options.put("lan_address", address)
@@ -1598,17 +1839,55 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         beginConnection(entry.copy(savedPin = pin.trim()), _connectionSource.value)
     }
 
+    fun dismissRelayProPrompt() {
+        _relayProPrompt.value = null
+        if (!_connectionPhase.value.isConnecting) {
+            _connectionProgress.value = null
+        }
+    }
+
+    fun unbindCloudHost(hostId: String, localEntryId: String? = null) {
+        if (hostId.isBlank()) return
+        viewModelScope.launch {
+            val ok = cloudAccount.unbindHost(hostId)
+            if (ok) {
+                if (!localEntryId.isNullOrBlank()) {
+                    deleteDeviceBookEntry(localEntryId)
+                }
+                showToast(L10n.t("hosts.unbind_btn") + " ✓")
+            } else {
+                showToast(cloudAccount.state.value.errorMessage ?: L10n.t("lobby.remove_failed"))
+            }
+        }
+    }
+
+    fun activateCloudHost(hostId: String) {
+        if (hostId.isBlank()) return
+        viewModelScope.launch {
+            val ok = cloudAccount.activateHost(hostId)
+            if (ok) {
+                showToast(L10n.t("hosts.activate_btn") + " ✓")
+            } else {
+                showToast(cloudAccount.state.value.errorMessage ?: L10n.t("pair.connection_failed"))
+            }
+        }
+    }
+
     fun disconnect() {
         val wasConnected = _connectionPhase.value.isConnected
         if (_connectionPhase.value.isConnecting) connectionDebugLog.record("取消连接")
         dismissPairingPinPrompt()
+        _connectionProgress.value = null
+        _relayProPrompt.value = null
         pendingConnection = null
         userManuallyDisconnected = true
         didTriggerAutoReconnect = true
         clearHostSessionState()
         if (wasConnected) _connectionSource.value = ""
         _connectionPhase.value = ConnectionPhase.Idle
+        releaseLowLatencyWifiLockIfIdle()
         if (runtimeHandle != 0L) OpenUUNativeBridge.nativeDisconnect(runtimeHandle)
+        cloudAccount.stopProRelayLease()
         if (wasConnected) refreshDiscoveryAndProbes()
     }
 
@@ -1640,6 +1919,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         _listenSessions.value = emptyList()
         _listenMeta.value = emptyMap()
         _activeListenPinId.value = null
+        _agentHookSessions.value = emptyList()
+        _liveQATeleprompter.value = null
         _privacyCurtainEnabled.value = false
         _privacyLockOnExit.value = false
         _privacyStatusMessage.value = ""
@@ -2414,6 +2695,60 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun requestAgentHooksFeed() {
+        sendDingPinExt("request_agent_hooks_feed", "{}")
+    }
+
+    fun sendAgentVoiceReply(sessionId: String, agent: String, text: String, submit: Boolean = true) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val payload = JSONObject()
+            .put("session_id", sessionId)
+            .put("agent", agent)
+            .put("text", clean)
+            .put("submit", submit)
+            .put("source", "voice_draft")
+            .toString()
+        sendDingPinExt("agent_voice_reply", payload)
+        showToast("已发送到电脑端 Agent")
+    }
+
+    fun triggerLiveQAAction(actionKind: String) {
+        sendDingPinExt("live_qa_trigger", JSONObject().put("actionKind", actionKind).toString())
+    }
+
+    fun openAgentSessionRemote(session: MobileAgentHookSession) {
+        val needles = listOf(session.agent, session.displayAgentName, session.projectName)
+            .map { it.lowercase() }
+            .filter { it.isNotBlank() }
+        val match = _remoteApps.value.firstOrNull { app ->
+            val hay = "${app.name} ${app.bundleId}".lowercase()
+            needles.any { hay.contains(it) }
+        }
+        if (match != null) {
+            openHostApp(match)
+        } else {
+            openFullDesktopFallback()
+        }
+    }
+
+    fun handleCloudLoginQrIfNeeded(rawText: String): Boolean {
+        val trimmed = rawText.trim()
+        val ticket = when {
+            trimmed.startsWith("tally-login://", ignoreCase = true) ->
+                trimmed.substringAfter("://").substringBefore('?').substringBefore('/').trim()
+            trimmed.startsWith("tally://login", ignoreCase = true) ->
+                runCatching { Uri.parse(trimmed).getQueryParameter("ticket").orEmpty().trim() }.getOrDefault("")
+            else -> ""
+        }
+        if (ticket.isEmpty()) return false
+        viewModelScope.launch {
+            val ok = cloudAccount.confirmQrLogin(ticket)
+            showToast(if (ok) "已授权电脑端登录" else (cloudAccount.state.value.errorMessage ?: "扫码登录授权失败"))
+        }
+        return true
+    }
+
     // --- OpenUU Video / Window / Input Controls ---
     fun attachVideoSurface(surface: Surface) {
         mainVideoDecoder.attachSurface(surface)
@@ -2720,9 +3055,19 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         sendCurrentStreamQuality()
     }
 
+    fun setHighRefreshEnabled(enabled: Boolean) {
+        if (_highRefreshEnabled.value == enabled) return
+        _highRefreshEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_HIGH_REFRESH, enabled).apply()
+        sendCurrentStreamQuality()
+    }
+
     private fun sendCurrentStreamQuality() {
         if (runtimeHandle == 0L) return
-        val resolved = _streamQualityPreset.value.resolveForLink(_linkQuality.value)
+        val resolved = _streamQualityPreset.value.resolveForLink(
+            _linkQuality.value,
+            highRefreshEnabled = _highRefreshEnabled.value
+        )
         mainVideoDecoder.setTargetFrameRate(resolved.maxFps)
         OpenUUNativeBridge.nativeSendStreamQuality(
             runtimeHandle,
@@ -3145,17 +3490,20 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     fun startLiveLinkDiagnosis() {
         if (runtimeHandle == 0L) return
+        acquireLowLatencyWifiLock()
         _diagIsRunning.value = true
         _diagProgressText.value = L10n.t("diag.stage_handshake")
         val rc = OpenUUNativeBridge.nativeDiagnoseActiveSession(runtimeHandle)
         if (rc != 0) {
             _diagIsRunning.value = false
             _diagProgressText.value = ""
+            releaseLowLatencyWifiLockIfIdle()
         }
     }
 
     fun startTargetLinkDiagnosis(target: String, pin: String, mode: ConnectionMode = ConnectionMode.DINGPIN) {
         if (runtimeHandle == 0L || target.isBlank()) return
+        acquireLowLatencyWifiLock()
         connectionDebugLog.apply {
             diagnosticTarget = target.trim()
             diagnosticPin = pin.trim()
@@ -3175,6 +3523,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             connectionDebugLog.record("传输组件未接受检测请求 rc=$rc")
             _diagIsRunning.value = false
             _diagProgressText.value = ""
+            releaseLowLatencyWifiLockIfIdle()
         }
     }
 
@@ -3186,6 +3535,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         }
         _diagIsRunning.value = false
         _diagProgressText.value = ""
+        releaseLowLatencyWifiLockIfIdle()
     }
 
     fun toggleStickyModifier(modBit: Int) {
@@ -3333,6 +3683,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             connectionDebugLog.record(ConnectionDebugLog.redact(msg, lastConnectTarget, lastConnectPin))
         }
         when {
+            msg.startsWith("progress|") -> {
+                val base = _connectionProgress.value ?: ConnectionProgressState(
+                    targetLabel = pendingConnection?.displayAlias.orEmpty()
+                )
+                _connectionProgress.value = base.applyProgressLine(msg)
+            }
             msg.startsWith("connected to host:") -> {
                 if (!_connectionPhase.value.isConnecting) return
                 val host = msg.removePrefix("connected to host:")
@@ -3341,6 +3697,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                     .ifEmpty { L10n.t("pair.computer") }
                     .replace("openuu", "Tally", ignoreCase = true)
                 _hostName.value = host
+                _connectionProgress.value = null
+                _relayProPrompt.value = null
                 _connectionPhase.value = ConnectionPhase.Connected(host)
                 finishNearbyDiscovery()
                 storeSuccessfulConnection(host)
@@ -3353,6 +3711,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 OpenUUNativeBridge.nativeSendAudioControl(runtimeHandle, enabled = false, muteHost = false)
                 sendCurrentStreamQuality()
                 requestDingPinSnapshot()
+                requestAgentHooksFeed()
                 pendingDeepLinkPinId?.let { deepPin ->
                     pendingDeepLinkPinId = null
                     openWatchedPinRemoteById(deepPin)
@@ -3361,22 +3720,48 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             msg.startsWith("connect failed:") -> {
                 val rawReason = msg.removePrefix("connect failed:").trim()
                 if (!_connectionPhase.value.isConnecting) return
+                val proPrompt = RelayProPromptState.parseFromFailureReason(
+                    rawReason = rawReason,
+                    deviceId = pendingConnection?.id.orEmpty(),
+                    targetLabel = pendingConnection?.displayAlias.orEmpty()
+                )
+                if (proPrompt != null) {
+                    _relayProPrompt.value = proPrompt
+                    val base = _connectionProgress.value ?: ConnectionProgressState(targetLabel = proPrompt.targetLabel)
+                    _connectionProgress.value = base.copy(
+                        relay = ConnectionStageState.REQUIRES_PRO,
+                        localNat = proPrompt.localNat.ifBlank { base.localNat },
+                        remoteNat = proPrompt.remoteNat.ifBlank { base.remoteNat }
+                    )
+                    resetRemoteSessionState()
+                    _connectionPhase.value = ConnectionPhase.Error(L10n.t("conn.relay_requires_pro_title"))
+                    releaseLowLatencyWifiLockIfIdle()
+                    return
+                }
                 val reasonKey = connectionFailureKey(rawReason)
-                if (reasonKey == "home.error_bad_code_or_pin" && lastConnectPin.isEmpty()) {
+                if (reasonKey == "home.error_bad_code_or_pin" &&
+                    (lastConnectPin.isEmpty() || _connectionSource.value.startsWith("nearby:"))
+                ) {
                     _showsPairingPinPrompt.value = true
                 }
+                _connectionProgress.value = null
                 resetRemoteSessionState()
                 _connectionPhase.value = ConnectionPhase.Error(L10n.t(reasonKey))
+                releaseLowLatencyWifiLockIfIdle()
             }
             msg.startsWith("disconnected") || msg.startsWith("closed") -> {
                 val wasConnecting = _connectionPhase.value.isConnecting
                 val wasConnected = _connectionPhase.value.isConnected
                 if (wasConnected) clearHostSessionState() else resetRemoteSessionState()
+                if (wasConnecting && _relayProPrompt.value == null) {
+                    _connectionProgress.value = null
+                }
                 _connectionPhase.value = if (wasConnecting) {
                     ConnectionPhase.Error(L10n.t("pair.connection_failed"))
                 } else {
                     ConnectionPhase.Idle
                 }
+                releaseLowLatencyWifiLockIfIdle()
                 if (wasConnected) {
                     _connectionSource.value = ""
                     // Only a transport timeout may restart an established session. Do not
@@ -3407,17 +3792,36 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         val pending = pendingConnection ?: return
         val snap = IdentitySnapshot.parse(OpenUUNativeBridge.nativeGetIdentityJson(runtimeHandle))
         val peer = snap.trustedPeers.firstOrNull { it.deviceId == snap.lastConnectedPeer }
+        val resolvedEndpoint = peer?.endpointId.orEmpty().ifBlank { pending.endpointId }
+        val resolvedCode = peer?.deviceCode.orEmpty().ifBlank { pending.deviceCode }
+        val resolvedRemoteId = snap.lastConnectedPeer.ifBlank { pending.remoteDeviceId }
+            .takeUnless { DeviceBookRepository.isCloudRecordId(it) }.orEmpty()
         val entry = pending.copy(
             alias = host,
-            remoteDeviceId = snap.lastConnectedPeer.ifBlank { pending.remoteDeviceId },
-            deviceCode = peer?.deviceCode.orEmpty().ifBlank { pending.deviceCode },
+            remoteDeviceId = resolvedRemoteId,
+            deviceCode = resolvedCode,
+            endpointId = resolvedEndpoint,
+            certFingerprint = peer?.certFingerprint.orEmpty().ifBlank { pending.certFingerprint },
             lastConnectedMs = System.currentTimeMillis()
         )
         pendingConnection = entry
-        _deviceBook.value = deviceBookRepo.upsert(entry)
-        val saved = _deviceBook.value.firstOrNull { it.remoteDeviceId.isNotBlank() && it.remoteDeviceId == entry.remoteDeviceId }
-            ?: _deviceBook.value.firstOrNull { it.connectionTarget == entry.connectionTarget }
-        prefs.edit().putString(KEY_LAST_DEVICE, saved?.id.orEmpty()).apply()
+        val isCloudManaged = cloudAccount.state.value.isCloudEnabled && cloudAccount.state.value.isLoggedIn
+        val existingBound = _deviceBook.value.firstOrNull { existing ->
+            (entry.id.isNotBlank() && existing.id == entry.id) ||
+                (entry.cloudHostId.isNotBlank() && existing.cloudHostId == entry.cloudHostId) ||
+                (resolvedEndpoint.length == 64 && existing.endpointId.equals(resolvedEndpoint, ignoreCase = true)) ||
+                (resolvedCode.length == 9 && existing.deviceCode == resolvedCode) ||
+                (resolvedRemoteId.isNotBlank() && existing.remoteDeviceId == resolvedRemoteId)
+        }
+        // In cloud-account mode, Zone 1 ("My Bound Devices") is strictly cloud-authoritative:
+        // update an existing bound host in-place, but do NOT insert unbound temporary LAN/QR sessions into Zone 1.
+        if (!isCloudManaged || existingBound != null) {
+            _deviceBook.value = deviceBookRepo.upsert(entry)
+            val saved = _deviceBook.value.firstOrNull { it.remoteDeviceId.isNotBlank() && it.remoteDeviceId == entry.remoteDeviceId }
+                ?: _deviceBook.value.firstOrNull { it.endpointId.isNotBlank() && it.endpointId.equals(resolvedEndpoint, ignoreCase = true) }
+                ?: _deviceBook.value.firstOrNull { it.connectionTarget == entry.connectionTarget }
+            prefs.edit().putString(KEY_LAST_DEVICE, saved?.id.orEmpty()).apply()
+        }
         if (pending.connectionMode == ConnectionMode.DINGPIN) {
             _savedTargetInput.value = DeviceBookRepository.formatTargetInput(pending.target)
             _savedPinInput.value = pending.savedPin
@@ -3523,7 +3927,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 val next = event.following(previous)
                 _linkQuality.value = next
                 val preset = _streamQualityPreset.value
-                if (preset.resolveForLink(previous) != preset.resolveForLink(next)) {
+                val highRefresh = _highRefreshEnabled.value
+                if (preset.resolveForLink(previous, highRefresh) != preset.resolveForLink(next, highRefresh)) {
                     sendCurrentStreamQuality()
                 }
             }
@@ -3683,6 +4088,18 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 _listenSessions.value = state.listenSessions
                 _activeListenPinId.value = state.activeListenPinId
                 _listenMeta.value = state.listenMeta
+            }
+            "agent_hooks_feed" -> {
+                val feed = runCatching {
+                    extJson.decodeFromString(MobileAgentHooksFeedPayload.serializer(), payloadJson)
+                }.getOrNull() ?: return
+                _agentHookSessions.value = feed.sessions
+            }
+            "live_qa_teleprompter" -> {
+                val event = runCatching {
+                    extJson.decodeFromString(MobileLiveQATeleprompterEvent.serializer(), payloadJson)
+                }.getOrNull() ?: return
+                _liveQATeleprompter.value = event
             }
             "privacy_state" -> {
                 val state = runCatching {
@@ -3858,6 +4275,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         multicastLock = null
+        releaseLowLatencyWifiLockIfIdle(force = true)
+        lowLatencyWifiLock = null
         updateCheckJob?.cancel()
         toastClearJob?.cancel()
         bannerClearJob?.cancel()
@@ -3885,6 +4304,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         private const val KEY_WINDOW_TOUCH_MODE = "touch_mode.window"
         private const val KEY_VIDEO_FIT = "video_fit"
         private const val KEY_QUALITY_PRESET = "quality_preset"
+        private const val KEY_HIGH_REFRESH = "stream_high_refresh_enabled"
         private const val KEY_USE_VIRTUAL_DISPLAY = "use_virtual_display_smart_v2"
         private const val KEY_AUTO_IME_ON_TAP = "auto_ime_on_tap"
         private const val KEY_THEME_MODE = "theme_mode"
@@ -3941,15 +4361,18 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         fun findMatchingLanPeer(
             peers: List<DiscoveredPeer>,
             target: String,
-            remoteDeviceId: String = ""
+            remoteDeviceId: String = "",
+            endpointId: String = ""
         ): DiscoveredPeer? {
             val cleanTarget = DeviceBookRepository.sanitizeTargetForUse(target)
             val targetDigits = DeviceBookRepository.extractNineDigitCode(cleanTarget)
+            val cleanEp = endpointId.trim()
             return peers.firstOrNull { peer ->
                 peer.primaryAddress.isNotBlank() && (
-                    (remoteDeviceId.isNotBlank() && peer.deviceId == remoteDeviceId) ||
+                    (cleanEp.length == 64 && peer.endpointId.equals(cleanEp, ignoreCase = true)) ||
+                        (remoteDeviceId.isNotBlank() && peer.deviceId == remoteDeviceId) ||
                         (targetDigits.length == 9 && peer.deviceCode == targetDigits) ||
-                        (cleanTarget.isNotBlank() && (peer.deviceId == cleanTarget || peer.endpointId == cleanTarget))
+                        (cleanTarget.isNotBlank() && (peer.deviceId == cleanTarget || peer.endpointId.equals(cleanTarget, ignoreCase = true)))
                     )
             }
         }

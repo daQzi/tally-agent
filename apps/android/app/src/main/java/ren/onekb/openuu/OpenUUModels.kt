@@ -223,14 +223,38 @@ enum class StreamQualityPreset(
     val shortLabel: String get() = L10n.t(shortLabelKey)
     val detailLabel: String get() = L10n.t(detailLabelKey)
 
-    fun resolveForLink(link: ControlEvent.LinkQuality): ResolvedStreamQuality {
-        val boost = link.fastLan && (this == STABLE || this == AUTO)
+    fun resolveForLink(link: ControlEvent.LinkQuality, highRefreshEnabled: Boolean = false): ResolvedStreamQuality {
+        val isAutoOrStable = this == STABLE || this == AUTO
+        val preferH264LowLatency = (link.fastLan || (link.fastDirect && link.rttMs in 1..39)) &&
+            this != SMOOTH && this != LOW
+        val resolvedPreferHevc = when {
+            link.isRelay -> true
+            preferH264LowLatency -> false
+            else -> preferHevc
+        }
+        val resolvedFps = when {
+            highRefreshEnabled && link.fastLan && (isAutoOrStable || this == HIGH) -> 120
+            highRefreshEnabled && link.fastDirect && link.rttMs in 1..19 && (isAutoOrStable || this == HIGH) -> 90
+            (link.fastLan || link.fastDirect) && isAutoOrStable -> 60
+            link.isRelay && this == STABLE -> when {
+                link.rttMs in 1..54 -> 60
+                link.rttMs in 55..109 -> 45
+                else -> 30
+            }
+            else -> maxFps
+        }
+        val resolvedBitrate = when {
+            highRefreshEnabled && link.fastLan && (this == STABLE || this == HIGH) -> 12000
+            (link.fastLan || link.fastDirect) && this == STABLE -> 7500
+            link.isRelay && this == STABLE && link.rttMs in 1..54 -> 5500
+            else -> maxBitrateKbps
+        }
         return ResolvedStreamQuality(
             qualityMode = modeCode,
             maxLongEdge = maxLongEdge,
-            maxFps = if (boost) 60 else maxFps,
-            maxBitrateKbps = if (boost && this == STABLE) 7500 else maxBitrateKbps,
-            preferHevc = preferHevc
+            maxFps = resolvedFps,
+            maxBitrateKbps = resolvedBitrate,
+            preferHevc = resolvedPreferHevc
         )
     }
 
@@ -682,10 +706,12 @@ data class DeviceBookEntry(
     val dingPinAvailable: Boolean = true,
     val tailscaleAddress: String = "",
     val lanAddress: String = "",
-    val certFingerprint: String = ""
+    val certFingerprint: String = "",
+    val endpointId: String = "",
+    val cloudHostId: String = ""
 ) {
     val connectionTarget: String get() = if (connectionMode == ConnectionMode.TAILSCALE) tailscaleAddress else target
-    val peerHint: String get() = remoteDeviceId.ifBlank { deviceCode }
+    val peerHint: String get() = remoteDeviceId.ifBlank { endpointId }.ifBlank { deviceCode }
     internal val isLanPairing: Boolean get() = connectionMode == ConnectionMode.DINGPIN &&
         dingPinAvailable && lanAddress.isNotBlank() && target == lanAddress
 
@@ -746,6 +772,8 @@ data class DeviceBookEntry(
         put("tailscaleAddress", tailscaleAddress)
         put("lanAddress", lanAddress)
         put("certFingerprint", certFingerprint)
+        put("endpointId", endpointId)
+        put("cloudHostId", cloudHostId)
     }
 
     companion object {
@@ -765,10 +793,18 @@ data class DeviceBookEntry(
             dingPinAvailable = obj.optBoolean("dingPinAvailable", !looksLikeTailscaleAddress(obj.optString("target"))),
             tailscaleAddress = obj.optString("tailscaleAddress", obj.optString("target").takeIf(::looksLikeTailscaleAddress).orEmpty()),
             lanAddress = obj.optString("lanAddress"),
-            certFingerprint = obj.optString("certFingerprint")
+            certFingerprint = obj.optString("certFingerprint"),
+            endpointId = obj.optString("endpointId", ""),
+            cloudHostId = obj.optString("cloudHostId", "")
         )
     }
 }
+
+data class PendingScanBindConflict(
+    val bindingCode: String,
+    val scannedEntry: DeviceBookEntry,
+    val conflict: app.dingpin.remote.core.cloud.BindHostQuotaConflict
+)
 
 data class DeviceProbeResult(
     val id: String,
@@ -875,11 +911,22 @@ sealed class ControlEvent {
         val linkMode: String,
         val rttMs: Int,
         val remoteAddr: String,
-        val fastLan: Boolean = linkMode == "lan" && rttMs in 0..<53
+        val fastLan: Boolean = linkMode == "lan" && rttMs in 0..<53,
+        val fastDirect: Boolean = (linkMode == "lan" || linkMode == "wan_direct" || linkMode == "tailscale") && rttMs in 0..<53
     ) : ControlEvent() {
+        val isRelay: Boolean get() = linkMode == "wan_relay" || linkMode == "relay"
+
         // Match the host's 65 ms threshold and 12 ms recovery margin. Sub-ms LAN RTT rounds to 0.
-        fun following(previous: LinkQuality): LinkQuality =
-            if (previous.fastLan && linkMode == "lan" && rttMs in 53..<65) copy(fastLan = true) else this
+        fun following(previous: LinkQuality): LinkQuality {
+            val keepFastLan = previous.fastLan && linkMode == "lan" && rttMs in 53..<65
+            val keepFastDirect = previous.fastDirect &&
+                (linkMode == "lan" || linkMode == "wan_direct" || linkMode == "tailscale") &&
+                rttMs in 53..<65
+            return copy(
+                fastLan = fastLan || keepFastLan,
+                fastDirect = fastDirect || keepFastDirect
+            )
+        }
     }
     data class Cursor(val kind: String, val hotspotX: Float, val hotspotY: Float) : ControlEvent()
     data class ClipboardSync(
@@ -1053,6 +1100,84 @@ sealed class ControlEvent {
             } catch (_: Throwable) {
                 Unknown("parse_error")
             }
+        }
+    }
+}
+
+enum class ConnectionStageState {
+    PENDING,
+    ACTIVE,
+    SUCCESS,
+    SKIPPED,
+    FAILED,
+    REQUIRES_PRO;
+
+    companion object {
+        fun fromWire(raw: String): ConnectionStageState = when (raw.trim().lowercase()) {
+            "active" -> ACTIVE
+            "ok", "success" -> SUCCESS
+            "skipped" -> SKIPPED
+            "failed" -> FAILED
+            "requires_pro" -> REQUIRES_PRO
+            else -> PENDING
+        }
+    }
+}
+
+data class ConnectionProgressState(
+    val targetLabel: String = "",
+    val resolve: ConnectionStageState = ConnectionStageState.PENDING,
+    val lan: ConnectionStageState = ConnectionStageState.PENDING,
+    val p2p: ConnectionStageState = ConnectionStageState.PENDING,
+    val relay: ConnectionStageState = ConnectionStageState.PENDING,
+    val localNat: String = "",
+    val remoteNat: String = "",
+    val detail: String = ""
+) {
+    fun applyProgressLine(raw: String): ConnectionProgressState {
+        val fields = parsePipeFields(raw.removePrefix("progress|"))
+        val stage = fields["stage"]?.lowercase().orEmpty()
+        val state = ConnectionStageState.fromWire(fields["state"].orEmpty())
+        val nextLocalNat = fields["local_nat"]?.takeIf { it.isNotBlank() } ?: localNat
+        val nextRemoteNat = fields["remote_nat"]?.takeIf { it.isNotBlank() } ?: remoteNat
+        val nextDetail = fields["detail"]?.takeIf { it.isNotBlank() } ?: detail
+        return when (stage) {
+            "resolve" -> copy(resolve = state, localNat = nextLocalNat, remoteNat = nextRemoteNat, detail = nextDetail)
+            "lan" -> copy(lan = state, localNat = nextLocalNat, remoteNat = nextRemoteNat, detail = nextDetail)
+            "p2p" -> copy(p2p = state, localNat = nextLocalNat, remoteNat = nextRemoteNat, detail = nextDetail)
+            "relay" -> copy(relay = state, localNat = nextLocalNat, remoteNat = nextRemoteNat, detail = nextDetail)
+            else -> copy(localNat = nextLocalNat, remoteNat = nextRemoteNat, detail = nextDetail)
+        }
+    }
+
+    companion object {
+        internal fun parsePipeFields(body: String): Map<String, String> =
+            body.split("|")
+                .mapNotNull { seg ->
+                    val idx = seg.indexOf('=')
+                    if (idx <= 0) null else seg.substring(0, idx).trim() to seg.substring(idx + 1).trim()
+                }
+                .toMap()
+    }
+}
+
+data class RelayProPromptState(
+    val deviceId: String = "",
+    val targetLabel: String = "",
+    val localNat: String = "",
+    val remoteNat: String = ""
+) {
+    companion object {
+        fun parseFromFailureReason(rawReason: String, deviceId: String, targetLabel: String): RelayProPromptState? {
+            if (!rawReason.startsWith("relay_requires_pro")) return null
+            val rest = rawReason.removePrefix("relay_requires_pro").removePrefix("|")
+            val fields = ConnectionProgressState.parsePipeFields(rest)
+            return RelayProPromptState(
+                deviceId = deviceId,
+                targetLabel = targetLabel,
+                localNat = fields["local_nat"].orEmpty(),
+                remoteNat = fields["remote_nat"].orEmpty()
+            )
         }
     }
 }

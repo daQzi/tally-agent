@@ -50,7 +50,6 @@ public sealed class TrayIconService : IDisposable
         _menu.Items.AddRange(new ToolStripItem[]
         {
             _openHomeItem,
-            _newPinItem,
             _privacyItem,
             new ToolStripSeparator(),
             _settingsItem,

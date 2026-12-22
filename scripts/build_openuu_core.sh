@@ -64,8 +64,8 @@ fi
 if [ "$BUILD_MACOS_UNIVERSAL" = true ]; then
   echo "==> Building transport core (macOS Universal arm64 + x86_64 release staticlib)..."
   export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
-  cargo build --manifest-path "$MANIFEST" -p openuu-core --release --target aarch64-apple-darwin
-  cargo build --manifest-path "$MANIFEST" -p openuu-core --release --target x86_64-apple-darwin
+  cargo build --manifest-path "$MANIFEST" -p openuu-core --release --no-default-features --target aarch64-apple-darwin
+  cargo build --manifest-path "$MANIFEST" -p openuu-core --release --no-default-features --target x86_64-apple-darwin
 
   ARM_LIB="$ROOT_DIR/third_party/openuu/target/aarch64-apple-darwin/release/libopenuu_core.a"
   X64_LIB="$ROOT_DIR/third_party/openuu/target/x86_64-apple-darwin/release/libopenuu_core.a"
@@ -88,7 +88,7 @@ if [ "$BUILD_MACOS_UNIVERSAL" = true ]; then
 elif [ "$BUILD_MACOS" = true ]; then
   echo "==> Building transport core (macOS release staticlib)..."
   export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
-  cargo build --manifest-path "$MANIFEST" -p openuu-core --release
+  cargo build --manifest-path "$MANIFEST" -p openuu-core --release --no-default-features
   MAC_LIB="$ROOT_DIR/third_party/openuu/target/release/libopenuu_core.a"
   if [ ! -f "$MAC_LIB" ]; then
     echo "ERROR: Expected macOS staticlib not found: $MAC_LIB" >&2
@@ -119,7 +119,7 @@ if [ "$BUILD_ANDROID" = true ]; then
   export PATH="$TOOLCHAIN_BIN:$PATH"
 
   echo "==> Building transport core (Android aarch64-linux-android release staticlib)..."
-  cargo build --manifest-path "$MANIFEST" -p openuu-core --release --target aarch64-linux-android
+  cargo build --manifest-path "$MANIFEST" -p openuu-core --release --no-default-features --target aarch64-linux-android
 
   SRC_LIB="$ROOT_DIR/third_party/openuu/target/aarch64-linux-android/release/libopenuu_core.a"
   if [ ! -f "$SRC_LIB" ]; then
@@ -148,13 +148,13 @@ if [ "$BUILD_IOS_DEVICE" = true ] || [ "$BUILD_IOS_SIM" = true ]; then
   XC_ARGS=()
   export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.0}"
   if [ "$BUILD_IOS_DEVICE" = true ]; then
-    cargo build --manifest-path "$MANIFEST" -p openuu-core --release --target aarch64-apple-ios
+    cargo build --manifest-path "$MANIFEST" -p openuu-core --release --no-default-features --target aarch64-apple-ios
     IOS_DEV_LIB="$ROOT_DIR/third_party/openuu/target/aarch64-apple-ios/release/libopenuu_core.a"
     XC_ARGS+=(-library "$IOS_DEV_LIB" -headers "$INCLUDE_DIR")
   fi
 
   if [ "$BUILD_IOS_SIM" = true ] && xcrun --sdk iphonesimulator --show-sdk-path >/dev/null 2>&1; then
-    cargo build --manifest-path "$MANIFEST" -p openuu-core --release --target aarch64-apple-ios-sim
+    cargo build --manifest-path "$MANIFEST" -p openuu-core --release --no-default-features --target aarch64-apple-ios-sim
     IOS_SIM_LIB="$ROOT_DIR/third_party/openuu/target/aarch64-apple-ios-sim/release/libopenuu_core.a"
     XC_ARGS+=(-library "$IOS_SIM_LIB" -headers "$INCLUDE_DIR")
   fi
@@ -169,10 +169,10 @@ if [ "$BUILD_WINDOWS" = true ]; then
   mkdir -p "$WIN_OUT_DIR"
   WIN_TARGET="${WINDOWS_RUST_TARGET:-}"
   if [ -n "$WIN_TARGET" ]; then
-    cargo rustc --manifest-path "$MANIFEST" -p openuu-core --lib --release --target "$WIN_TARGET" --crate-type cdylib
+    cargo rustc --manifest-path "$MANIFEST" -p openuu-core --lib --release --no-default-features --target "$WIN_TARGET" --crate-type cdylib
     SRC_DLL="$ROOT_DIR/third_party/openuu/target/$WIN_TARGET/release/openuu_core.dll"
   else
-    cargo rustc --manifest-path "$MANIFEST" -p openuu-core --lib --release --crate-type cdylib
+    cargo rustc --manifest-path "$MANIFEST" -p openuu-core --lib --release --no-default-features --crate-type cdylib
     SRC_DLL="$ROOT_DIR/third_party/openuu/target/release/openuu_core.dll"
   fi
   if [ -f "$SRC_DLL" ]; then

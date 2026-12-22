@@ -69,6 +69,18 @@ public sealed class DingPinTransportBridge : IDisposable
         internal static extern IntPtr openuu_get_managed_wan_config_json();
 
         [DllImport(NativeDll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr openuu_get_cloud_config_json();
+
+        [DllImport(NativeDll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr openuu_cloud_http_request_json(IntPtr requestJson);
+
+        [DllImport(NativeDll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int openuu_verify_ed25519_b64(IntPtr pubkeyB64, IntPtr payloadB64, IntPtr sigB64);
+
+        [DllImport(NativeDll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int openuu_set_runtime_relay_auth_json(IntPtr rt, IntPtr json);
+
+        [DllImport(NativeDll, CallingConvention = CallingConvention.Cdecl)]
         internal static extern IntPtr openuu_get_network_override_json(IntPtr configDir);
 
         [DllImport(NativeDll, CallingConvention = CallingConvention.Cdecl)]
@@ -381,6 +393,101 @@ public sealed class DingPinTransportBridge : IDisposable
         try
         {
             return WithUtf8(System.Text.Json.JsonSerializer.Serialize(settings), Native.openuu_check_network_endpoints);
+        }
+        catch (Exception ex) when (IsOperationsInteropError(ex)) { return -4; }
+    }
+
+    internal static Models.CloudConfig GetCloudConfig()
+    {
+        try
+        {
+            var ptr = Native.openuu_get_cloud_config_json();
+            if (ptr != IntPtr.Zero)
+            {
+                try
+                {
+                    var json = Marshal.PtrToStringUTF8(ptr);
+                    if (json is not null &&
+                        System.Text.Json.JsonSerializer.Deserialize<Models.CloudConfig>(json) is { } cfg)
+                        return cfg;
+                }
+                finally { Native.openuu_free_string(ptr); }
+            }
+        }
+        catch (Exception ex) when (IsOperationsInteropError(ex)) { }
+        return new Models.CloudConfig();
+    }
+
+    internal static bool VerifyEd25519(string pubkeyB64, string payloadB64, string sigB64)
+    {
+        try
+        {
+            return WithUtf8(pubkeyB64, pk =>
+                WithUtf8(payloadB64, pl =>
+                    WithUtf8(sigB64, sig => Native.openuu_verify_ed25519_b64(pk, pl, sig)))) == 1;
+        }
+        catch (Exception ex) when (IsOperationsInteropError(ex)) { return false; }
+    }
+
+    internal static (int Status, string Body, string Error) CloudHttpRequest(
+        string method,
+        string url,
+        System.Collections.Generic.Dictionary<string, string>? headers = null,
+        string? body = null,
+        int timeoutMs = 15000)
+    {
+        try
+        {
+            var payload = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                method,
+                url,
+                headers = headers ?? new System.Collections.Generic.Dictionary<string, string>(),
+                body,
+                timeout_ms = timeoutMs
+            });
+            var ptr = WithUtf8(payload, Native.openuu_cloud_http_request_json);
+            if (ptr == IntPtr.Zero) return (0, string.Empty, "native call failed");
+            try
+            {
+                var raw = Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
+                using var doc = System.Text.Json.JsonDocument.Parse(raw);
+                var root = doc.RootElement;
+                var status = root.TryGetProperty("status", out var s) && s.TryGetInt32(out var st) ? st : 0;
+                var respBody = root.TryGetProperty("body", out var b) ? (b.GetString() ?? string.Empty) : string.Empty;
+                var err = root.TryGetProperty("error", out var e) ? (e.GetString() ?? string.Empty) : string.Empty;
+                return (status, respBody, err);
+            }
+            finally
+            {
+                Native.openuu_free_string(ptr);
+            }
+        }
+        catch (Exception ex) when (IsOperationsInteropError(ex))
+        {
+            return (0, string.Empty, ex.Message);
+        }
+    }
+
+    public int ApplyRuntimeRelayAuth(
+        Models.RelayTokenResponse? token,
+        string cloudUrl = "",
+        string cloudBearerToken = "")
+    {
+        if (_runtime == IntPtr.Zero) return -1;
+        try
+        {
+            var payload = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                coord_url = token?.CoordUrl ?? string.Empty,
+                relay_url = token?.RelayUrl ?? string.Empty,
+                relay_auth_token = token?.RelayAuthToken ?? string.Empty,
+                relay_profile = token?.RelayProfile ?? string.Empty,
+                cloud_url = cloudUrl ?? string.Empty,
+                cloud_bearer_token = cloudBearerToken ?? string.Empty,
+                expires_at_ms = token?.ExpiresAtMs ?? 0
+            });
+            return WithUtf8(payload, json => Native.openuu_set_runtime_relay_auth_json(_runtime, json));
         }
         catch (Exception ex) when (IsOperationsInteropError(ex)) { return -4; }
     }

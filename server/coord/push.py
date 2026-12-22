@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
 PREFIX = "/v1/push"
@@ -26,6 +26,58 @@ ALLOWED_PLATFORMS = {"ios", "android", "web", "webhook"}
 ALLOWED_PROVIDERS = {"apns", "fcm", "webpush", "relay"}
 ALLOWED_SEND_KEYS = {"ciphertext_b64", "nonce_b64", "urgency", "ttl_sec", "collapse_key"}
 PUSH_DB_PATH = os.environ.get("PUSH_DB_PATH", "/data/push.sqlite")
+CLOUD_VERIFY_PUBKEY_ENV = "TALLY_CLOUD_VERIFY_PUBKEY"
+DEFAULT_FREE_DAILY_PUSH_LIMIT = 30
+
+
+def _decode_b64_flexible(raw: str) -> bytes:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        raise ValueError("empty")
+    padded = cleaned + "=" * ((4 - len(cleaned) % 4) % 4)
+    try:
+        return base64.urlsafe_b64decode(padded.encode("ascii"))
+    except (binascii.Error, ValueError):
+        return base64.b64decode(padded.encode("ascii"))
+
+
+def verify_cloud_push_quota_token(
+    auth_header: str,
+    pubkey_b64: str,
+    endpoint: str,
+    current_ms: int,
+) -> int:
+    """Verifies an Ed25519-signed `pq1.<payload_b64>.<sig_b64>` quota token issued by tally-cloud.
+
+    Returns the verified daily push limit for this endpoint.
+    """
+    clean_pub = (pubkey_b64 or "").strip()
+    if not clean_pub:
+        return 0
+    header = (auth_header or "").strip()
+    if not header:
+        return DEFAULT_FREE_DAILY_PUSH_LIMIT
+    if not header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="invalid_push_quota_token")
+    token = header[7:].strip()
+    parts = token.split(".")
+    if len(parts) != 3 or parts[0] != "pq1":
+        raise HTTPException(status_code=401, detail="invalid_push_quota_token")
+    payload_b64, sig_b64 = parts[1], parts[2]
+    try:
+        pk = Ed25519PublicKey.from_public_bytes(_decode_b64_flexible(clean_pub))
+        pk.verify(_decode_b64_flexible(sig_b64), payload_b64.encode("ascii"))
+        claims = json.loads(_decode_b64_flexible(payload_b64).decode("utf-8"))
+    except (InvalidSignature, ValueError, KeyError):
+        raise HTTPException(status_code=401, detail="invalid_push_quota_token") from None
+    if not isinstance(claims, dict):
+        raise HTTPException(status_code=401, detail="invalid_push_quota_token")
+    if int(claims.get("exp", 0)) < current_ms:
+        raise HTTPException(status_code=401, detail="expired_push_quota_token")
+    bound_ep = str(claims.get("ep", "")).strip().lower()
+    if bound_ep and bound_ep != endpoint.lower():
+        raise HTTPException(status_code=403, detail="push_token_endpoint_mismatch")
+    return max(1, int(claims.get("daily_push_limit", DEFAULT_FREE_DAILY_PUSH_LIMIT)))
 
 
 class SignedPushRequest(BaseModel):
@@ -74,12 +126,18 @@ class PushStore:
         db_path: str = PUSH_DB_PATH,
         upstream_webhook_url: str | None = None,
         dispatch_fn: Callable[[dict[str, Any]], bool] | None = None,
+        cloud_verify_pubkey: str | None = None,
     ) -> None:
         self.db_path = db_path
         self.upstream_webhook_url = (
             os.environ.get("TALLY_PUSH_UPSTREAM_URL", "").strip()
             if upstream_webhook_url is None
             else upstream_webhook_url.strip()
+        )
+        self.cloud_verify_pubkey = (
+            os.environ.get(CLOUD_VERIFY_PUBKEY_ENV, "").strip()
+            if cloud_verify_pubkey is None
+            else cloud_verify_pubkey.strip()
         )
         self.dispatch_fn = dispatch_fn
         self._lock = threading.Lock()
@@ -118,12 +176,44 @@ class PushStore:
             );
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS push_daily_counts (
+                endpoint TEXT NOT NULL,
+                day_key TEXT NOT NULL,
+                sent_count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (endpoint, day_key)
+            );
+            """
+        )
         conn.commit()
         return conn
 
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    def consume_daily_quota(self, endpoint: str, limit: int, current_ms: int | None = None) -> None:
+        if limit <= 0:
+            return
+        ts = now_ms() if current_ms is None else current_ms
+        day_key = time.strftime("%Y-%m-%d", time.gmtime(ts / 1000.0))
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT sent_count FROM push_daily_counts WHERE endpoint = ? AND day_key = ?",
+                (endpoint, day_key),
+            ).fetchone()
+            used = int(row["sent_count"]) if row is not None else 0
+            if used >= limit:
+                raise HTTPException(status_code=429, detail="push_quota_exceeded")
+            self._conn.execute(
+                """
+                INSERT INTO push_daily_counts(endpoint, day_key, sent_count) VALUES (?, ?, 1)
+                ON CONFLICT(endpoint, day_key) DO UPDATE SET sent_count = sent_count + 1;
+                """,
+                (endpoint, day_key),
+            )
+            self._conn.commit()
 
     def consume_nonce(self, endpoint: str, nonce: str, current_ms: int | None = None) -> None:
         ts = now_ms() if current_ms is None else current_ms
@@ -357,11 +447,16 @@ def router(get_push, get_coord) -> APIRouter:
         )
 
     @api.post(PREFIX + "/send")
-    def send_push(body: SignedPushRequest):
+    def send_push(body: SignedPushRequest, authorization: str = Header(default="")):
         ts = now_ms()
         params = _verify_signed_request("send", body, ts)
         _require(not get_coord().check_and_record_burst("push:" + body.endpoint), "rate_limited", 429)
         store = get_push()
+        if store.cloud_verify_pubkey:
+            daily_limit = verify_cloud_push_quota_token(
+                authorization, store.cloud_verify_pubkey, body.endpoint, ts
+            )
+            store.consume_daily_quota(body.endpoint, daily_limit, ts)
         store.consume_nonce(body.endpoint, body.nonce, ts)
         return store.send_blind_push(body.endpoint, params=params)
 

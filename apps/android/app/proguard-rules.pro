@@ -15,6 +15,11 @@
     *;
 }
 -keep,includedescriptorclasses class app.dingpin.remote.core.protocol.**$$serializer { *; }
+-keep class app.dingpin.remote.core.cloud.** { *; }
+-keepclassmembers class app.dingpin.remote.core.cloud.** {
+    *;
+}
+-keep,includedescriptorclasses class app.dingpin.remote.core.cloud.**$$serializer { *; }
 -keepclassmembers class app.dingpin.remote.core.protocol.** {
     *** Companion;
 }

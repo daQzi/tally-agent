@@ -43,13 +43,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import app.dingpin.remote.core.notify.WatchAlertNotifier
-import app.dingpin.remote.core.protocol.CompanionPinSummary
 import app.dingpin.remote.core.update.UpdateUiState
 import app.dingpin.remote.ui.components.LaunchIntroOverlay
-import app.dingpin.remote.ui.components.MagneticWindowIsland
 import app.dingpin.remote.ui.screens.HomeMonitorScreen
+import app.dingpin.remote.ui.screens.MobileLoginGateScreen
 import app.dingpin.remote.ui.screens.PairingScreen
-import app.dingpin.remote.ui.screens.PinDetailScreen
 import app.dingpin.remote.ui.theme.DingPinTheme
 import app.dingpin.remote.ui.theme.LocalDingPinColors
 import ren.onekb.openuu.OpenUUViewModel
@@ -58,10 +56,10 @@ import ren.onekb.openuu.tr
 
 private sealed interface MainPage {
     data object Startup : MainPage
+    data object LoginGate : MainPage
     data object Pairing : MainPage
     data object Home : MainPage
     data object Remote : MainPage
-    data class PinDetail(val pin: CompanionPinSummary) : MainPage
 }
 
 class MainActivity : ComponentActivity() {
@@ -83,22 +81,18 @@ class MainActivity : ComponentActivity() {
             val showLaunchIntro by viewModel.showLaunchIntro.collectAsState()
             val connectionPhase by viewModel.connectionPhase.collectAsState()
             val inRemoteWorkspace by viewModel.inRemoteWorkspace.collectAsState()
-            val watchedPins by viewModel.watchedPins.collectAsState()
-            val selectedPinId by viewModel.selectedPinId.collectAsState()
             val toast by viewModel.toastMessage.collectAsState()
             val canUseApp by viewModel.canUseApp.collectAsState()
+            val cloudUiState by viewModel.cloudUiState.collectAsState()
             val requiredUpdate by viewModel.requiredUpdate.collectAsState()
             val launchUpdate by viewModel.launchUpdate.collectAsState()
             val updateState by viewModel.updateUiState.collectAsState()
 
-            val selectedPin = remember(watchedPins, selectedPinId) {
-                selectedPinId?.let { id -> watchedPins.firstOrNull { it.id == id } }
-            }
             val page = when {
                 !canUseApp -> MainPage.Startup
+                cloudUiState.requiresLoginGate -> MainPage.LoginGate
                 !connectionPhase.isConnected -> MainPage.Pairing
                 inRemoteWorkspace -> MainPage.Remote
-                selectedPin != null -> MainPage.PinDetail(selectedPin)
                 else -> MainPage.Home
             }
 
@@ -125,7 +119,7 @@ class MainActivity : ComponentActivity() {
                 Box(modifier = Modifier.fillMaxSize().background(colors.canvas)) {
                     AnimatedContent(
                         targetState = page,
-                        contentKey = { if (it is MainPage.PinDetail) it.pin.id else it },
+                        contentKey = { it },
                         transitionSpec = {
                             (fadeIn(tween(320)) + slideInVertically(tween(320)) { it / 30 }) togetherWith
                                 fadeOut(tween(200))
@@ -142,6 +136,7 @@ class MainActivity : ComponentActivity() {
                                     CircularProgressIndicator(color = colors.azure)
                                 }
                             }
+                            MainPage.LoginGate -> MobileLoginGateScreen(viewModel = viewModel)
                             MainPage.Pairing -> PairingScreen(viewModel = viewModel)
                             MainPage.Remote -> RemoteWorkspaceView(
                                 viewModel = viewModel,
@@ -149,21 +144,8 @@ class MainActivity : ComponentActivity() {
                                 onDisconnect = viewModel::disconnect,
                                 isActive = page == MainPage.Remote
                             )
-                            is MainPage.PinDetail -> PinDetailScreen(
-                                viewModel = viewModel,
-                                pin = screen.pin,
-                                isActive = (page as? MainPage.PinDetail)?.pin?.id == screen.pin.id
-                            )
                             MainPage.Home -> HomeMonitorScreen(viewModel = viewModel, isActive = page == MainPage.Home)
                         }
-                    }
-
-                    if (page == MainPage.Remote) {
-                        val adapt by viewModel.activeAdaptState.collectAsState()
-                        val visible = watchedPins.filter {
-                            adapt.bundleId.isNotEmpty() && it.bundleID.equals(adapt.bundleId, true)
-                        }
-                        MagneticWindowIsland(viewModel, visible, remote = true)
                     }
                     AnimatedVisibility(
                         visible = toast != null,

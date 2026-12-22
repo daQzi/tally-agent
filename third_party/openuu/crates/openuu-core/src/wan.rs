@@ -1001,7 +1001,51 @@ pub(crate) async fn diagnose_nat_type() -> &'static str {
         .nat_type_code()
 }
 
+/// Returns the best non-TUN physical IPv4 interface address so STUN probing can avoid
+/// Clash/Mihomo/Sing-box Fake-IP TUN default-route hijacking when a physical NIC exists.
+pub(crate) fn primary_physical_ipv4() -> Option<Ipv4Addr> {
+    let ifaces = if_addrs::get_if_addrs().ok()?;
+    let mut private_candidate: Option<Ipv4Addr> = None;
+    let mut public_candidate: Option<Ipv4Addr> = None;
+    for iface in ifaces {
+        if iface.is_loopback() || is_virtual_interface_name(&iface.name) {
+            continue;
+        }
+        let lower = iface.name.to_ascii_lowercase();
+        if lower.contains("clash")
+            || lower.contains("mihomo")
+            || lower.contains("sing-box")
+            || lower.contains("singtun")
+            || lower.contains("surge")
+            || lower.contains("tailscale")
+            || lower.contains("wintun")
+            || lower.contains("wireguard")
+        {
+            continue;
+        }
+        if let IpAddr::V4(ip) = iface.ip() {
+            if ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_link_local()
+                || is_tailscale_ipv4(ip)
+                || is_unusable_direct_ip(IpAddr::V4(ip))
+            {
+                continue;
+            }
+            if ip.is_private() {
+                if private_candidate.is_none() {
+                    private_candidate = Some(ip);
+                }
+            } else if public_candidate.is_none() {
+                public_candidate = Some(ip);
+            }
+        }
+    }
+    private_candidate.or(public_candidate)
+}
+
 async fn probe_stun_with_grace(preferred_v4_port: u16, grace: Duration) -> StunProbeOutcome {
+    let mut used_physical_bind = false;
     let sock = if preferred_v4_port != 0 {
         match tokio::net::UdpSocket::bind(SocketAddrV4::new(
             Ipv4Addr::UNSPECIFIED,
@@ -1015,6 +1059,24 @@ async fn probe_stun_with_grace(preferred_v4_port: u16, grace: Duration) -> StunP
                 Err(_) => return StunProbeOutcome::default(),
             },
         }
+    } else if detect_local_network_env().tun_detected {
+        if let Some(phys_ip) = primary_physical_ipv4() {
+            match tokio::net::UdpSocket::bind(SocketAddrV4::new(phys_ip, 0)).await {
+                Ok(s) => {
+                    used_physical_bind = true;
+                    s
+                }
+                Err(_) => match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
+                    Ok(s) => s,
+                    Err(_) => return StunProbeOutcome::default(),
+                },
+            }
+        } else {
+            match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
+                Ok(s) => s,
+                Err(_) => return StunProbeOutcome::default(),
+            }
+        }
     } else {
         match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
             Ok(s) => s,
@@ -1022,15 +1084,28 @@ async fn probe_stun_with_grace(preferred_v4_port: u16, grace: Duration) -> StunP
         }
     };
 
-    let bound_v4_port = sock.local_addr().map(|a| a.port()).unwrap_or(0);
+    let mut bound_v4_port = sock.local_addr().map(|a| a.port()).unwrap_or(0);
     if bound_v4_port == 0 {
         return StunProbeOutcome::default();
     }
 
-    let result = stun::probe(&sock, grace).await;
+    let mut result = stun::probe(&sock, grace).await;
 
     // Release the socket BEFORE returning so `iroh` can immediately bind `0.0.0.0:bound_v4_port`.
     drop(sock);
+
+    // If binding directly to the physical NIC received zero STUN replies (e.g. strict full-TUN VPN
+    // where only the tunnel has external routing), fall back cleanly to `0.0.0.0:0`.
+    if used_physical_bind && result.samples.is_empty() {
+        if let Ok(fallback_sock) = tokio::net::UdpSocket::bind("0.0.0.0:0").await {
+            if let Ok(addr) = fallback_sock.local_addr() {
+                if addr.port() != 0 {
+                    bound_v4_port = addr.port();
+                    result = stun::probe(&fallback_sock, grace).await;
+                }
+            }
+        }
+    }
 
     let observations = &result.samples;
     let mut outcome = StunProbeOutcome::from_mappings(
@@ -1270,6 +1345,7 @@ async fn probe_reachable_relay_configs(
         return Vec::new();
     }
     let builder = reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(3500))
         .connect_timeout(Duration::from_millis(2500))
@@ -1366,12 +1442,138 @@ pub async fn bind_iroh_endpoint_with_role(
     Ok(ep)
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct CloudHttpRequest {
+    pub(crate) method: String,
+    pub(crate) url: String,
+    #[serde(default)]
+    pub(crate) headers: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub(crate) body: Option<String>,
+    #[serde(default)]
+    pub(crate) timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct CloudHttpResponse {
+    pub(crate) status: u16,
+    pub(crate) body: String,
+    pub(crate) error: String,
+}
+
+pub(crate) async fn execute_cloud_http_request(req: CloudHttpRequest) -> CloudHttpResponse {
+    init_crypto();
+    let method = match req.method.trim().to_ascii_uppercase().as_str() {
+        "GET" => reqwest::Method::GET,
+        "POST" => reqwest::Method::POST,
+        "PUT" => reqwest::Method::PUT,
+        "PATCH" => reqwest::Method::PATCH,
+        "DELETE" => reqwest::Method::DELETE,
+        other => {
+            return CloudHttpResponse {
+                status: 0,
+                body: String::new(),
+                error: format!("unsupported method: {other}"),
+            };
+        }
+    };
+    let url_trimmed = req.url.trim();
+    let parsed_url = match reqwest::Url::parse(url_trimmed) {
+        Ok(u) if matches!(u.scheme(), "https" | "http") => u,
+        _ => {
+            return CloudHttpResponse {
+                status: 0,
+                body: String::new(),
+                error: "invalid cloud request url".to_string(),
+            };
+        }
+    };
+    let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(15_000).clamp(1_000, 60_000));
+    let builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .connect_timeout(Duration::from_secs(6));
+    let client = match add_custom_ip_ca(builder, ip_ca_for(parsed_url.as_str())).build() {
+        Ok(c) => c,
+        Err(err) => {
+            return CloudHttpResponse {
+                status: 0,
+                body: String::new(),
+                error: format!("tls client init failed: {err}"),
+            };
+        }
+    };
+    let mut rb = client.request(method, parsed_url);
+    for (k, v) in req.headers {
+        rb = rb.header(k, v);
+    }
+    if let Some(body) = req.body {
+        rb = rb.body(body);
+    }
+    match rb.send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            CloudHttpResponse {
+                status,
+                body: text,
+                error: String::new(),
+            }
+        }
+        Err(err) => CloudHttpResponse {
+            status: 0,
+            body: String::new(),
+            error: format_reqwest_error(&err),
+        },
+    }
+}
+
+/// Verifies an inbound mobile `sgt_...` cloud session grant token against the host's live `tally-cloud` server.
+/// Uses the pinned `tally-origin.crt` TLS verifier for `https://61.184.23.186` and system roots elsewhere.
+pub(crate) async fn verify_cloud_session_grant(
+    cloud_url: &str,
+    bearer_token: &str,
+    grant_token: &str,
+) -> bool {
+    let base = cloud_url.trim().trim_end_matches('/');
+    let tok = bearer_token.trim();
+    let grant = grant_token.trim();
+    if base.is_empty() || tok.is_empty() || grant.len() < 16 {
+        return false;
+    }
+    let mut headers = std::collections::HashMap::new();
+    headers.insert("Content-Type".to_string(), "application/json".to_string());
+    headers.insert("Authorization".to_string(), format!("Bearer {tok}"));
+    let body = serde_json::json!({
+        "grant_token": grant,
+        "required_scope": "control",
+    })
+    .to_string();
+    let resp = execute_cloud_http_request(CloudHttpRequest {
+        method: "POST".to_string(),
+        url: format!("{base}/v1/products/tally/sessions/verify"),
+        headers,
+        body: Some(body),
+        timeout_ms: Some(6_000),
+    })
+    .await;
+    if resp.status != 200 {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(&resp.body)
+        .ok()
+        .and_then(|v| v.get("allowed").and_then(|a| a.as_bool()))
+        .unwrap_or(false)
+}
+
 pub(crate) async fn check_network_endpoints(settings: &WanConfig) -> i32 {
     async fn check_coord(base: &str) -> bool {
         if base.trim().is_empty() {
             return false;
         }
         let builder = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(3))
             .connect_timeout(Duration::from_secs(2));
@@ -1443,11 +1645,11 @@ pub async fn bind_iroh_endpoint_with_port(
         .initial_rtt(Duration::from_millis(120))
         .keep_alive_interval(Duration::from_secs(4))
         .max_idle_timeout(Some(idle_timeout))
-        // Keep WAN/Relay QUIC send/receive windows bounded (~1 MB per stream) so slow relays
-        // cannot accumulate 16 MB (60s+) of stale video frames while healthy relays can burst 1080p/2K IDRs.
-        .stream_receive_window(VarInt::from_u32(1024 * 1024))
-        .receive_window(VarInt::from_u32(3 * 1024 * 1024))
-        .send_window(1024 * 1024)
+        // Keep WAN/Relay QUIC send/receive windows tightly bounded against relay bufferbloat
+        // (384 KiB send window prevents 500ms-2s stale video queuing on 3-6 Mbps Pro relays).
+        .stream_receive_window(VarInt::from_u32(512 * 1024))
+        .receive_window(VarInt::from_u32(1536 * 1024))
+        .send_window(384 * 1024)
         .build();
 
     let custom_relays = parse_custom_relay_urls(&identity.wan_config.relay_url);
@@ -1766,6 +1968,7 @@ pub fn build_coord_signing_message(
 fn build_http_client(allow_insecure_tls: bool, custom_ca: Option<&[u8]>) -> Result<reqwest::Client> {
     init_crypto();
     let builder = reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(12))
         .connect_timeout(Duration::from_secs(8))
@@ -1779,6 +1982,7 @@ fn build_http_client(allow_insecure_tls: bool, custom_ca: Option<&[u8]>) -> Resu
 fn build_http_client_v4(allow_insecure_tls: bool, custom_ca: Option<&[u8]>) -> Result<reqwest::Client> {
     init_crypto();
     let builder = reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
         .timeout(Duration::from_secs(10))
@@ -2100,6 +2304,7 @@ pub async fn coord_fetch_bootstrap(
     }
     init_crypto();
     let builder = reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(2500))
         .connect_timeout(Duration::from_millis(2000))
@@ -2124,6 +2329,296 @@ pub async fn coord_fetch_bootstrap(
     resp.json::<CoordBootstrapResponse>()
         .await
         .map_err(|e| OpenUUError::Wan(format!("bootstrap decode failed: {e}")))
+}
+
+// ============================================================================
+// Zero-Media P2P Hole-Punch Rendezvous Signaling via Coord (Ed25519-signed)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoordPunchOfferResp {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub offer_id: String,
+    #[serde(default)]
+    pub host_listening: bool,
+    #[serde(default)]
+    pub ttl_sec: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoordPunchOfferItem {
+    #[serde(default)]
+    pub offer_id: String,
+    #[serde(default)]
+    pub client_endpoint_id: String,
+    #[serde(default)]
+    pub client_device_id: String,
+    #[serde(default)]
+    pub stage: u8,
+    #[serde(default)]
+    pub nonce: String,
+    #[serde(default)]
+    pub nat_type: String,
+    #[serde(default)]
+    pub candidates: Vec<String>,
+    #[serde(default)]
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CoordPunchPollResp {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    offers: Vec<CoordPunchOfferItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoordPunchAnswerItem {
+    #[serde(default)]
+    pub offer_id: String,
+    #[serde(default)]
+    pub host_endpoint_id: String,
+    #[serde(default)]
+    pub stage: u8,
+    #[serde(default)]
+    pub nat_type: String,
+    #[serde(default)]
+    pub cert_fingerprint: String,
+    #[serde(default)]
+    pub candidates: Vec<String>,
+    #[serde(default)]
+    pub start_delay_ms: u32,
+    #[serde(default)]
+    pub answered_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CoordPunchWaitAnswerResp {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    found: bool,
+    #[serde(default)]
+    answer: Option<CoordPunchAnswerItem>,
+}
+
+fn normalize_coord_punch_nat_type(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cone" => "cone",
+        "symmetric" => "symmetric",
+        "open_internet" => "open_internet",
+        _ => "unknown",
+    }
+}
+
+pub(crate) fn build_coord_longpoll_client(
+    coord_url: &str,
+    allow_insecure_tls: bool,
+    timeout: Duration,
+) -> Result<reqwest::Client> {
+    init_crypto();
+    let builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .connect_timeout(Duration::from_secs(6))
+        .danger_accept_invalid_certs(allow_insecure_tls);
+    add_custom_ip_ca(builder, ip_ca_for(coord_url))
+        .build()
+        .map_err(|e| OpenUUError::Wan(format!("coord longpoll http client failed: {e}")))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn coord_punch_offer(
+    coord_url: &str,
+    allow_insecure_tls: bool,
+    identity: &DeviceIdentity,
+    target_endpoint_id: &str,
+    stage: u8,
+    nonce: &str,
+    nat_type: &str,
+    candidates: &[String],
+) -> Result<CoordPunchOfferResp> {
+    let base = coord_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err(OpenUUError::Wan("coord_url is empty".into()));
+    }
+    let target_ep = target_endpoint_id.trim().to_ascii_lowercase();
+    let client_ep = identity.endpoint_id_str().to_ascii_lowercase();
+    let nonce_clean = nonce.trim().to_ascii_lowercase();
+    let nat_clean = normalize_coord_punch_nat_type(nat_type);
+    let ts = now_epoch_ms();
+    let cands_joined = candidates.join(",");
+    let msg = format!(
+        "openuu-punch-offer-v1:{target_ep}:{client_ep}:{stage}:{nonce_clean}:{nat_clean}:{ts}:{cands_joined}"
+    );
+    let sig_hex = identity.sign_hex(msg.as_bytes());
+    let body = serde_json::json!({
+        "target_endpoint_id": target_ep,
+        "client_endpoint_id": client_ep,
+        "client_device_id": identity.device_id,
+        "stage": stage,
+        "nonce": nonce_clean,
+        "nat_type": nat_clean,
+        "candidates": candidates,
+        "timestamp_ms": ts,
+        "signature_hex": sig_hex,
+    });
+    let url = format!("{base}/v1/punch/offer");
+    let resp = send_coord_request_with_v4_fallback(
+        base,
+        allow_insecure_tls,
+        "punch offer failed",
+        |client| client.post(&url).json(&body),
+    )
+    .await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(OpenUUError::Wan(format!("punch offer HTTP {status}: {text}")));
+    }
+    resp.json::<CoordPunchOfferResp>()
+        .await
+        .map_err(|e| OpenUUError::Wan(format!("punch offer decode failed: {e}")))
+}
+
+pub async fn coord_punch_poll_with_client(
+    client: &reqwest::Client,
+    coord_url: &str,
+    identity: &DeviceIdentity,
+    wait_ms: u32,
+) -> Result<Vec<CoordPunchOfferItem>> {
+    let base = coord_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err(OpenUUError::Wan("coord_url is empty".into()));
+    }
+    let ep = identity.endpoint_id_str().to_ascii_lowercase();
+    let ts = now_epoch_ms();
+    let msg = format!("openuu-punch-poll-v1:{ep}:{ts}");
+    let sig_hex = identity.sign_hex(msg.as_bytes());
+    let url = format!("{base}/v1/punch/poll/{ep}?ts={ts}&sig={sig_hex}&wait_ms={wait_ms}");
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| OpenUUError::Wan(format!("punch poll failed: {}", format_reqwest_error(&e))))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(OpenUUError::Wan(format!("punch poll HTTP {status}: {text}")));
+    }
+    let parsed = resp
+        .json::<CoordPunchPollResp>()
+        .await
+        .map_err(|e| OpenUUError::Wan(format!("punch poll decode failed: {e}")))?;
+    if !parsed.ok {
+        return Ok(Vec::new());
+    }
+    Ok(parsed.offers)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn coord_punch_answer(
+    coord_url: &str,
+    allow_insecure_tls: bool,
+    identity: &DeviceIdentity,
+    offer_id: &str,
+    stage: u8,
+    nat_type: &str,
+    cert_fingerprint: &str,
+    candidates: &[String],
+    start_delay_ms: u32,
+) -> Result<()> {
+    let base = coord_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err(OpenUUError::Wan("coord_url is empty".into()));
+    }
+    let oid = offer_id.trim().to_ascii_lowercase();
+    let host_ep = identity.endpoint_id_str().to_ascii_lowercase();
+    let nat_clean = normalize_coord_punch_nat_type(nat_type);
+    let cert_fp = cert_fingerprint.trim().to_ascii_lowercase();
+    let delay = start_delay_ms.min(500);
+    let ts = now_epoch_ms();
+    let cands_joined = candidates.join(",");
+    let msg = format!(
+        "openuu-punch-answer-v1:{oid}:{host_ep}:{stage}:{nat_clean}:{cert_fp}:{delay}:{ts}:{cands_joined}"
+    );
+    let sig_hex = identity.sign_hex(msg.as_bytes());
+    let body = serde_json::json!({
+        "offer_id": oid,
+        "host_endpoint_id": host_ep,
+        "stage": stage,
+        "nat_type": nat_clean,
+        "cert_fingerprint": cert_fp,
+        "candidates": candidates,
+        "start_delay_ms": delay,
+        "timestamp_ms": ts,
+        "signature_hex": sig_hex,
+    });
+    let url = format!("{base}/v1/punch/answer");
+    let resp = send_coord_request_with_v4_fallback(
+        base,
+        allow_insecure_tls,
+        "punch answer failed",
+        |client| client.post(&url).json(&body),
+    )
+    .await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(OpenUUError::Wan(format!("punch answer HTTP {status}: {text}")));
+    }
+    Ok(())
+}
+
+pub async fn coord_punch_wait_answer(
+    coord_url: &str,
+    allow_insecure_tls: bool,
+    identity: &DeviceIdentity,
+    offer_id: &str,
+    wait_ms: u32,
+) -> Result<Option<CoordPunchAnswerItem>> {
+    let base = coord_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err(OpenUUError::Wan("coord_url is empty".into()));
+    }
+    let oid = offer_id.trim().to_ascii_lowercase();
+    let client_ep = identity.endpoint_id_str().to_ascii_lowercase();
+    let ts = now_epoch_ms();
+    let msg = format!("openuu-punch-wait-v1:{oid}:{client_ep}:{ts}");
+    let sig_hex = identity.sign_hex(msg.as_bytes());
+    let clamped_wait = wait_ms.min(5_000);
+    let url = format!("{base}/v1/punch/answer/{oid}?client={client_ep}&ts={ts}&sig={sig_hex}&wait_ms={clamped_wait}");
+    let client = build_coord_longpoll_client(
+        base,
+        allow_insecure_tls,
+        Duration::from_millis(clamped_wait as u64 + 3_500),
+    )?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| OpenUUError::Wan(format!("punch wait answer failed: {}", format_reqwest_error(&e))))?;
+    if resp.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(OpenUUError::Wan(format!("punch wait answer HTTP {status}: {text}")));
+    }
+    let parsed = resp
+        .json::<CoordPunchWaitAnswerResp>()
+        .await
+        .map_err(|e| OpenUUError::Wan(format!("punch wait answer decode failed: {e}")))?;
+    if parsed.ok && parsed.found {
+        Ok(parsed.answer)
+    } else {
+        Ok(None)
+    }
 }
 
 impl Default for CoordResolveResp {
@@ -2793,5 +3288,22 @@ mod tests {
         assert_eq!(ticket.public_quic_candidates(|_| true), vec![v6, v4]);
         ticket.lan_quic_port = 0;
         assert!(ticket.public_quic_candidates(|_| true).is_empty());
+    }
+
+    #[test]
+    fn http_clients_build_cleanly_ignoring_invalid_system_proxy() {
+        // Ensure `.no_proxy()` prevents broken local proxy variables from poisoning coord/cloud clients.
+        let prev = std::env::var_os("HTTPS_PROXY");
+        std::env::set_var("HTTPS_PROXY", "://not-a-valid-proxy-url");
+        let c1 = build_http_client(false, None);
+        let c2 = build_http_client_v4(false, None);
+        let c3 = build_coord_longpoll_client("https://61.184.23.186", false, Duration::from_secs(5));
+        match prev {
+            Some(v) => std::env::set_var("HTTPS_PROXY", v),
+            None => std::env::remove_var("HTTPS_PROXY"),
+        }
+        assert!(c1.is_ok(), "build_http_client must ignore system proxy");
+        assert!(c2.is_ok(), "build_http_client_v4 must ignore system proxy");
+        assert!(c3.is_ok(), "build_coord_longpoll_client must ignore system proxy");
     }
 }

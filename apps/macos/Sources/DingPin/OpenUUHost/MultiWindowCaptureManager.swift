@@ -213,6 +213,14 @@ final class MultiWindowCaptureManager {
             }
         }
     }
+    private var entitlementRelayCap: EntitlementRelayCap?
+
+    func setEntitlementRelayCap(_ cap: EntitlementRelayCap?) {
+        entitlementRelayCap = cap
+        for engine in engines.values {
+            engine.setEntitlementRelayCap(cap)
+        }
+    }
 
     func setMobileFocusWindow(_ windowID: UInt32?) {
         let focusedID = windowID == 0 ? nil : windowID
@@ -313,6 +321,7 @@ final class MultiWindowCaptureManager {
                     self.windowCroppedSizes[id] = nil
                     self.onWindowContentInset?(id, .zero, nil)
                     // Changes during recovery were delivered to the retired engine.
+                    next.setEntitlementRelayCap(self.entitlementRelayCap)
                     next.setNetworkTier(self.networkTier, rttMs: self.linkRTTMs)
                     next.setClientQuality(self.clientQuality)
                     next.setRemoteEncodingPaused(self.shouldPauseEncoding(id))

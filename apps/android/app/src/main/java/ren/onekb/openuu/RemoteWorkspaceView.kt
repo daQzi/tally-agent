@@ -274,6 +274,7 @@ fun RemoteWorkspaceView(
     val touchMode by viewModel.touchMode.collectAsState()
     val videoFitMode by viewModel.videoFitMode.collectAsState()
     val streamQualityPreset by viewModel.streamQualityPreset.collectAsState()
+    val highRefreshEnabled by viewModel.highRefreshEnabled.collectAsState()
     val stickyModifiers by viewModel.stickyModifiers.collectAsState()
     val allowControl by viewModel.allowControl.collectAsState()
 
@@ -473,14 +474,18 @@ fun RemoteWorkspaceView(
     }
 
     val activeLocale = L10n.resolvedLocaleCode
-    val linkBadge = remember(linkQuality, activeLocale) {
+    val linkBadge = remember(linkQuality, telemetry.fps, activeLocale) {
         val mode = when (linkQuality.linkMode.lowercase()) {
             "lan" -> L10n.t("link.lan")
             "tailscale" -> L10n.t("link.tailscale")
             "wan_relay", "relay" -> L10n.t("link.relay")
             else -> L10n.t("link.p2p")
         }
-        if (linkQuality.rttMs > 0) "$mode · ${linkQuality.rttMs}ms" else mode
+        buildList {
+            add(mode)
+            if (telemetry.fps > 0.5) add("${telemetry.fps.toInt()}fps")
+            if (linkQuality.rttMs > 0) add("${linkQuality.rttMs}ms")
+        }.joinToString(" · ")
     }
 
     val currentSyncSignature = remember(
@@ -1184,6 +1189,7 @@ fun RemoteWorkspaceView(
             onSelectTouchMode = viewModel::setTouchMode,
             onRightClick = viewModel::triggerOrArmRightClick,
             streamQualityPreset = streamQualityPreset,
+            highRefreshEnabled = highRefreshEnabled,
             videoTelemetry = telemetry,
             videoStage = videoStage,
             videoFitMode = videoFitMode,
@@ -1216,6 +1222,9 @@ fun RemoteWorkspaceView(
             onSelectQuality = { preset ->
                 viewModel.selectQuality(preset)
                 transientToast = L10n.t("ws.toast_quality", preset.shortLabel)
+            },
+            onToggleHighRefresh = { enabled ->
+                viewModel.setHighRefreshEnabled(enabled)
             },
             onToggleFitMode = { viewModel.toggleVideoFitMode() },
             onZoomReset = {
@@ -1563,6 +1572,7 @@ private fun SessionControlSheet(
     onSelectTouchMode: (TouchMode) -> Unit,
     onRightClick: () -> Unit,
     streamQualityPreset: StreamQualityPreset,
+    highRefreshEnabled: Boolean,
     videoTelemetry: VideoTelemetry,
     videoStage: String,
     videoFitMode: VideoFitMode,
@@ -1587,6 +1597,7 @@ private fun SessionControlSheet(
     onToggleFullBleedCanvas: () -> Unit,
     onToggleAutoIme: () -> Unit,
     onSelectQuality: (StreamQualityPreset) -> Unit,
+    onToggleHighRefresh: (Boolean) -> Unit,
     onToggleFitMode: () -> Unit,
     onZoomReset: () -> Unit,
     onToggleVirtualDisplay: () -> Unit,
@@ -1707,6 +1718,22 @@ private fun SessionControlSheet(
                     }
 
                     Text(streamQualityPreset.detailLabel, fontSize = 11.sp, color = colors.muted)
+
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.border)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(tr("ws.high_refresh_title"), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.ink)
+                            Text(tr("ws.high_refresh_desc"), fontSize = 11.sp, color = colors.muted)
+                        }
+                        Switch(
+                            checked = highRefreshEnabled,
+                            onCheckedChange = onToggleHighRefresh
+                        )
+                    }
                 }
             }
 

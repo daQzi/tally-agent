@@ -5,26 +5,29 @@ import SwiftUI
 
 public enum MainHomeSection: String, CaseIterable, Identifiable {
     case bots
-    case extensions
+    case meetingAndQA
     case phoneRemote
+    case extensions
     case settings
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .bots: return L10n.tr("bot.home", default: "工作台")
-        case .extensions: return "技能与插件"
-        case .phoneRemote: return L10n.tr("nav.remote", default: "手机伴侣")
+        case .bots: return "Agent 伴侣"
+        case .meetingAndQA: return "会议与解答"
+        case .phoneRemote: return L10n.tr("nav.remote", default: "手机远控")
+        case .extensions: return "知识与技能"
         case .settings: return L10n.tr("nav.settings", default: "设置")
         }
     }
 
     public var symbol: String {
         switch self {
-        case .bots: return "rectangle.split.2x1"
-        case .extensions: return "puzzlepiece.extension"
+        case .bots: return "terminal"
+        case .meetingAndQA: return "waveform.and.mic"
         case .phoneRemote: return "iphone"
+        case .extensions: return "books.vertical"
         case .settings: return "gearshape"
         }
     }
@@ -148,9 +151,15 @@ private struct MainHomeRootView: View {
 
         ZStack {
             if appState.canUseMainFeatures && appState.launchUpdate == nil && !waitingForFirstWindow {
-                detailArea(palette: palette)
-                    .background(palette.homeBackground)
-                    .foregroundStyle(palette.homeInk)
+                if appState.cloudAccount.requiresLoginGate {
+                    CloudLoginGateView(appState: appState, palette: palette)
+                        .background(palette.homeBackground)
+                        .foregroundStyle(palette.homeInk)
+                } else {
+                    detailArea(palette: palette)
+                        .background(palette.homeBackground)
+                        .foregroundStyle(palette.homeInk)
+                }
             } else {
                 palette.homeBackground.ignoresSafeArea()
                 if !isShowingIntroOverlay && !waitingForFirstWindow {
@@ -222,6 +231,26 @@ private struct MainHomeRootView: View {
             )
             .preferredColorScheme(ThemeManager.shared.preferredSwiftUIColorScheme)
         }
+        .sheet(item: Binding(
+            get: { appState.cloudAccount.pendingHostQuotaExceeded },
+            set: { newValue in
+                if newValue == nil {
+                    appState.cloudAccount.dismissHostQuotaExceededPrompt()
+                }
+            }
+        )) { info in
+            HostQuotaExceededSheet(
+                info: info,
+                cloudAccount: appState.cloudAccount,
+                palette: palette,
+                onUpgradePro: {
+                    appState.cloudAccount.dismissHostQuotaExceededPrompt()
+                    uiState.selectedSection = .settings
+                    uiState.selectedSettingsSection = .account
+                }
+            )
+            .preferredColorScheme(ThemeManager.shared.preferredSwiftUIColorScheme)
+        }
     }
 
     private func launchUpdateDialog(_ release: MacUpdateRelease, required: Bool) -> some View {
@@ -275,37 +304,54 @@ private struct MainHomeRootView: View {
     private func detailArea(palette: PrismPalette) -> some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 7) {
-                    TallyLogo().frame(width: 38, height: 38)
-                    Text("Tally").font(.system(size: 24, weight: .light))
-                }.padding(.bottom, 18)
-                BotConversationList(host: appState, palette: palette, uiState: uiState)
-                sidebarButton(.extensions, palette: palette)
-                sidebarButton(.phoneRemote, palette: palette)
-                EngravedLine().padding(.vertical, 6)
-                sidebarButton(.settings, palette: palette).padding(.bottom, 10)
+                HStack(spacing: 9) {
+                    TallyLogo().frame(width: 30, height: 30)
+                    Text("Tally")
+                        .font(.system(size: 22, weight: .medium, design: .serif))
+                        .foregroundStyle(palette.homeInk)
+                    Circle()
+                        .fill(BrushedReelTokens.light.signal)
+                        .frame(width: 6, height: 6)
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 22)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    sidebarButton(.bots, palette: palette)
+                    sidebarButton(.meetingAndQA, palette: palette)
+                    sidebarButton(.phoneRemote, palette: palette)
+                }
+                EngravedLine().padding(.vertical, 12)
+                sidebarButton(.settings, palette: palette)
+
+                Spacer(minLength: 12)
+
+                if appState.cloudAccount.isFeatureEnabled {
+                    sidebarAccountPlate(palette: palette)
+                        .padding(.bottom, 14)
+                }
             }
-            .padding(.horizontal, 14).padding(.top, 24)
-            .frame(width: 204, alignment: .leading)
+            .padding(.horizontal, 14).padding(.top, 26)
+            .frame(width: 208, alignment: .leading)
             .frame(maxHeight: .infinity)
             .background(WorkbenchSurface(palette: palette, sidebar: true))
-            .overlay(alignment: .trailing) { Rectangle().fill(palette.homeBorder).frame(width: 1) }
+            .overlay(alignment: .trailing) { Rectangle().fill(palette.homeBorder).frame(width: 0.6) }
 
             VStack(alignment: .leading, spacing: 0) {
-                BotWorkbenchBar(palette: palette, host: appState, ui: uiState) {
-                    helpSheetTab = 0; isShowingHelpSheet = true
-                }
                 if let suggestion = appState.meetingDetector.pendingMeetingSuggestion {
                     meetingReminderStrip(suggestion, palette: palette)
-                        .padding(.horizontal, BrushedReelTokens.pageMargin)
                 }
 
                 Group {
                     switch uiState.selectedSection {
                     case .bots:
-                        BotHomeView(host: appState, palette: palette)
-                    case .extensions:
-                        BotExtensionsView(host: appState, palette: palette, ui: uiState)
+                        AgentCompanionView(appState: appState, palette: palette)
+                    case .meetingAndQA, .extensions:
+                        MeetingAndQAHomeView(
+                            appState: appState,
+                            palette: palette,
+                            initialSection: uiState.selectedSection == .extensions ? .knowledgeBase : (uiState.requestedListenHubSection ?? .pastMeetings)
+                        )
                     case .phoneRemote:
                         PhoneRemoteHomeContentView(appState: appState, palette: palette)
                     case .settings:
@@ -335,28 +381,80 @@ private struct MainHomeRootView: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: section.symbol)
+                    .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? palette.homeInk : palette.homeMuted)
                     .frame(width: 20, height: 22)
                 Text(section.title)
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                if section == .bots {
+                    let urgent = appState.agentHooks.sessions.values.filter { $0.phase == .needsAttention || $0.phase == .failed }.count
+                    if urgent > 0 {
+                        Text("\(urgent)")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(BrushedReelTokens.light.signal, in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                }
                 if section == .settings && appState.updateBannerVisibility == .badgeOnly {
-                    Circle().fill(palette.homeInk).frame(width: 5, height: 5)
+                    Circle().fill(BrushedReelTokens.light.signal).frame(width: 5, height: 5)
                 }
             }
-            .font(.system(size: 13, weight: selected ? .medium : .regular))
-            .foregroundStyle(selected ? palette.homeAccent : palette.homeMuted)
-            .frame(height: 34)
-            .contentShape(Rectangle())
+            .font(.system(size: 13.5, weight: selected ? .medium : .regular))
+            .foregroundStyle(selected ? palette.homeInk : palette.homeMuted)
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(selected ? palette.homeSoftSelection : Color.clear, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    private func sidebarAccountPlate(palette: PrismPalette) -> some View {
+        let cloud = appState.cloudAccount
+        return Button {
+            uiState.selectedSection = .settings
+            uiState.selectedSettingsSection = .account
+        } label: {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(cloud.user?.displayName.isEmpty == false ? cloud.user!.displayName : (cloud.user?.identifier ?? "Tally Cloud"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.homeInk)
+                        .lineLimit(1)
+                    Text(cloud.isPro ? "Pro 高速中继" : "Free 基础额度")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.homeMuted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Text(cloud.currentPlan.badgeLabel)
+                    .font(.system(size: 10, weight: .bold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        cloud.isPro ? BrushedReelTokens.light.strip : palette.homeSoftSelection,
+                        in: RoundedRectangle(cornerRadius: 4)
+                    )
+                    .foregroundStyle(cloud.isPro ? BrushedReelTokens.light.readout : palette.homeMuted)
+            }
+            .padding(10)
+            .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(palette.homeBorder, lineWidth: 0.6)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
     private func meetingReminderStrip(_ banner: MeetingQuickStartBanner, palette: PrismPalette) -> some View {
         HStack(spacing: 10) {
             Circle()
-                .fill(banner.isOngoing ? palette.homeInk : palette.homeMuted)
+                .fill(banner.isOngoing ? Color.green : palette.homeMuted)
                 .frame(width: 8, height: 8)
             Text(banner.title)
                 .font(.system(size: 12.5, weight: .semibold))
@@ -365,10 +463,17 @@ private struct MainHomeRootView: View {
                 .foregroundStyle(palette.homeMuted)
             Spacer()
 
-            Button("准备会议纪要") {
-                appState.startMeetingListen(for: banner.meetingItem)
+            Button("开始会议总结") {
+                appState.startDualLineListen(modeID: "meeting", titleOverride: banner.title)
+                appState.meetingDetector.dismissCurrentSuggestion()
             }
             .buttonStyle(DingPinButtonStyle(.primary, size: .compact, palette: palette))
+
+            Button("开启实时解答") {
+                appState.startDualLineListen(modeID: "interview", titleOverride: banner.title)
+                appState.meetingDetector.dismissCurrentSuggestion()
+            }
+            .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
 
             Button {
                 appState.meetingDetector.dismissCurrentSuggestion()
@@ -471,11 +576,10 @@ private struct GuideHomeContentView: View {
                         .font(.system(size: 14, weight: .semibold))
 
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                        shortcutRow("⌃⌥P", title: "新建关注", desc: "选择一个应用窗口，在对话里确认关注范围")
-                        shortcutRow("⌃⌥L", title: "会议纪要", desc: "开始新的会议对话或返回正在记录的对话")
-                        shortcutRow("⌃⌥W", title: "隐藏 / 显示全部预览", desc: "隐藏桌面预览后，后台监控继续运行")
-                        shortcutRow("⌃⌥S", title: "屏幕共享隐身切换", desc: "腾讯会议 / 飞书共享屏幕隐藏自身")
-                        shortcutRow("Esc", title: "收起抽屉成小药丸", desc: "不影响正在进行的关注")
+                        shortcutRow("⌃⌥L", title: "会议总结", desc: "一键在顶部胶囊开始或展开会议纪要")
+                        shortcutRow("⌃⌥R", title: "实时解答", desc: "开启共享隐身的边听边答提词模式")
+                        shortcutRow("⌃⌥S", title: "屏幕共享隐身切换", desc: "腾讯会议 / 飞书共享屏幕时隐藏胶囊与提词")
+                        shortcutRow("Esc", title: "收起抽屉成胶囊", desc: "不影响正在进行的听音转写与 Agent 提醒")
                     }
                 }
 
@@ -694,5 +798,125 @@ private struct AboutHomeContentView: View {
         .padding(14)
         .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.homeBorder, lineWidth: 1))
+    }
+}
+
+private struct HostQuotaExceededSheet: View {
+    let info: HostQuotaExceededInfo
+    @Bindable var cloudAccount: CloudAccountManager
+    let palette: PrismPalette
+    let onUpgradePro: () -> Void
+
+    @State private var selectedHostID: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                Image(systemName: "desktopcomputer.trianglebadge.exclamationmark")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.tr("hosts.quota_full_title", default: "已达账号绑定电脑上限"))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.homeInk)
+                    Text(
+                        L10n.format(
+                            "hosts.quota_full_body",
+                            default: "当前套餐最多支持绑定 %@ 台电脑。你可以选择替换一台旧电脑，或升级 Pro 解锁最多 4 台设备。",
+                            "\(info.maxBoundHosts)"
+                        )
+                    )
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.homeMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            EngravedLine()
+
+            if info.activeHosts.isEmpty {
+                Text("当前已绑定设备列表为空，请稍后刷新重试。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.homeMuted)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(info.activeHosts) { host in
+                        let isSelected = selectedHostID == host.hostID
+                        Button {
+                            selectedHostID = host.hostID
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(isSelected ? palette.homeAccent : palette.homeMuted)
+                                Circle()
+                                    .fill(host.online ? Color.green : palette.homeMuted.opacity(0.4))
+                                    .frame(width: 7, height: 7)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(host.displayName)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(palette.homeInk)
+                                    Text("\(host.platform.uppercased()) · \(host.online ? "在线" : "离线")")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(palette.homeMuted)
+                                }
+                                Spacer()
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(
+                                isSelected ? palette.homeSoftSelection : palette.homeSurface,
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(isSelected ? palette.homeAccent : palette.homeBorder, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if let err = cloudAccount.errorMessage, !err.isEmpty {
+                Text(err)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.red)
+            }
+
+            HStack(spacing: 10) {
+                Button(L10n.tr("hosts.local_only_continue", default: "暂不绑定，仅本机使用")) {
+                    cloudAccount.dismissHostQuotaExceededPrompt()
+                }
+                .buttonStyle(DingPinButtonStyle(.subtle, size: .compact, palette: palette))
+
+                Spacer()
+
+                if !cloudAccount.isPro {
+                    Button("升级 Pro（解锁 4 台）") {
+                        onUpgradePro()
+                    }
+                    .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+                }
+
+                Button(cloudAccount.isBusy ? "替换中…" : L10n.tr("hosts.replace_selected", default: "替换选中的电脑")) {
+                    let target = selectedHostID
+                    Task {
+                        _ = await cloudAccount.replaceAndBindCurrentHost(replacingHostID: target)
+                    }
+                }
+                .buttonStyle(DingPinButtonStyle(.primary, size: .compact, palette: palette))
+                .disabled(cloudAccount.isBusy || selectedHostID.isEmpty)
+            }
+        }
+        .padding(22)
+        .frame(width: 480)
+        .background(palette.homeBackground)
+        .onAppear {
+            if selectedHostID.isEmpty {
+                selectedHostID = info.activeHosts.first(where: { !$0.online })?.hostID
+                    ?? info.activeHosts.first?.hostID
+                    ?? ""
+            }
+        }
     }
 }

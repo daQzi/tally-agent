@@ -49,6 +49,13 @@ class VideoDecoderSurface(
         val isIdr: Boolean
     )
 
+    private class QueuedInputSlice(
+        val data: ByteArray,
+        val timestampUs: Long,
+        val isIdr: Boolean,
+        val duplicate: Boolean
+    )
+
     private val handlerThread = HandlerThread(
         if (isPopover) "DingPinPopoverDecoder" else "DingPinVideoDecoder"
     ).apply { start() }
@@ -60,6 +67,9 @@ class VideoDecoderSurface(
     private var surface: Surface? = null
     private var targetFrameRate = 0f
     private var codec: MediaCodec? = null
+    private var activeCodecToken = 0L
+    private val availableInputIndices = ArrayDeque<Int>(8)
+    private val pendingInputSlices = ArrayDeque<QueuedInputSlice>(6)
     private var configuredCodecType: Int = 0
     private var configuredWidth: Int = 0
     private var configuredHeight: Int = 0
@@ -131,9 +141,7 @@ class VideoDecoderSurface(
     private val outputDrain: DecoderOutputDrain = DecoderOutputDrain(
         schedule = { handler.postDelayed(drainOutput, it) },
         cancel = { handler.removeCallbacks(drainOutput) },
-        drain = {
-            codec?.let { drainOutputLocked(it, configuredCodecType, configuredWidth, configuredHeight, waitOnEmptyQueue = true) }
-        },
+        drain = { false },
         bumpIdr = { data ->
             codec?.let {
                 queueRawSliceLocked(it, data, lastQueuedPtsUs + 16_666L, isIdr = true, duplicate = true)
@@ -151,8 +159,8 @@ class VideoDecoderSurface(
 
     fun setTargetFrameRate(fps: Int) {
         if (released.get() || isPopover || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        // Let Android choose the refresh rate for lower cadence streams.
-        val rate = if (fps >= 60) 60f else 0f
+        // Match high-refresh 60/90/120Hz screens when streaming 60+ fps; let OS decide below 60.
+        val rate = if (fps >= 60) fps.coerceAtMost(120).toFloat() else 0f
         handler.post {
             if (released.get() || targetFrameRate == rate) return@post
             targetFrameRate = rate
@@ -162,7 +170,12 @@ class VideoDecoderSurface(
 
     private fun applyFrameRateHint(target: Surface) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !target.isValid) return
-        runCatching { target.setFrameRate(targetFrameRate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
+        val compat = if (targetFrameRate >= 60f) {
+            Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+        } else {
+            Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+        }
+        runCatching { target.setFrameRate(targetFrameRate, compat) }
     }
 
     fun attachSurface(newSurface: Surface?) {
@@ -276,7 +289,6 @@ class VideoDecoderSurface(
                     return false
                 }
                 recovery.onQueued(frame.isIdr)
-                drainOutputLocked(activeCodec, frame.codecType, frame.width, frame.height)
             } catch (e: Throwable) {
                 Log.w(TAG, "Cached GOP replay error", e)
                 stopAndReleaseCodec()
@@ -294,33 +306,40 @@ class VideoDecoderSurface(
         isIdr: Boolean,
         duplicate: Boolean = false
     ): Boolean {
-        var inIdx = activeCodec.dequeueInputBuffer(12_000L)
-        if (inIdx < 0) {
-            // A full output queue can hold all the decoder's input slots during a burst.
-            drainOutputLocked(activeCodec, configuredCodecType, configuredWidth, configuredHeight)
-            inIdx = activeCodec.dequeueInputBuffer(0L)
-        }
-        if (inIdx < 0) return false
-        val inputBuf = activeCodec.getInputBuffer(inIdx) ?: run {
-            activeCodec.queueInputBuffer(inIdx, 0, 0, timestampUs, 0)
+        if (isIdr) {
+            // A fresh IDR supersedes any older queued frames waiting for an input slot.
+            pendingInputSlices.clear()
+        } else if (pendingInputSlices.size >= 4) {
+            // Input pipeline backed up: signal loss to request a clean IDR instead of queuing stale frames.
             return false
         }
-        inputBuf.clear()
-        return if (inputBuf.capacity() < data.size) {
-            Log.w(TAG, "Frame larger than MediaCodec input buffer (${data.size} > ${inputBuf.capacity()})")
-            activeCodec.queueInputBuffer(inIdx, 0, 0, timestampUs, 0)
-            false
-        } else {
-            inputBuf.put(data)
-            val safePts = if (timestampUs > lastQueuedPtsUs) timestampUs else (lastQueuedPtsUs + 1_000L)
-            val bufFlags = if (isIdr) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-            activeCodec.queueInputBuffer(inIdx, 0, data.size, safePts, bufFlags)
+        pendingInputSlices.addLast(QueuedInputSlice(data, timestampUs, isIdr, duplicate))
+        return pumpQueuedInputsLocked(activeCodec)
+    }
+
+    private fun pumpQueuedInputsLocked(activeCodec: MediaCodec): Boolean {
+        while (availableInputIndices.isNotEmpty() && pendingInputSlices.isNotEmpty()) {
+            val inIdx = availableInputIndices.removeFirst()
+            val slice = pendingInputSlices.removeFirst()
+            val inputBuf = activeCodec.getInputBuffer(inIdx)
+            if (inputBuf == null) {
+                activeCodec.queueInputBuffer(inIdx, 0, 0, slice.timestampUs, 0)
+                return false
+            }
+            inputBuf.clear()
+            if (inputBuf.capacity() < slice.data.size) {
+                Log.w(TAG, "Frame larger than MediaCodec input buffer (${slice.data.size} > ${inputBuf.capacity()})")
+                activeCodec.queueInputBuffer(inIdx, 0, 0, slice.timestampUs, 0)
+                return false
+            }
+            inputBuf.put(slice.data)
+            val safePts = if (slice.timestampUs > lastQueuedPtsUs) slice.timestampUs else (lastQueuedPtsUs + 1_000L)
+            val bufFlags = if (slice.isIdr) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+            activeCodec.queueInputBuffer(inIdx, 0, slice.data.size, safePts, bufFlags)
             lastQueuedPtsUs = safePts
-            // Even when another packet is pending, it may be dropped before
-            // reaching MediaCodec. Never depend on the next input for output.
-            if (!duplicate) outputDrain.queued(safePts, if (isIdr) data else null)
-            true
+            if (!slice.duplicate) outputDrain.queued(safePts, if (slice.isIdr) slice.data else null)
         }
+        return true
     }
 
     private fun processFrameOnThread(
@@ -398,13 +417,15 @@ class VideoDecoderSurface(
             safeH != configuredHeight ||
             csdChanged
 
-        // A truncated replay cannot serve as a reference for the next live P-frame.
+        // Cache latest IDR always; skip per-P-frame ByteArray.copyOf() when the live Surface is attached
+        // on main streams to avoid GC/memcpy jitter at 60-120fps.
+        val surfaceLive = surface?.isValid == true
         if (hasSlice) {
             if (isIdr || formatChanged) {
                 cachedGop.clear()
                 cachedGopTruncated = false
                 cachedGop.add(CachedEncodedFrame(codecType, flags, timestampUs, safeW, safeH, data.copyOf(), isIdr))
-            } else if (cachedGop.isNotEmpty() && cachedGop.size < MAX_CACHED_GOP_FRAMES) {
+            } else if ((!surfaceLive || isPopover) && cachedGop.isNotEmpty() && cachedGop.size < MAX_CACHED_GOP_FRAMES) {
                 cachedGop.add(CachedEncodedFrame(codecType, flags, timestampUs, safeW, safeH, data.copyOf(), isIdr))
             } else if (cachedGop.isNotEmpty()) {
                 cachedGopTruncated = true
@@ -446,8 +467,6 @@ class VideoDecoderSurface(
             }
             recovery.onQueued(isIdr)
             statsBytesInWindow += data.size
-            val queueEmpty = inbox.isEmpty()
-            drainOutputLocked(activeCodec, codecType, safeW, safeH, waitOnEmptyQueue = queueEmpty)
         } catch (e: Throwable) {
             Log.e(TAG, "MediaCodec decode error, resetting decoder", e)
             stopAndReleaseCodec()
@@ -455,62 +474,45 @@ class VideoDecoderSurface(
         }
     }
 
-    private fun drainOutputLocked(
+    private fun handleAsyncOutputBuffer(
         activeCodec: MediaCodec,
-        codecType: Int,
-        width: Int,
-        height: Int,
-        waitOnEmptyQueue: Boolean = false
+        outIdx: Int,
+        info: MediaCodec.BufferInfo
     ) {
-        val info = MediaCodec.BufferInfo()
-        var timeoutUs = when {
-            totalDecodedFrames == 0L -> 8_000L
-            totalDecodedFrames < 5L -> 3_000L
-            waitOnEmptyQueue -> 2_500L
-            else -> 0L
-        }
-        while (true) {
-            val outIdx = activeCodec.dequeueOutputBuffer(info, timeoutUs)
-            when {
-                outIdx >= 0 -> {
-                    timeoutUs = 0L
-                    val isVideoFrame = (info.flags and (MediaCodec.BUFFER_FLAG_CODEC_CONFIG or MediaCodec.BUFFER_FLAG_END_OF_STREAM)) == 0
-                    val render = isVideoFrame && surface?.isValid == true
-                    activeCodec.releaseOutputBuffer(outIdx, render)
-                    if (render) {
-                        outputDrain.rendered(info.presentationTimeUs)
-                        hevcFailures = 0
-                        totalDecodedFrames++
-                        statsFramesInWindow++
-                        if (!firstFrameNotified) {
-                            firstFrameNotified = true
-                            onFirstFrameRendered?.invoke(renderedGeneration)
-                        }
-                        if (totalDecodedFrames == 1L || totalDecodedFrames == 5L || totalDecodedFrames % 50L == 0L) {
-                            Log.i(TAG, "decoded_frames=$totalDecodedFrames actual=${actualDecodedWidth}x${actualDecodedHeight} nominal=${width}x${height} popover=$isPopover")
-                        }
-                        maybeEmitTelemetry(codecType, width, height)
-                    }
-                }
-                outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    val outFmt = activeCodec.outputFormat
-                    runCatching {
-                        val cropW = if (outFmt.containsKey("crop-right") && outFmt.containsKey("crop-left")) {
-                            outFmt.getInteger("crop-right") - outFmt.getInteger("crop-left") + 1
-                        } else 0
-                        val cropH = if (outFmt.containsKey("crop-bottom") && outFmt.containsKey("crop-top")) {
-                            outFmt.getInteger("crop-bottom") - outFmt.getInteger("crop-top") + 1
-                        } else 0
-                        actualDecodedWidth = if (cropW > 0) cropW else outFmt.getInteger(MediaFormat.KEY_WIDTH)
-                        actualDecodedHeight = if (cropH > 0) cropH else outFmt.getInteger(MediaFormat.KEY_HEIGHT)
-                    }
-                    Log.i(TAG, "Output format changed: $outFmt (actual=${actualDecodedWidth}x${actualDecodedHeight})")
-                    // Keep non-zero timeout right after format change when awaiting the very first frame!
-                    timeoutUs = if (totalDecodedFrames == 0L) 8_000L else 0L
-                }
-                else -> break
+        val isVideoFrame = (info.flags and (MediaCodec.BUFFER_FLAG_CODEC_CONFIG or MediaCodec.BUFFER_FLAG_END_OF_STREAM)) == 0
+        val render = isVideoFrame && surface?.isValid == true
+        if (render) {
+            // Instant presentation timestamp bypasses MediaCodec VSync queueing (~8-16ms latency win).
+            activeCodec.releaseOutputBuffer(outIdx, System.nanoTime())
+            outputDrain.rendered(info.presentationTimeUs)
+            hevcFailures = 0
+            totalDecodedFrames++
+            statsFramesInWindow++
+            if (!firstFrameNotified) {
+                firstFrameNotified = true
+                onFirstFrameRendered?.invoke(renderedGeneration)
             }
+            if (totalDecodedFrames == 1L || totalDecodedFrames == 5L || totalDecodedFrames % 50L == 0L) {
+                Log.i(TAG, "decoded_frames=$totalDecodedFrames actual=${actualDecodedWidth}x${actualDecodedHeight} nominal=${configuredWidth}x${configuredHeight} popover=$isPopover")
+            }
+            maybeEmitTelemetry(configuredCodecType, configuredWidth, configuredHeight)
+        } else {
+            activeCodec.releaseOutputBuffer(outIdx, false)
         }
+    }
+
+    private fun handleAsyncOutputFormatChanged(outFmt: MediaFormat) {
+        runCatching {
+            val cropW = if (outFmt.containsKey("crop-right") && outFmt.containsKey("crop-left")) {
+                outFmt.getInteger("crop-right") - outFmt.getInteger("crop-left") + 1
+            } else 0
+            val cropH = if (outFmt.containsKey("crop-bottom") && outFmt.containsKey("crop-top")) {
+                outFmt.getInteger("crop-bottom") - outFmt.getInteger("crop-top") + 1
+            } else 0
+            actualDecodedWidth = if (cropW > 0) cropW else outFmt.getInteger(MediaFormat.KEY_WIDTH)
+            actualDecodedHeight = if (cropH > 0) cropH else outFmt.getInteger(MediaFormat.KEY_HEIGHT)
+        }
+        Log.i(TAG, "Output format changed: $outFmt (actual=${actualDecodedWidth}x${actualDecodedHeight})")
     }
 
     private var reportedWidth = 0
@@ -662,16 +664,63 @@ class VideoDecoderSurface(
             }
         }
 
-        fun tryConfigureAndStart(byName: String?): MediaCodec? {
+        fun buildAsyncCallback(token: Long): MediaCodec.Callback = object : MediaCodec.Callback() {
+            override fun onInputBufferAvailable(mc: MediaCodec, index: Int) {
+                if (token != activeCodecToken || codec !== mc || released.get()) return
+                availableInputIndices.addLast(index)
+                try {
+                    if (!pumpQueuedInputsLocked(mc)) {
+                        recoverLostReference()
+                    }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Async input queue error, resetting decoder", e)
+                    stopAndReleaseCodec()
+                    decoderFailed(configuredCodecType)
+                }
+            }
+
+            override fun onOutputBufferAvailable(mc: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+                if (token != activeCodecToken || codec !== mc || released.get()) {
+                    runCatching { mc.releaseOutputBuffer(index, false) }
+                    return
+                }
+                try {
+                    handleAsyncOutputBuffer(mc, index, info)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Async output render error, resetting decoder", e)
+                    stopAndReleaseCodec()
+                    decoderFailed(configuredCodecType)
+                }
+            }
+
+            override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) {
+                if (token != activeCodecToken || codec !== mc || released.get()) return
+                Log.w(TAG, "Async MediaCodec error (recoverable=${e.isRecoverable}), resetting decoder", e)
+                stopAndReleaseCodec()
+                decoderFailed(configuredCodecType)
+            }
+
+            override fun onOutputFormatChanged(mc: MediaCodec, format: MediaFormat) {
+                if (token != activeCodecToken || codec !== mc || released.get()) return
+                handleAsyncOutputFormatChanged(format)
+            }
+        }
+
+        fun tryConfigureAndStart(byName: String?): Pair<MediaCodec, Long>? {
             for ((tryW, tryH) in sizeTries) {
                 for (lowLatency in listOf(true, false)) {
                     var mc: MediaCodec? = null
                     try {
+                        val nextToken = activeCodecToken + 1L
                         mc = instantiateDecoder(byName)
+                        mc.setCallback(buildAsyncCallback(nextToken), handler)
                         mc.configure(buildFormat(tryW, tryH, withLowLatency = lowLatency), targetSurface, null, 0)
+                        activeCodecToken = nextToken
+                        codec = mc
                         mc.start()
-                        return mc
+                        return mc to nextToken
                     } catch (e: Throwable) {
+                        codec = null
                         runCatching { mc?.release() }
                         if (tryW == sizeTries.last().first && !lowLatency) {
                             Log.w(TAG, "Configure failed for decoder=${byName ?: mime} ${tryW}x${tryH}", e)
@@ -682,14 +731,15 @@ class VideoDecoderSurface(
             return null
         }
 
-        val started = (if (preferredName != null) tryConfigureAndStart(preferredName) else null)
+        val startedPair = (if (preferredName != null) tryConfigureAndStart(preferredName) else null)
             ?: tryConfigureAndStart(null)
-        if (started == null) {
+        if (startedPair == null) {
             Log.e(TAG, "Failed to configure any MediaCodec for $mime ${width}x${height}")
             stopAndReleaseCodec()
             decoderFailed(codecType)
             return false
         }
+        val started = startedPair.first
 
         codec = started
         configuredCodecType = codecType
@@ -697,11 +747,14 @@ class VideoDecoderSurface(
         configuredHeight = height
         recovery.onCodecStarted()
         lastQueuedPtsUs = 0L
-        Log.i(TAG, "Configured $mime decoder ${width}x${height} (${started.name}) popover=$isPopover")
+        Log.i(TAG, "Configured async $mime decoder ${width}x${height} (${started.name}) popover=$isPopover")
         return true
     }
 
     private fun stopAndReleaseCodec() {
+        activeCodecToken += 1L
+        availableInputIndices.clear()
+        pendingInputSlices.clear()
         outputDrain.reset()
         val active = codec ?: return
         codec = null

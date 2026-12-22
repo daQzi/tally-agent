@@ -1229,6 +1229,19 @@ public struct RemoteWorkspaceView: View {
                         .font(.caption)
                         .foregroundStyle(palette.muted)
 
+                    Toggle(isOn: Binding(
+                        get: { viewModel.highRefreshEnabled },
+                        set: { viewModel.setHighRefreshEnabled($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(l10n.t("ws.high_refresh_title"))
+                                .font(.subheadline)
+                            Text(l10n.t("ws.high_refresh_desc"))
+                                .font(.caption)
+                                .foregroundStyle(palette.muted)
+                        }
+                    }
+
                     Picker(l10n.t("ws.zoom_label"), selection: Binding(
                         get: { viewModel.videoFitMode },
                         set: { if $0 != viewModel.videoFitMode { viewModel.toggleVideoFitMode() } }
@@ -1508,7 +1521,14 @@ public struct RemoteWorkspaceView: View {
         case "wan_relay", "relay": mode = l10n.t("link.relay")
         default: mode = l10n.t("link.p2p")
         }
-        return viewModel.linkQuality.rttMs > 0 ? "\(mode) · \(viewModel.linkQuality.rttMs)ms" : mode
+        var parts = [mode]
+        if viewModel.videoTelemetry.fps > 0 {
+            parts.append("\(viewModel.videoTelemetry.fps)fps")
+        }
+        if viewModel.linkQuality.rttMs > 0 {
+            parts.append("\(viewModel.linkQuality.rttMs)ms")
+        }
+        return parts.joined(separator: " · ")
     }
 }
 

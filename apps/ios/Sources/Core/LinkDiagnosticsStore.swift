@@ -236,12 +236,70 @@ public enum LinkDiagnosisEvaluator {
         }
 
         let rttSpread = report.rtt_max_ms > report.rtt_min_ms ? (report.rtt_max_ms - report.rtt_min_ms) : 0
-        let hasSevereJitterOrLoss = report.loss_percent >= 2.0 || report.jitter_ms >= 42 || rttSpread >= 95
-        let hasHighLatency = report.rtt_avg_ms >= 125
-        let hasLowBandwidth = report.probe_supported && report.downlink_mbps > 0 && report.downlink_mbps < 2.4
+        let isDirectWan = !isLan && !isRelay
+        let hasMeasuredBw = report.probe_supported && report.downlink_mbps > 0
+        let hasSevereJitterOrLoss: Bool = {
+            if isLan {
+                return report.loss_percent >= 2.0 || report.jitter_ms > 30 || rttSpread >= 65
+            } else if isDirectWan {
+                return report.loss_percent >= 2.0 || report.jitter_ms > 35 || rttSpread >= 85
+            } else {
+                return report.loss_percent >= 2.0 || report.jitter_ms >= 42 || rttSpread >= 95
+            }
+        }()
+        let hasSevereLanRttOrBw = isLan && (
+            report.rtt_avg_ms > 45 || (hasMeasuredBw && report.downlink_mbps < 10.0)
+        )
+        let hasHighLatency: Bool = {
+            if isLan {
+                return report.rtt_avg_ms > 15 || report.jitter_ms > 10 || report.loss_percent >= 0.5
+            } else if isDirectWan {
+                return report.rtt_avg_ms > 50 || report.jitter_ms > 20 || report.loss_percent >= 1.0
+            } else {
+                return report.rtt_avg_ms >= 125
+            }
+        }()
+        let hasLowBandwidth: Bool = {
+            guard hasMeasuredBw else { return false }
+            if isLan { return report.downlink_mbps < 30.0 }
+            if isDirectWan { return report.downlink_mbps < 12.0 }
+            return report.downlink_mbps < 2.4
+        }()
 
         let latencyItem: DiagCheckItem
-        if hasSevereJitterOrLoss {
+        if isLan && (hasSevereJitterOrLoss || hasSevereLanRttOrBw) {
+            latencyItem = DiagCheckItem(
+                id: "latency",
+                categoryTitle: tr("diag.cat_lag"),
+                level: .critical,
+                headline: trf("diag.lan_high_rtt_title", Int(report.rtt_avg_ms), Int(report.jitter_ms)),
+                plainExplanation: tr("diag.lan_high_rtt_desc")
+            )
+        } else if isLan && hasHighLatency {
+            latencyItem = DiagCheckItem(
+                id: "latency",
+                categoryTitle: tr("diag.cat_lag"),
+                level: .warning,
+                headline: trf("diag.lan_high_rtt_title", Int(report.rtt_avg_ms), Int(report.jitter_ms)),
+                plainExplanation: tr("diag.lan_high_rtt_desc")
+            )
+        } else if isLan && hasLowBandwidth {
+            latencyItem = DiagCheckItem(
+                id: "latency",
+                categoryTitle: tr("diag.cat_lag"),
+                level: .warning,
+                headline: trf("diag.lan_low_bw_title", String(format: "%.1f", report.downlink_mbps)),
+                plainExplanation: tr("diag.lan_low_bw_desc")
+            )
+        } else if isDirectWan && hasSevereJitterOrLoss {
+            latencyItem = DiagCheckItem(
+                id: "latency",
+                categoryTitle: tr("diag.cat_lag"),
+                level: .critical,
+                headline: trf("diag.direct_jitter_title", Int(report.rtt_avg_ms), Int(report.rtt_max_ms)),
+                plainExplanation: trf("diag.direct_jitter_desc", Int(report.jitter_ms), String(format: "%.1f", report.loss_percent))
+            )
+        } else if hasSevereJitterOrLoss {
             latencyItem = DiagCheckItem(
                 id: "latency",
                 categoryTitle: tr("diag.cat_lag"),
@@ -278,7 +336,23 @@ public enum LinkDiagnosisEvaluator {
 
         let mbps = report.downlink_mbps
         let clarityItem: DiagCheckItem
-        if (report.probe_supported && mbps >= 8.0 && !isRelay) || isLan {
+        if isLan && (!hasMeasuredBw || mbps >= 30.0) {
+            clarityItem = DiagCheckItem(
+                id: "clarity",
+                categoryTitle: tr("diag.cat_clarity"),
+                level: .good,
+                headline: tr("diag.clarity_pred_uhd_title"),
+                plainExplanation: tr("diag.clarity_pred_uhd_desc")
+            )
+        } else if isLan && mbps >= 10.0 {
+            clarityItem = DiagCheckItem(
+                id: "clarity",
+                categoryTitle: tr("diag.cat_clarity"),
+                level: .good,
+                headline: tr("diag.clarity_pred_hd_title"),
+                plainExplanation: tr("diag.clarity_pred_hd_desc")
+            )
+        } else if !isLan && !isRelay && hasMeasuredBw && mbps >= 12.0 {
             clarityItem = DiagCheckItem(
                 id: "clarity",
                 categoryTitle: tr("diag.cat_clarity"),
@@ -346,14 +420,20 @@ public enum LinkDiagnosisEvaluator {
         } else if report.same_lan_subnet_missed {
             heroTitle = tr("diag.hero_missed_lan_title")
             heroSummary = tr("diag.path_missed_lan_desc")
+        } else if isLan && (hasSevereJitterOrLoss || hasSevereLanRttOrBw || hasHighLatency || hasLowBandwidth) {
+            heroTitle = tr("diag.hero_lan_warn_title")
+            heroSummary = latencyItem.plainExplanation
         } else if hasSevereJitterOrLoss {
             heroTitle = tr("diag.hero_jitter_title")
             heroSummary = latencyItem.plainExplanation
-        } else if hasLowBandwidth || isRelay {
+        } else if isRelay {
             heroTitle = tr("diag.hero_relay_title")
             heroSummary = pathItem.plainExplanation
         } else if hasHighLatency {
             heroTitle = tr("diag.hero_high_rtt_title")
+            heroSummary = latencyItem.plainExplanation
+        } else if hasLowBandwidth {
+            heroTitle = trf("diag.lag_low_bw_title", String(format: "%.1f", report.downlink_mbps))
             heroSummary = latencyItem.plainExplanation
         } else {
             heroTitle = tr("diag.hero_excellent_title")

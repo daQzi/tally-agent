@@ -4,6 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 public enum SettingsSection: String, CaseIterable, Identifiable {
+    case account
     case general
     case aiModel
     case watchAndListen
@@ -14,19 +15,21 @@ public enum SettingsSection: String, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
+        case .account: return "账号与会员"
         case .general: return L10n.tr("settings.section.general", default: "通用")
-        case .aiModel: return L10n.tr("settings.section.ai_model", default: "AI 与扩展")
-        case .watchAndListen: return "提醒与声音"
-        case .phoneRemote: return L10n.tr("settings.section.phone_remote", default: "手机伴侣")
+        case .aiModel: return "AI 模型"
+        case .watchAndListen: return "胶囊与语音"
+        case .phoneRemote: return L10n.tr("settings.section.phone_remote", default: "手机远控")
         case .about: return L10n.tr("update.about_title", default: "About & Updates")
         }
     }
 
     public var symbol: String {
         switch self {
+        case .account: return "person.crop.circle"
         case .general: return "gearshape"
         case .aiModel: return "sparkles"
-        case .watchAndListen: return "eye"
+        case .watchAndListen: return "bell.badge"
         case .phoneRemote: return "iphone"
         case .about: return "info.circle"
         }
@@ -51,7 +54,10 @@ struct SettingsRootView: View {
         VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(SettingsSection.allCases) { section in
+                    let visibleSections = SettingsSection.allCases.filter {
+                        $0 != .account || appState.cloudAccount.isFeatureEnabled
+                    }
+                    ForEach(visibleSections) { section in
                         let selected = selectedSection == section
                         Button {
                             selectedSection = section
@@ -62,12 +68,12 @@ struct SettingsRootView: View {
                                 .padding(.horizontal, 13)
                                 .padding(.vertical, 6.5)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    Capsule()
                                         .fill(selected ? palette.homeAccent : palette.homeSurface)
                                 )
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(selected ? Color.clear : palette.homeBorder, lineWidth: 0.8)
+                                    Capsule()
+                                        .strokeBorder(selected ? Color.clear : palette.homeBorder, lineWidth: 0.6)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -85,6 +91,8 @@ struct SettingsRootView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     switch selectedSection {
+                    case .account:
+                        AccountSettingsView(appState: appState, palette: palette)
                     case .general:
                         GeneralSettingsView(appState: appState, palette: palette)
                     case .aiModel:
@@ -147,10 +155,10 @@ struct SettingsCardGroup<Content: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 content()
             }
-            .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(palette.homeBorder, lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(palette.homeBorder, lineWidth: 0.6)
             )
         }
     }
@@ -217,7 +225,6 @@ struct SettingsRowDivider: View {
 // MARK: - 1. 通用
 
 private struct GeneralSettingsView: View {
-    @AppStorage("tally.messageAliases") private var messageAliases = ""
     @Bindable var appState: AppState
     let palette: PrismPalette
 
@@ -282,35 +289,9 @@ private struct GeneralSettingsView: View {
                 SettingsRowDivider(palette: palette)
 
                 SettingsIconRow(
-                    symbol: "paintbrush",
-                    title: "工作台配色",
-                    subtitle: "同时应用到侧边栏、顶栏和快捷关注",
-                    palette: palette
-                ) {
-                    Picker("", selection: Binding(
-                        get: { appState.persisted.visualTheme },
-                        set: { appState.setVisualTheme($0) }
-                    )) {
-                        ForEach(VisualThemePreset.allCases) { preset in
-                            Text(preset.displayName)
-                                .tag(preset)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 196)
-                }
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(symbol: "at", title: "我的称呼", subtitle: "聊天应用快捷关注时，额外留意这些称呼", palette: palette) {
-                    TextField("姓名、昵称，用逗号分隔", text: $messageAliases).frame(width: 196)
-                }
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
                     symbol: "power",
                     title: L10n.tr("settings.general.launch_login", default: "登录 macOS 时自动启动"),
-                    subtitle: L10n.tr("settings.general.launch_login_sub", default: "开机后静默托管在顶部菜单栏"),
+                    subtitle: L10n.tr("settings.general.launch_login_sub", default: "开机后静默托管在顶部菜单栏并常驻胶囊"),
                     palette: palette
                 ) {
                     Toggle("", isOn: Binding(
@@ -343,33 +324,9 @@ private struct GeneralSettingsView: View {
                 SettingsRowDivider(palette: palette)
 
                 SettingsIconRow(
-                    symbol: "dock.rectangle",
-                    title: L10n.tr("dock.mode.title", default: "程序坞与启动行为"),
-                    subtitle: appState.persisted.dockPresenceMode.summary,
-                    palette: palette
-                ) {
-                    Picker("", selection: Binding(
-                        get: { appState.persisted.dockPresenceMode },
-                        set: { mode in
-                            appState.setDockPresenceMode(mode)
-                            appState.persisted.openHomeOnLaunch = (mode != .menuBarOnly)
-                            appState.schedulePersist()
-                        }
-                    )) {
-                        ForEach(DockPresenceMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 210)
-                }
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
                     symbol: "eye.slash",
                     title: L10n.tr("settings.general.stealth", default: "共享屏幕时隐身"),
-                    subtitle: L10n.tr("settings.general.stealth_sub", default: "在支持的共享和录屏应用中隐藏窗口预览和提示面板"),
+                    subtitle: L10n.tr("settings.general.stealth_sub", default: "在腾讯会议、飞书、Zoom 共享屏幕时隐藏胶囊与提词面板"),
                     palette: palette
                 ) {
                     Toggle("", isOn: Binding(
@@ -383,124 +340,6 @@ private struct GeneralSettingsView: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .tint(palette.homeSwitchAccent)
-                }
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
-                    symbol: "gobackward.60",
-                    title: L10n.tr("settings.replay.enabled", default: "窗口画面回放"),
-                    subtitle: L10n.tr("settings.replay.hint", default: "在内存中保留最近的画面。关闭后清空回放，减少后台处理和内存占用。"),
-                    palette: palette
-                ) {
-                    Toggle("", isOn: Binding(
-                        get: { appState.persisted.replayBufferEnabled },
-                        set: { appState.setReplayBufferEnabled($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(palette.homeSwitchAccent)
-                }
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
-                    symbol: "rectangle.righthalf.inset.filled",
-                    title: "新建监控时在右侧排列预览",
-                    subtitle: "在电脑上新建监控时，将桌面预览缩小并沿屏幕右侧依次排列。",
-                    palette: palette
-                ) {
-                    Toggle("", isOn: Binding(
-                        get: { appState.persisted.defaultPinSpawnCompactRightAligned },
-                        set: { newVal in
-                            appState.persisted.defaultPinSpawnCompactRightAligned = newVal
-                            appState.schedulePersist()
-                        }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(palette.homeSwitchAccent)
-                }
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
-                    symbol: "sidebar.right",
-                    title: "手机新建的监控放入侧边栏",
-                    subtitle: "关闭后使用默认预览位置。已有的监控预览保持原位。",
-                    palette: palette
-                ) {
-                    Toggle("", isOn: Binding(
-                        get: { appState.persisted.remoteCreatedPinsStartMinimized },
-                        set: { newVal in
-                            appState.persisted.remoteCreatedPinsStartMinimized = newVal
-                            appState.schedulePersist()
-                        }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(palette.homeSwitchAccent)
-                }
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
-                    symbol: "sidebar.right",
-                    title: "收起或展开侧边栏",
-                    subtitle: "收起预览不会暂停正在进行的关注。",
-                    palette: palette
-                ) {
-                    let binding = appState.hotkeyBindings[.toggleClothesline] ?? HotkeySpec.defaultBindings[.toggleClothesline]!
-                    Text(binding.isEnabled ? binding.displayString : "未设置快捷键")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.homeMuted)
-                }
-
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
-                    symbol: "macwindow.on.rectangle",
-                    title: L10n.tr("clothesline.default_target", default: "新建监控的预览位置"),
-                    subtitle: L10n.tr("clothesline.default_target_sub", default: "选择在桌面或右侧栏显示新建监控的预览。"),
-                    palette: palette
-                ) {
-                    Picker("", selection: Binding(
-                        get: { appState.persisted.defaultNewPinTarget },
-                        set: { newVal in
-                            appState.persisted.defaultNewPinTarget = newVal
-                            appState.schedulePersist()
-                        }
-                    )) {
-                        ForEach(NewPinTarget.allCases) { target in
-                            Text(target.displayName).tag(target)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 210)
-                }
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
-                    symbol: "square.grid.3x2",
-                    title: L10n.tr("picker.mode_title", default: "选窗器交互方式"),
-                    subtitle: L10n.tr("picker.mode_sub", default: "选择 DockDoor 液态玻璃横向实时缩略图选窗器或 macOS 原生选窗器"),
-                    palette: palette
-                ) {
-                    Picker("", selection: Binding(
-                        get: { appState.persisted.windowPickerMode },
-                        set: { newVal in
-                            appState.persisted.windowPickerMode = newVal
-                            appState.schedulePersist()
-                        }
-                    )) {
-                        ForEach(WindowPickerMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 210)
                 }
             }
 
@@ -527,15 +366,15 @@ private struct GeneralSettingsView: View {
                     SettingsRowDivider(palette: palette)
                 }
 
-                permissionStatusRow("屏幕录制（监控应用画面时需要）", granted: hasScreenPermission) {
+                permissionStatusRow("屏幕录制（手机远控与看屏解惑时需要）", granted: hasScreenPermission) {
                     appState.presentPermissionGuide(for: .pin)
                 }
                 SettingsRowDivider(palette: palette)
-                permissionStatusRow("辅助功能（手机伴侣与滚轮透传）", granted: passthroughStatus.isFullyVerified) {
+                permissionStatusRow("辅助功能（手机远控操控与跳回窗口）", granted: passthroughStatus.isFullyVerified) {
                     appState.presentPermissionGuide(for: .accessibility)
                 }
                 SettingsRowDivider(palette: palette)
-                permissionStatusRow("语音识别 / 麦克风（应用声音）", granted: hasSpeechPermission && hasMicPermission) {
+                permissionStatusRow("语音识别 / 麦克风（会议总结与实时解答）", granted: hasSpeechPermission && hasMicPermission) {
                     appState.presentPermissionGuide(for: .listen)
                 }
                 SettingsRowDivider(palette: palette)
@@ -543,7 +382,7 @@ private struct GeneralSettingsView: View {
                     appState.presentPermissionGuide(for: .calendar)
                 }
 
-                ForEach(HotkeyAction.allCases) { action in
+                ForEach(HotkeyAction.activeShortcutCases) { action in
                     SettingsRowDivider(palette: palette)
                     let binding = appState.hotkeyBindings[action] ?? HotkeySpec.defaultBindings[action]!
                     HStack {
@@ -1126,73 +965,17 @@ private struct AIModelSettingsView: View {
 private struct CapsuleSettingsCardView: View {
     @Bindable var appState: AppState
     let palette: PrismPalette
-    @State private var previewMood: CompanionMood = .idle
-    @State private var importError: String = ""
-    @Environment(\.colorScheme) private var colorScheme
-
-    private let quickEmojis = ["🐱", "🦊", "🤖", "🫧", "⭐"]
-
-    private var isDark: Bool {
-        appState.persisted.studioCapsuleMaterial == .adaptivePlate
-            ? ThemeManager.shared.effectiveIsDark(systemScheme: colorScheme)
-            : ThemeManager.shared.effectiveAppKitIsDark
-    }
-
-    private var paper: BrushedReelTokens.Palette { isDark ? BrushedReelTokens.dark : BrushedReelTokens.light }
-
-    private var previewSize: CGSize {
-        let state: CapsulePresentationState = previewMood == .alerting ? .unread : (previewMood == .watching ? .active : .resting)
-        return CapsuleDockGeometry.capsuleSize(
-            edge: .top,
-            sizePreset: appState.persisted.studioCapsuleSizePreset,
-            state: state,
-            unreadCount: previewMood == .alerting ? 2 : 0
-        )
-    }
 
     var body: some View {
         SettingsCardGroup(
-            title: "悬浮胶囊与桌面伙伴",
-            subtitle: "紧贴屏幕顶部或左右边缘吸附，支持右键快速换装与消息直达",
+            title: "桌面灵动胶囊",
+            subtitle: "所有 Agent 提醒、会议总结与实时解答都在顶部胶囊一步完成，悬停可快速切换。",
             palette: palette
         ) {
-            previewStrip
-
-            SettingsRowDivider(palette: palette)
-
             SettingsIconRow(
-                symbol: "sparkles",
-                title: "外观角色",
-                subtitle: appState.persisted.studioCapsulePersona.summary,
-                palette: palette
-            ) {
-                Picker("", selection: Binding(
-                    get: { appState.persisted.studioCapsulePersona },
-                    set: {
-                        appState.persisted.studioCapsulePersona = $0
-                        appState.schedulePersist()
-                        appState.studioDrawer?.relayoutCollapsedFrame(animated: true)
-                    }
-                )) {
-                    ForEach(StudioCapsulePersona.allCases) { persona in
-                        Text(persona.displayName).tag(persona)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 150)
-            }
-
-            if appState.persisted.studioCapsulePersona == .custom {
-                SettingsRowDivider(palette: palette)
-                customAvatarRow
-            }
-
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
-                symbol: "rectangle.dock",
+                symbol: "rectangle.topthird.inset.filled",
                 title: "停靠边缘",
-                subtitle: "也可直接在屏幕上按住胶囊拖到顶部、左侧或右侧",
+                subtitle: "也可直接按住胶囊拖到顶部、左侧或右侧边缘吸附",
                 palette: palette
             ) {
                 Picker("", selection: Binding(
@@ -1200,17 +983,10 @@ private struct CapsuleSettingsCardView: View {
                         let edge = appState.persisted.studioCapsuleDockAnchor.edge
                         return edge == .floating ? .top : edge
                     },
-                    set: { newEdge in
-                        let ratio: Double
-                        switch newEdge {
-                        case .top, .floating: ratio = 0.5
-                        case .left: ratio = 0.36
-                        case .right:
-                            let occupied = appState.clotheslineController.isShown
-                            ratio = CapsuleDockGeometry.defaultSideRatioAvoidingOverlap(occupiedRightMidBand: occupied)
-                        }
+                    set: { edge in
+                        let ratio: Double = edge == .top ? 0.5 : 0.36
                         let next = CapsuleDockAnchor(
-                            edge: newEdge,
+                            edge: edge,
                             ratio: ratio,
                             displayID: appState.persisted.studioCapsuleDockAnchor.displayID
                         )
@@ -1219,97 +995,29 @@ private struct CapsuleSettingsCardView: View {
                         appState.studioDrawer?.applyDockAnchor(next, animated: true)
                     }
                 )) {
-                    Text("顶部").tag(CapsuleDockEdge.top)
-                    Text("左侧").tag(CapsuleDockEdge.left)
-                    Text("右侧").tag(CapsuleDockEdge.right)
+                    Text("顶部居中").tag(CapsuleDockEdge.top)
+                    Text("屏幕左侧").tag(CapsuleDockEdge.left)
+                    Text("屏幕右侧").tag(CapsuleDockEdge.right)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 170)
+                .frame(width: 210)
             }
 
             SettingsRowDivider(palette: palette)
 
             SettingsIconRow(
-                symbol: "arrow.up.left.and.arrow.down.right",
-                title: "允许屏幕中间自由悬浮",
-                subtitle: "关闭时松手始终自动磁吸回最近的屏幕边缘",
-                palette: palette
-            ) {
-                Toggle("", isOn: Binding(
-                    get: { appState.persisted.studioCapsuleAllowFreeFloat },
-                    set: {
-                        appState.persisted.studioCapsuleAllowFreeFloat = $0
-                        appState.schedulePersist()
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(palette.homeSwitchAccent)
-            }
-
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
-                symbol: "aspectratio",
-                title: "尺寸预设",
-                palette: palette
-            ) {
-                Picker("", selection: Binding(
-                    get: { appState.persisted.studioCapsuleSizePreset },
-                    set: {
-                        appState.persisted.studioCapsuleSizePreset = $0
-                        appState.schedulePersist()
-                        appState.studioDrawer?.relayoutCollapsedFrame(animated: true)
-                    }
-                )) {
-                    ForEach(StudioCapsuleSizePreset.allCases) { preset in
-                        Text(preset.displayName).tag(preset)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 170)
-            }
-
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
-                symbol: "circle.lefthalf.filled",
-                title: "胶囊材质",
-                palette: palette
-            ) {
-                Picker("", selection: Binding(
-                    get: { appState.persisted.studioCapsuleMaterial },
-                    set: {
-                        appState.persisted.studioCapsuleMaterial = $0
-                        appState.schedulePersist()
-                        appState.studioDrawer?.relayoutCollapsedFrame(animated: false)
-                    }
-                )) {
-                    ForEach(StudioCapsuleMaterial.allCases) { mat in
-                        Text(mat.displayName).tag(mat)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 224)
-            }
-
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
-                symbol: "sidebar.right",
+                symbol: "eye.slash",
                 title: "闲置自动半藏",
-                subtitle: "空闲 5 秒后自动收窄贴边，悬停或来消息立即唤醒",
+                subtitle: "空闲 5 秒后自动收窄贴边，悬停、来消息或开会时立即展开",
                 palette: palette
             ) {
                 Toggle("", isOn: Binding(
                     get: { appState.persisted.studioCapsuleAutoTuck },
                     set: {
                         appState.persisted.studioCapsuleAutoTuck = $0
-                        appState.schedulePersist()
                         if !$0 { appState.studioDrawerState.isTucked = false }
+                        appState.schedulePersist()
                         appState.studioDrawer?.relayoutCollapsedFrame(animated: true)
                     }
                 ))
@@ -1321,372 +1029,23 @@ private struct CapsuleSettingsCardView: View {
             SettingsRowDivider(palette: palette)
 
             SettingsIconRow(
-                symbol: "sun.min",
-                title: "静默透明度",
-                subtitle: "空闲未关注时淡化存在感（\(Int((appState.persisted.studioCapsuleIdleOpacity * 100).rounded()))%）",
-                palette: palette
-            ) {
-                Slider(
-                    value: Binding(
-                        get: { appState.persisted.studioCapsuleIdleOpacity },
-                        set: {
-                            appState.persisted.studioCapsuleIdleOpacity = $0
-                            appState.schedulePersist()
-                        }
-                    ),
-                    in: 0.45...1.0,
-                    step: 0.05
-                )
-                .frame(width: 150)
-            }
-
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
-                symbol: "eye",
-                title: "伙伴动效等级",
-                subtitle: "灵动包含眨眼与近距离眼神轻跟随；跟随系统减少动态效果",
-                palette: palette
-            ) {
-                Picker("", selection: Binding(
-                    get: { appState.persisted.studioCapsuleMotionLevel },
-                    set: {
-                        appState.persisted.studioCapsuleMotionLevel = $0
-                        appState.schedulePersist()
-                        appState.capsuleWormCoordinator?.refreshConfiguration()
-                    }
-                )) {
-                    ForEach(StudioCapsuleMotionLevel.allCases) { level in
-                        Text(level.displayName).tag(level)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 170)
-            }
-
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
-                symbol: "bell.and.waves.left.and.right",
-                title: "新消息预览停留",
-                palette: palette
-            ) {
-                Picker("", selection: Binding(
-                    get: { appState.persisted.studioCapsuleAlertPeekSeconds },
-                    set: {
-                        appState.persisted.studioCapsuleAlertPeekSeconds = $0
-                        appState.schedulePersist()
-                    }
-                )) {
-                    Text("3 秒").tag(3)
-                    Text("5 秒").tag(5)
-                    Text("8 秒").tag(8)
-                    Text("保持直到处理").tag(0)
-                }
-                .labelsHidden()
-                .frame(width: 140)
-            }
-
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
-                symbol: "escape",
-                title: "按 Esc 键快捷收起",
+                symbol: "rectangle.dashed.badge.record",
+                title: "屏幕共享时隐身",
+                subtitle: "腾讯会议 / 飞书 / Zoom 共享屏幕时自动隐藏胶囊与实时解答提词卡",
                 palette: palette
             ) {
                 Toggle("", isOn: Binding(
-                    get: { appState.persisted.studioEscCollapseEnabled },
-                    set: {
-                        appState.persisted.studioEscCollapseEnabled = $0
-                        appState.schedulePersist()
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(palette.homeSwitchAccent)
-            }
-
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
-                symbol: "hare",
-                title: "猫猫虫边缘巡游",
-                subtitle: appState.persisted.studioCapsuleWormConfig.patrolPace.summary,
-                palette: palette
-            ) {
-                Picker("", selection: Binding(
-                    get: { appState.persisted.studioCapsuleWormConfig.patrolPace },
-                    set: {
-                        appState.persisted.studioCapsuleWormConfig.patrolPace = $0
-                        appState.schedulePersist()
-                        appState.capsuleWormCoordinator?.refreshConfiguration()
-                    }
-                )) {
-                    ForEach(CapsuleWormPatrolPace.allCases) { pace in
-                        Text(pace.displayName).tag(pace)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 210)
-            }
-
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
-                symbol: "sparkles",
-                title: "吞吐关注 App 联动",
-                subtitle: "路过右侧关注 App 时吞入鼓包再弹回原位，来消息时自动冲刺提醒",
-                palette: palette
-            ) {
-                Toggle("", isOn: Binding(
-                    get: { appState.persisted.studioCapsuleWormConfig.eatWatchedAppsEnabled },
-                    set: {
-                        appState.persisted.studioCapsuleWormConfig.eatWatchedAppsEnabled = $0
-                        appState.schedulePersist()
-                        appState.capsuleWormCoordinator?.refreshConfiguration()
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(palette.homeSwitchAccent)
-            }
-
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
-                symbol: "arrow.triangle.turn.up.right.diamond",
-                title: "巡游轨道",
-                subtitle: "三边轨道默认避开底部 Dock；四边闭环可绕屏幕全周爬行",
-                palette: palette
-            ) {
-                Picker("", selection: Binding(
-                    get: { appState.persisted.studioCapsuleWormConfig.trackMode },
-                    set: {
-                        appState.persisted.studioCapsuleWormConfig.trackMode = $0
-                        appState.schedulePersist()
-                        appState.capsuleWormCoordinator?.refreshConfiguration()
-                    }
-                )) {
-                    ForEach(CapsuleWormTrackMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 210)
-            }
-
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
-                symbol: "gamecontroller",
-                title: "边缘贪吃蛇互动",
-                subtitle: "已吞吐 \(appState.persisted.studioCapsuleWormConfig.lifetimeEatenCount) 次 · 小游戏最高分 \(appState.persisted.studioCapsuleWormConfig.miniGameHighScore)",
-                palette: palette
-            ) {
-                HStack(spacing: 8) {
-                    Button("立刻去吃一圈") {
-                        appState.capsuleWormCoordinator?.triggerEatRoundNow()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                    Button(appState.studioDrawerState.isSnakeGameActive ? "结束小游戏" : "开始贪吃蛇") {
-                        appState.capsuleWormCoordinator?.toggleSnakeGame()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .tint(palette.homeAccent)
-                }
-            }
-        }
-    }
-
-    private var previewStrip: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(palette.homeBackground)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(palette.homeBorder, lineWidth: 0.5)
-                    )
-
-                VStack(spacing: 0) {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.08))
-                        .frame(height: 6)
-
-                    CapsuleCompanionAvatarView(
-                        persona: appState.persisted.studioCapsulePersona,
-                        mood: previewMood,
-                        edge: .top,
-                        sizePreset: appState.persisted.studioCapsuleSizePreset,
-                        motionLevel: appState.persisted.studioCapsuleMotionLevel,
-                        customAvatar: appState.persisted.studioCapsuleCustomAvatar,
-                        foreground: previewForeground,
-                        surfaceBackground: previewBackground,
-                        signalColor: paper.signal,
-                        gazeOffset: .zero,
-                        isBlinking: false,
-                        isTucked: false,
-                        activeCount: previewMood == .watching ? 2 : 0,
-                        unreadCount: previewMood == .alerting ? 2 : 0
-                    )
-                    .padding(.horizontal, 6)
-                    .frame(width: previewSize.width, height: previewSize.height)
-                    .background(previewBackground, in: UnevenRoundedRectangle(
-                        topLeadingRadius: 0,
-                        bottomLeadingRadius: 10,
-                        bottomTrailingRadius: 10,
-                        topTrailingRadius: 0,
-                        style: .continuous
-                    ))
-                    .overlay(
-                        UnevenRoundedRectangle(
-                            topLeadingRadius: 0,
-                            bottomLeadingRadius: 10,
-                            bottomTrailingRadius: 10,
-                            topTrailingRadius: 0,
-                            style: .continuous
-                        )
-                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
-                    )
-
-                    Spacer(minLength: 4)
-                }
-            }
-            .frame(width: 132, height: 48)
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    ForEach([
-                        ("空闲", CompanionMood.idle),
-                        ("关注", CompanionMood.watching),
-                        ("有消息", CompanionMood.alerting)
-                    ], id: \.0) { title, mood in
-                        Button(title) { previewMood = mood }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .tint(previewMood == mood ? palette.homeAccent : nil)
-                    }
-                }
-                Button("在桌面模拟一条消息提醒") {
-                    appState.studioDrawer?.triggerSimulatedAlertPreview()
-                }
-                .buttonStyle(.link)
-                .font(.system(size: 11.5))
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-
-    private var customAvatarRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("Emoji / 头像")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.homeMuted)
-
-                ForEach(quickEmojis, id: \.self) { emoji in
-                    Button(emoji) {
-                        importError = ""
-                        let old = appState.persisted.studioCapsuleCustomAvatar.imageFilename
-                        appState.persisted.studioCapsuleCustomAvatar.imageFilename = nil
-                        appState.persisted.studioCapsuleCustomAvatar.emoji = emoji
-                        appState.persisted.studioCapsuleCustomAvatar.caption = ""
-                        CapsuleAvatarStorage.shared.deleteAvatar(filename: old)
-                        appState.schedulePersist()
-                        appState.studioDrawer?.relayoutCollapsedFrame(animated: true)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-
-                TextField("短字/Emoji", text: Binding(
-                    get: { appState.persisted.studioCapsuleCustomAvatar.caption },
-                    set: {
-                        let next = String($0.prefix(6))
-                        appState.persisted.studioCapsuleCustomAvatar.caption = next
-                        if !next.isEmpty, let old = appState.persisted.studioCapsuleCustomAvatar.imageFilename {
-                            appState.persisted.studioCapsuleCustomAvatar.imageFilename = nil
-                            CapsuleAvatarStorage.shared.deleteAvatar(filename: old)
+                    get: { appState.isStealthEnabled },
+                    set: { enabled in
+                        if enabled != appState.isStealthEnabled {
+                            appState.toggleStealth()
                         }
-                        appState.schedulePersist()
-                        appState.studioDrawer?.relayoutCollapsedFrame(animated: false)
                     }
                 ))
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 84)
-
-                Button("选择图片 / GIF…") { pickCustomImage() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                if let existing = appState.persisted.studioCapsuleCustomAvatar.imageFilename, !existing.isEmpty {
-                    Button("清除图片") {
-                        appState.persisted.studioCapsuleCustomAvatar.imageFilename = nil
-                        CapsuleAvatarStorage.shared.deleteAvatar(filename: existing)
-                        appState.schedulePersist()
-                        appState.studioDrawer?.relayoutCollapsedFrame(animated: true)
-                    }
-                    .buttonStyle(.link)
-                    .controlSize(.small)
-                }
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(palette.homeSwitchAccent)
             }
-
-            if !importError.isEmpty {
-                Text(importError)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.red)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-
-    private func pickCustomImage() {
-        importError = ""
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.png, .jpeg, .webP, .heic, .gif]
-        panel.prompt = "设为胶囊头像"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let old = appState.persisted.studioCapsuleCustomAvatar.imageFilename
-            let saved = try CapsuleAvatarStorage.shared.importImage(from: url)
-            appState.persisted.studioCapsuleCustomAvatar.imageFilename = saved
-            CapsuleAvatarStorage.shared.deleteAvatar(filename: old)
-            appState.schedulePersist()
-            appState.studioDrawer?.relayoutCollapsedFrame(animated: true)
-        } catch {
-            importError = error.localizedDescription
-        }
-    }
-
-    private var previewForeground: Color {
-        switch appState.persisted.studioCapsuleMaterial {
-        case .brushedStrip, .frostedGlass:
-            return paper.readout
-        case .adaptivePlate:
-            return isDark ? paper.readout : paper.ink
-        }
-    }
-
-    private var previewBackground: Color {
-        switch appState.persisted.studioCapsuleMaterial {
-        case .brushedStrip:
-            return paper.strip
-        case .frostedGlass:
-            return Color.black.opacity(0.68)
-        case .adaptivePlate:
-            return isDark ? paper.stripRaised : paper.plateTop
         }
     }
 }
@@ -1707,8 +1066,10 @@ private struct WatchAndListenSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
+            CapsuleSettingsCardView(appState: appState, palette: palette)
+
             SettingsCardGroup(
-                title: "关注提醒",
+                title: "Agent 提醒与通知",
                 palette: palette
             ) {
                 SettingsIconRow(
@@ -1755,7 +1116,7 @@ private struct WatchAndListenSettingsView: View {
 
                 SettingsIconRow(
                     symbol: "bell.slash",
-                    title: "暂停全部关注提醒与推送",
+                    title: "暂停全部 Agent 提醒与推送",
                     subtitle: "开启后保留本地记录，但不再弹窗、亮灯或发送任何外部推送。",
                     palette: palette
                 ) {
@@ -1777,8 +1138,6 @@ private struct WatchAndListenSettingsView: View {
             AgentIntegrationSettingsCardView(appState: appState, palette: palette)
 
             PresenceAndExternalPushCardView(appState: appState, palette: palette)
-
-            CapsuleSettingsCardView(appState: appState, palette: palette)
 
             SettingsCardGroup(
                 title: L10n.tr("settings.listen.stt_card", default: "语音转写与麦克风"),
@@ -2486,22 +1845,8 @@ private struct PhoneRemoteSettingsView: View {
                         .disabled(companion.isStarting)
                     }
                     SettingsRowDivider(palette: palette)
-                    SettingsIconRow(symbol: "network", title: "Tailscale",
-                                    subtitle: companion.tailscaleEndpoint ?? L10n.tr("connection.tailscale_missing", default: "Tailscale not detected"),
-                                    palette: palette) {
-                        Toggle("Tailscale", isOn: Binding(
-                            get: { companion.allowTailscale },
-                            set: { companion.setConnectionModes(dingPin: companion.allowDingPinNetwork, tailscale: $0) }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .tint(palette.homeSwitchAccent)
-                        .disabled(companion.isStarting || (!companion.allowTailscale && companion.tailscaleAddress == nil))
-                    }
-                    SettingsRowDivider(palette: palette)
                     SettingsIconRow(symbol: "qrcode", title: L10n.tr("connection.scan", default: "Pair with QR code"),
-                                    subtitle: companion.allowDingPinNetwork && companion.allowTailscale && companion.tailscaleAddress != nil
-                                        ? L10n.tr("connection.qr_both", default: "One scan saves both connection methods") : nil,
+                                    subtitle: "手机扫码即可绑定本机并自动探测最优直连",
                                     palette: palette) {
                         Button(L10n.tr("connection.show_qr", default: "Show QR code")) { appState.openCompanionPanel() }
                             .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
@@ -2576,6 +1921,14 @@ private struct PhoneRemoteSettingsView: View {
                 SettingsCardGroup(title: L10n.tr("wb.open_advanced_network", default: "Advanced Network"), palette: palette) {
                     DisclosureGroup(isExpanded: $showNetworkAdvanced) {
                         VStack(alignment: .leading, spacing: 12) {
+                            Toggle("Tailscale（\(companion.tailscaleEndpoint ?? L10n.tr("connection.tailscale_missing", default: "未检测到"))）", isOn: Binding(
+                                get: { companion.allowTailscale },
+                                set: { companion.setConnectionModes(dingPin: companion.allowDingPinNetwork, tailscale: $0) }
+                            ))
+                            .toggleStyle(.switch)
+                            .tint(palette.homeSwitchAccent)
+                            .disabled(companion.isStarting || (!companion.allowTailscale && companion.tailscaleAddress == nil))
+
                             Toggle(L10n.tr("net.mode_direct_only", default: "Direct Only"), isOn: Binding(
                                 get: { companion.directOnlyNoRelay },
                                 set: { companion.setDirectOnlyNoRelay($0) }
@@ -2657,19 +2010,18 @@ private struct RevealableAPIKeyField: View {
 private struct AgentIntegrationSettingsCardView: View {
     @Bindable var appState: AppState
     let palette: PrismPalette
-    @State private var showExtendedAgents = false
     @State private var copiedCommand = false
 
     var body: some View {
         SettingsCardGroup(
-            title: "Agent 原生集成",
-            subtitle: "默认仅在对应窗口「开启了关注」时触发提醒与推送；暂停或关闭关注立即静默，不打扰 Agent。",
+            title: "Agent 原生自动接入",
+            subtitle: "已安装的编程工具默认自动提醒并同步顶部胶囊；工具列表可在「Agent 伴侣」主页按需启停。",
             palette: palette
         ) {
             SettingsIconRow(
                 symbol: "wand.and.stars",
                 title: "启动时自动接入本机 Agent",
-                subtitle: "首次启动自动配置，后续启动补齐新安装的工具。手动卸载的集成会跳过。",
+                subtitle: "首次启动自动配置，后续启动补齐新安装的工具；手动关闭的工具会跳过。",
                 palette: palette
             ) {
                 Toggle("", isOn: Binding(
@@ -2710,44 +2062,6 @@ private struct AgentIntegrationSettingsCardView: View {
             SettingsRowDivider(palette: palette)
 
             SettingsIconRow(
-                symbol: "sparkles",
-                title: "未手动关注时也自动提醒",
-                subtitle: "默认关闭。开启后，任意终端运行已集成 Agent 都会自动在胶囊亮灯。",
-                palette: palette
-            ) {
-                Toggle("", isOn: Binding(
-                    get: { appState.persisted.agentHookConfig.autoWatchUnpinnedSessions },
-                    set: {
-                        appState.persisted.agentHookConfig.autoWatchUnpinnedSessions = $0
-                        appState.schedulePersist()
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(palette.homeSwitchAccent)
-            }
-
-            ForEach(AgentKind.installableCases.filter(\.isCoreTier)) { kind in
-                SettingsRowDivider(palette: palette)
-                agentRow(kind)
-            }
-
-            SettingsRowDivider(palette: palette)
-
-            DisclosureGroup("更多主流 Agent（Copilot / Kimi / Qoder / Windsurf / Trae / Droid / Kiro）", isExpanded: $showExtendedAgents) {
-                ForEach(AgentKind.installableCases.filter { !$0.isCoreTier }) { kind in
-                    SettingsRowDivider(palette: palette)
-                    agentRow(kind)
-                }
-            }
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(palette.homeInk)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
                 symbol: "terminal",
                 title: "通用 CLI / 构建脚本上报",
                 subtitle: "复制命令即可在 CI 或其他工具内一行接入（tally-hook emit）。",
@@ -2765,76 +2079,10 @@ private struct AgentIntegrationSettingsCardView: View {
                 }
                 .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
             }
-
-            if !appState.agentHooks.statusMessage.isEmpty {
-                SettingsRowDivider(palette: palette)
-                Text(appState.agentHooks.statusMessage)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(palette.homeMuted)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-            }
         }
         .onAppear {
             appState.agentHooks.refreshStatuses()
         }
-    }
-
-    @ViewBuilder
-    private func agentRow(_ kind: AgentKind) -> some View {
-        let status = appState.agentHooks.statuses[kind] ?? .notDetected
-        let last = appState.agentHooks.sessions.values.filter { $0.agent == kind }.max { $0.updatedAt < $1.updatedAt }
-        let codex = kind == .codex && status == .installed
-        let authorization = codex ? appState.agentHooks.codexStatus : ""
-        let ready = status == .installed && (!codex || authorization == "已授权")
-        let tint: Color = ready ? .green : (codex || status == .needsUpdate ? .orange : palette.homeMuted)
-        HStack(spacing: 12) {
-            Image(systemName: ready ? "checkmark.seal.fill" : "bolt.horizontal")
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(tint)
-                .frame(width: 20, height: 20)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(kind.displayName)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(palette.homeInk)
-                    Text(authorization.isEmpty ? status.label : authorization)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(tint)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(
-                            tint.opacity(0.12),
-                            in: Capsule()
-                        )
-                }
-                Text(kind.configSummary)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(palette.homeMuted)
-                if status == .installed, let last {
-                    let silent = last.matchedPinID == nil && !appState.persisted.agentHookConfig.autoWatchUnpinnedSessions
-                    Text("最近收到事件：\(last.updatedAt.formatted(date: .omitted, time: .standard))\(silent ? " · 未匹配关注，不提醒" : "")")
-                        .font(.system(size: 11)).foregroundStyle(palette.homeMuted)
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            if codex {
-                Button(authorization == "待授权" ? "授权" : "检查授权") { appState.agentHooks.reviewCodex() }
-                    .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
-            }
-            if status == .installed {
-                Button("卸载") { appState.agentHooks.uninstall(kind) }
-                    .buttonStyle(DingPinButtonStyle(.subtle, size: .compact, palette: palette))
-            } else if status != .disabled {
-                Button(status == .needsUpdate ? "更新" : "一键启用") { appState.agentHooks.install(kind) }
-                    .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9.5)
     }
 }
 

@@ -11,6 +11,9 @@ internal sealed record PiModel(string Provider, string BaseUrl, string Name)
     internal static PiModel From(AiProviderConfig settings, string? model = null) =>
         new(settings.ChannelName switch { "Anthropic" => "anthropic", "Ollama" => "ollama", _ => "openai" },
             settings.BaseUrl.Trim(), string.IsNullOrWhiteSpace(model) ? settings.ModelName.Trim() : model.Trim());
+
+    internal static PiModel FromCloudManaged(string managedBaseUrl, string? model = null) =>
+        new("openai", managedBaseUrl.Trim(), string.IsNullOrWhiteSpace(model) ? "tally-fast" : model.Trim());
 }
 
 internal sealed class PiDaemonWorker : IDisposable

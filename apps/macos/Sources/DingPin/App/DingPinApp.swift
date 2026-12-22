@@ -43,20 +43,12 @@ final class DingPinAppDelegate: NSObject, NSApplicationDelegate, ObservableObjec
         menu.addItem(homeItem)
         guard appState.canUseMainFeatures else { return menu }
 
-        for (title, action) in [("新对话", #selector(DockMenuActionHandler.newChat)),
-                                ("关注当前窗口…", #selector(DockMenuActionHandler.follow)),
-                                ("会议纪要…", #selector(DockMenuActionHandler.meeting))] {
+        for (title, action) in [("开启会议总结", #selector(DockMenuActionHandler.meetingSummary)),
+                                ("开启实时解答", #selector(DockMenuActionHandler.liveQA)),
+                                (appState.studioDrawerState.isVisible ? "隐藏悬浮胶囊" : "显示悬浮胶囊", #selector(DockMenuActionHandler.toggleCapsule))] {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = handler; menu.addItem(item)
         }
-
-        let visibilityItem = NSMenuItem(
-            title: appState.arePinsHidden ? "显示全部预览" : "隐藏全部预览",
-            action: #selector(DockMenuActionHandler.togglePinsVisibility),
-            keyEquivalent: ""
-        )
-        visibilityItem.target = handler
-        menu.addItem(visibilityItem)
 
         menu.addItem(.separator())
 
@@ -92,13 +84,9 @@ private final class DockMenuActionHandler: NSObject {
         appState?.openMainHome(section: .bots)
     }
 
-    @objc func newChat() { appState?.bots.newConversation(); appState?.openMainHome() }
-    @objc func follow() { appState?.followFrontWindow() }
-    @objc func meeting() { appState?.bots.compose(template: "meeting") }
-
-    @objc func togglePinsVisibility() {
-        appState?.toggleAllVisibility()
-    }
+    @objc func meetingSummary() { appState?.startDualLineListen(modeID: "meeting") }
+    @objc func liveQA() { appState?.startDualLineListen(modeID: "interview") }
+    @objc func toggleCapsule() { appState?.toggleCapsuleVisibility() }
 
     @objc func openSettings() {
         appState?.showSettings()
@@ -168,7 +156,7 @@ private struct MenuBarPopoverView: View {
                 .buttonStyle(TactilePressButtonStyle(pressedScale: 0.98))
             }
 
-            // 2. 突出主入口：打开 DingPin 主页
+            // 2. 突出主入口：打开 Tally 主页
             Button {
                 appState.openMainHome(section: .bots)
             } label: {
@@ -178,81 +166,79 @@ private struct MenuBarPopoverView: View {
                     Text(L10n.tr("menubar.open_home", default: "打开 Tally 主页"))
                         .font(.system(size: 12.5, weight: .semibold))
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(palette.homeAccentInk)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
-                .background(palette.homeCTAGradient, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                        .strokeBorder(Color.white.opacity(palette.isDark ? 0.16 : 0.12), lineWidth: 0.75)
-                )
+                .background(palette.homeAccent, in: Capsule())
             }
             .buttonStyle(TactilePressButtonStyle(pressedScale: 0.98))
-            .help("打开对话、提醒和笔记")
+            .help("打开 Agent 伴侣、会议与解答和手机远控")
 
-            Button { appState.followFrontWindow() } label: {
-                Label("关注当前窗口", systemImage: "eye")
-            }
-            if appState.totalUnreadCapsuleCount > 0 || !appState.bots.runs.isEmpty {
-                HStack {
-                    Button(appState.bots.pendingCount == 0 && appState.totalUnreadCapsuleCount > 0
-                           ? "\(appState.totalUnreadCapsuleCount) 条新提醒"
-                           : appState.bots.readout) {
-                        if !appState.visitSingleCapsuleAlert() { appState.bots.showReminders() }
+            if appState.totalUnreadCapsuleCount > 0 {
+                Button {
+                    if !appState.visitSingleCapsuleAlert() {
+                        appState.openMainHome(section: .bots)
                     }
-                    Spacer()
-                    if appState.bots.activeCount > 0 {
-                        Button("暂停全部关注") { appState.bots.pauseAll("已暂停全部关注") }
+                } label: {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(BrushedReelTokens.light.signal)
+                            .frame(width: 7, height: 7)
+                        Text("\(appState.totalUnreadCapsuleCount) 条 Agent 待处理")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.homeInk)
+                        Spacer()
+                        Image(systemName: "arrow.up.forward")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.homeMuted)
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(palette.recessedBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+                .buttonStyle(.plain)
             }
-            // 3. 高频操作
+
+            // 3. 高频双线操作（以胶囊为核心）
             VStack(spacing: 4) {
                 MenuActionRow(
-                    title: "新建关注…",
-                    symbol: "macwindow.badge.plus",
-                    shortcut: hotkeyDisplay(.pinPicker),
+                    title: appState.isMeetingSummaryActive ? "会议总结中 · 展开记录" : "开启会议总结",
+                    symbol: "waveform.and.mic",
+                    shortcut: hotkeyDisplay(.toggleListenHUD),
                     palette: palette,
-                    tooltip: "选择要监控的应用"
+                    tooltip: "后台零打扰听音转写，结束后自动生成结构化纪要"
                 ) {
-                    appState.chooseBotWindow { appState.bots.present($0) }
-                }
-
-                Menu("桌面预览") {
-                    Button("窗口预览…") { appState.showWindowPicker() }
-                    Button("桌面预览…") { appState.showDesktopPicker() }
-                    Button("显示器预览…") { appState.showDisplayPicker() }
-                }
-                if appState.clotheslineController.hasItems {
-                    MenuActionRow(
-                        title: appState.clotheslineController.toggleTitle,
-                        symbol: "sidebar.right",
-                        shortcut: hotkeyDisplay(.toggleClothesline),
-                        palette: palette,
-                        tooltip: appState.clotheslineController.toggleTitle
-                    ) {
-                        appState.toggleClotheslineVisibility()
-                    }
+                    appState.toggleDualLineListen(modeID: "meeting")
                 }
 
                 MenuActionRow(
-                    title: appState.arePinsHidden ? L10n.tr("menu.show_all", default: "显示全部预览") : L10n.tr("menu.hide_all", default: "隐藏全部预览"),
-                    symbol: appState.arePinsHidden ? "eye" : "eye.slash",
-                    shortcut: hotkeyDisplay(.toggleVisibility),
+                    title: appState.isLiveQAActive ? "实时解答中 · 展开提词" : "开启实时解答",
+                    symbol: "sparkles",
+                    shortcut: hotkeyDisplay(.toggleClothesline),
                     palette: palette,
-                    tooltip: "显示或隐藏桌面预览，后台监控继续运行"
+                    tooltip: "边听边出答案，默认开启屏幕共享隐身"
                 ) {
-                    appState.toggleAllVisibility()
+                    appState.toggleDualLineListen(modeID: "interview")
                 }
 
                 MenuActionRow(
-                    title: "还原远控窗口尺寸",
-                    symbol: "arrow.uturn.backward.square",
+                    title: appState.studioDrawerState.isVisible ? "隐藏顶部悬浮胶囊" : "显示顶部悬浮胶囊",
+                    symbol: appState.studioDrawerState.isVisible ? "capsule.fill" : "capsule",
                     shortcut: "",
                     palette: palette,
-                    tooltip: "将手机伴侣调整或隔离到虚拟屏的窗口立即还原到电脑主屏原尺寸"
+                    tooltip: "显示或隐藏屏幕顶部的 Tally 悬浮胶囊"
                 ) {
-                    appState.restoreAllRemoteHostWindows()
+                    appState.toggleCapsuleVisibility()
+                }
+
+                MenuActionRow(
+                    title: appState.isStealthEnabled ? "关闭共享屏幕隐身" : "开启共享屏幕隐身",
+                    symbol: appState.isStealthEnabled ? "eye" : "eye.slash",
+                    shortcut: hotkeyDisplay(.toggleStealth),
+                    palette: palette,
+                    tooltip: "在腾讯会议、飞书、Zoom 共享屏幕时隐藏胶囊与提词面板"
+                ) {
+                    appState.toggleStealth()
                 }
             }
             .disabled(!appState.canUseMainFeatures)
@@ -320,13 +306,25 @@ private struct MenuBarPopoverView: View {
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2.5)
                 .background(palette.liveVermilion.opacity(0.14), in: Capsule())
-        } else if !appState.sessions.isEmpty {
-            Text(L10n.format("menu.active_pins", default: "%d 窗运行", appState.sessions.count))
+        } else if appState.isListenActive {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(BrushedReelTokens.light.signal)
+                    .frame(width: 5.5, height: 5.5)
+                Text(appState.isLiveQAActive ? "实时解答" : "会议总结")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.homeInk)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(palette.recessedBackground, in: Capsule())
+        } else if appState.totalUnreadCapsuleCount > 0 {
+            Text("\(appState.totalUnreadCapsuleCount) 待处理")
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(palette.homeInk)
+                .foregroundStyle(BrushedReelTokens.light.signal)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2.5)
-                .background(palette.softFill, in: Capsule())
+                .background(BrushedReelTokens.light.signal.opacity(0.14), in: Capsule())
         } else {
             Text(L10n.tr("common.idle", default: "待命"))
                 .font(.system(size: 10, weight: .medium))

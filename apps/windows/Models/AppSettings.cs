@@ -39,7 +39,7 @@ public enum WatchPacePreset
 
 public sealed class AiProviderConfig
 {
-    public const string DefaultBaseUrl = "https://api.code1024.cc/v1";
+    public const string DefaultBaseUrl = "https://api.openai.com/v1";
 
     public string ChannelName { get; set; } = "OpenAI-Compatible";
     public string BaseUrl { get; set; } = DefaultBaseUrl;
@@ -76,10 +76,10 @@ public sealed class AppSettings
     public bool ClotheslineAlwaysVisible { get; set; } = true;
     public NewPinTarget DefaultNewPinTarget { get; set; } = NewPinTarget.Clothesline;
     public bool MigratedDefaultClotheslineTarget { get; set; }
-    public Services.CapsuleWormPatrolPace CapsuleWormPatrolPace { get; set; } = Services.CapsuleWormPatrolPace.Calm;
+    public Services.CapsuleWormPatrolPace CapsuleWormPatrolPace { get; set; } = Services.CapsuleWormPatrolPace.Off;
     public Services.CapsuleWormTrackMode CapsuleWormTrackMode { get; set; } = Services.CapsuleWormTrackMode.ThreeEdgeArch;
-    public bool CapsuleWormEatApps { get; set; } = true;
-    public bool CapsuleWormAlertDash { get; set; } = true;
+    public bool CapsuleWormEatApps { get; set; } = false;
+    public bool CapsuleWormAlertDash { get; set; } = false;
     public int CapsuleWormHighScore { get; set; }
     public int CapsuleWormLifetimeEaten { get; set; }
     public BotSidebarGroupMode BotSidebarGroupMode { get; set; } = BotSidebarGroupMode.ByApp;
@@ -93,4 +93,8 @@ public sealed class AppSettings
     public AiProviderConfig Ai { get; set; } = new();
     public string ListenModel { get; set; } = "qwen3";
     public string ListenHotwords { get; set; } = string.Empty;
+    public string ListenMode { get; set; } = "meeting";
+    public bool UseTallyCloudManagedAi { get; set; } = true;
+    public bool UseTallyCloudManagedStt { get; set; } = true;
+    public bool SyncLiveQaToMobile { get; set; } = true;
 }
