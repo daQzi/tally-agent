@@ -78,7 +78,7 @@ public partial class App : System.Windows.Application
         if (_settings.Current.AgentHooks.Enabled && _settings.Current.AgentHooks.AutoInstallDetectedAgents)
             _ = ConfigureDetectedAgentsAsync();
 
-        _remoteHost.PrivacyCurtainChanged += active => Dispatcher.BeginInvoke(() => UpdatePrivacyCurtain(active));
+        _remoteHost!.PrivacyCurtainChanged += active => Dispatcher.BeginInvoke(() => UpdatePrivacyCurtain(active));
         _trayIcon = new TrayIconService();
         _agentHooks.DesktopNotice += message => Dispatcher.BeginInvoke(() => _trayIcon?.AgentNotice(message));
         _trayIcon.OpenHomeRequested += () => Dispatcher.BeginInvoke(() =>

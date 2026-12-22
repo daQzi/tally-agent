@@ -103,10 +103,10 @@ internal sealed class AgentHookService : IDisposable
     {
         if (session.MatchedPid is not uint targetPid || targetPid == 0) return false;
         IntPtr found = IntPtr.Zero;
-        EnumWindows((hWnd, _) =>
+        EnumWindows((hWnd, lParam) =>
         {
             if (!IsWindowVisible(hWnd)) return true;
-            _ = GetWindowThreadProcessId(hWnd, out var pid);
+            GetWindowThreadProcessId(hWnd, out var pid);
             if (pid == targetPid)
             {
                 found = hWnd;
@@ -155,10 +155,10 @@ internal sealed class AgentHookService : IDisposable
         if (allowInputInjection && activated && target.MatchedPid is uint targetPid && targetPid != 0)
         {
             IntPtr found = IntPtr.Zero;
-            EnumWindows((hWnd, _) =>
+            EnumWindows((hWnd, lParam) =>
             {
                 if (!IsWindowVisible(hWnd)) return true;
-                _ = GetWindowThreadProcessId(hWnd, out var pid);
+                GetWindowThreadProcessId(hWnd, out var pid);
                 if (pid == targetPid)
                 {
                     found = hWnd;
