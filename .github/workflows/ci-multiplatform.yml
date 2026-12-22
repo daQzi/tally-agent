@@ -253,6 +253,14 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/tally-custom-ca.pem"
 
+      - name: Stage macOS release artifacts
+        if: needs.validate-shared.outputs.tag != ''
+        run: |
+          mkdir -p dist
+          cp products/tally-agent/macos/build/Tally-Agent-v*-macOS-universal.dmg dist/
+          cp products/tally-agent/macos/build/Tally-Agent-v*-macOS-universal.zip dist/
+          cp products/tally-meeting/macos/build/Tally-Meeting-v*-macOS-universal.dmg dist/
+
       - uses: actions/upload-artifact@v4
         if: needs.validate-shared.outputs.tag != ''
         with:
@@ -261,9 +269,9 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           path: |
-            products/tally-agent/macos/build/Tally-Agent-v*-macOS-universal.dmg
-            products/tally-agent/macos/build/Tally-Agent-v*-macOS-universal.zip
-            products/tally-meeting/macos/build/Tally-Meeting-v*-macOS-universal.dmg
+            dist/Tally-Agent-v*-macOS-universal.dmg
+            dist/Tally-Agent-v*-macOS-universal.zip
+            dist/Tally-Meeting-v*-macOS-universal.dmg
 
   build-ios:
     if: inputs.packages_run_id == ''
@@ -578,6 +586,19 @@ jobs:
           pattern: tally-*
           path: release-packages
           merge-multiple: true
+      - name: Flatten downloaded artifacts into release-packages root
+        run: |
+          while IFS= read -r -d '' f; do
+            dst="release-packages/$(basename "$f")"
+            if [[ -e "$dst" ]]; then
+              echo "Duplicate artifact file: $dst" >&2
+              exit 1
+            fi
+            mv "$f" "$dst"
+          done < <(find release-packages -mindepth 2 -type f -print0)
+          find release-packages -mindepth 1 -type d -empty -delete
+          ls -lh release-packages/
+
       - name: Use the same Android build tools as the APK build
         run: |
           if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
