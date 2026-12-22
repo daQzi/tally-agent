@@ -1,27 +1,27 @@
 {
   "CFBundleDisplayName": {
-    "en": "Tally",
-    "zh-Hans": "Tally",
-    "zh-Hant": "Tally",
-    "ja": "Tally",
-    "ko": "Tally",
-    "de": "Tally",
-    "es": "Tally",
-    "fr": "Tally",
-    "pt-BR": "Tally",
-    "ru": "Tally"
+    "en": "Tally Agent",
+    "zh-Hans": "Tally Agent",
+    "zh-Hant": "Tally Agent",
+    "ja": "Tally Agent",
+    "ko": "Tally Agent",
+    "de": "Tally Agent",
+    "es": "Tally Agent",
+    "fr": "Tally Agent",
+    "pt-BR": "Tally Agent",
+    "ru": "Tally Agent"
   },
   "CFBundleName": {
-    "en": "Tally",
-    "zh-Hans": "Tally",
-    "zh-Hant": "Tally",
-    "ja": "Tally",
-    "ko": "Tally",
-    "de": "Tally",
-    "es": "Tally",
-    "fr": "Tally",
-    "pt-BR": "Tally",
-    "ru": "Tally"
+    "en": "Tally Agent",
+    "zh-Hans": "Tally Agent",
+    "zh-Hant": "Tally Agent",
+    "ja": "Tally Agent",
+    "ko": "Tally Agent",
+    "de": "Tally Agent",
+    "es": "Tally Agent",
+    "fr": "Tally Agent",
+    "pt-BR": "Tally Agent",
+    "ru": "Tally Agent"
   },
   "NSScreenCaptureUsageDescription": {
     "en": "Tally uses Screen Recording to preview the windows or displays you choose, detect changes and show them on your connected devices.",

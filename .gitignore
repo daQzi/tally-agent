@@ -3,36 +3,41 @@
 *.xcuserstate
 *.log
 
-apps/macos/.build/
-apps/macos/build/
-apps/macos/Vendor/
+packages/*/.build/
+packages/*/bin/
+packages/*/obj/
+
+products/*/*/.build/
+products/*/*/build/
+products/tally-agent/macos/Vendor/
 
 third_party/openuu/target/
-apps/android/app/src/main/jniLibs-static/
+products/tally-agent/android/app/src/main/jniLibs-static/
 
 state.json
 *.sqlite*
-apps/android/keystore.properties
-apps/android/local.properties
+products/tally-agent/android/keystore.properties
+products/tally-agent/android/local.properties
 *.jks
 *.keystore
 
-apps/android/.gradle/
-apps/android/.kotlin/
-apps/android/build/
-apps/android/app/build/
-apps/android/app/.cxx/
+products/tally-agent/android/.gradle/
+products/tally-agent/android/.kotlin/
+products/tally-agent/android/build/
+products/tally-agent/android/app/build/
+products/tally-agent/android/app/.cxx/
 
-apps/ios/Frameworks/
-apps/ios/build/
+products/tally-agent/ios/Frameworks/
+products/tally-agent/ios/build/
 
-apps/windows/bin/
-apps/windows/obj/
+products/*/*/bin/
+products/*/*/obj/
 tests/WindowsBots/bin/
 tests/WindowsBots/obj/
-apps/windows/build/
-apps/windows/native/build/
-apps/windows/native/out/
+tests/WindowsListen/bin/
+tests/WindowsListen/obj/
+products/tally-agent/windows/native/build/
+products/tally-agent/windows/native/out/
 
 .idea/
 __pycache__/

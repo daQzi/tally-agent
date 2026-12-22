@@ -4,10 +4,10 @@
 
 **Important windows, lit up when they need you · Your desktop, right in your pocket.**
 
-*Say it once and follow through to the result — step away without babysitting screens, catch up with verifiable evidence when you return, or pick right back up from your phone.*
+*Two focused native products in one product-first monorepo — **Tally Agent** (Coding Agent hooks + low-latency remote control across 4 platforms) and **Tally Meeting** (100% free PC Meeting Summary & Live Q&A).*
 
 <p>
-  <img src="https://img.shields.io/badge/version-v1.0.0-E8392B?style=flat-square" alt="Version v1.0.0" />
+  <img src="https://img.shields.io/badge/version-v2.0.0-E8392B?style=flat-square" alt="Version v2.0.0" />
   <img src="https://img.shields.io/badge/license-Apache%202.0-1E2022?style=flat-square" alt="License Apache 2.0" />
   <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Android%20%C2%B7%20iOS-141515?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/i18n-10%20Languages-4A4E52?style=flat-square" alt="10 Languages" />
@@ -21,37 +21,28 @@
 
 ---
 
-## Window Watch & 18 Built-in Bots
+## Products in v2.0.0
 
-Like a broadcast studio **Tally Light**, Tally watches important windows quietly with **local rules first (zero model calls when idle)**, calling AI analysis only when triggered or requested. Outbound helpers own the draft while **you own the last mile**—replies are only drafted and bug notes are never auto-submitted, with Webhooks and presence-aware alert routing.
-
-![Tally 18 Built-in Watch Bots](assets/showcase/en/02-watch-bots.png)
+| Product | Platforms | Highlights | Tier |
+| --- | --- | --- | --- |
+| **Tally Agent** | macOS · Windows · Android · iOS | 19+ Coding Agent native hooks, floating capsule, one-tap jump back, voice-to-draft replies, LAN/P2P/Tailscale/managed-relay remote control | Free (direct + 1 host) / Pro (4 hosts + managed relay) |
+| **Tally Meeting** | macOS · Windows | Dual-track Meeting Summary & Live Q&A, offline speech recognition, anti-screen-share stealth, zero transport-core or Node runtime dependencies | **100% Free** (shares Tally account, does not use host quota) |
 
 ---
 
-## Coding Collaboration · Finished ≠ Tests Passed
+## Tally Agent · Coding Collaboration & Hook Alerts
 
-Integrates natively with **Claude Code, Codex, Cursor, Antigravity, Gemini CLI, Cline, OpenCode, GitHub Copilot CLI, Kimi Code, Qwen Code**, and 19+ total coding tools or custom CLIs. Exit hooks never assume passing tests without verification, preserving full source context while ensuring **stopping a watcher never kills your running terminal or IDE**.
+Integrates natively with **Claude Code, Codex, Cursor, Antigravity, Gemini CLI, Cline, OpenCode, GitHub Copilot CLI, Kimi Code, Qwen Code**, and 19+ total coding tools or custom CLIs. Exit hooks never assume passing tests without verification, preserving full source context while surfacing alerts inside a restrained floating capsule with one-tap jump back to the originating window.
 
-On first launch, Tally for Mac and Windows detects installed agents and merges its hooks. Restart Tally to pick up new tools. Integrations you removed stay off. If prompted, review the six Tally hooks for Codex together. Existing approvals are preserved. If your Codex version does not support this dialog, review the hooks in Codex and start a new session.
-
-Check authorization and the last event time in the agent integration settings. Alerts are limited to watched windows by default. Enable alerts for unwatched sessions to include other tasks.
+On first launch, Tally Agent for macOS and Windows detects installed agents and merges its hooks automatically. Restart Tally Agent to pick up newly installed tools; integrations you removed stay off. You can review hook status, last event time, and external push channels (Bark, Feishu, WeCom, Telegram, ntfy, Webhook) under Settings → Agent Integrations.
 
 ![Tally Coding Assistants and Test Verification](assets/showcase/en/03-coding-hooks.png)
 
 ---
 
-## Listen Notes & Local Knowledge
+## Tally Agent · Mobile Companion & Remote Control
 
-Crafted around a restrained 1960s studio hardware aesthetic: dual-track system + microphone capture, offline or cloud transcription, automatic screen-keyframe alignment, and visual notes/quiz export—paired with an isolated read-only Q&A assistant and instant offline full-text search (BYO API key or local Ollama), custom skills, and permissioned tools that trace every answer back to the exact quote.
-
-![Tally Synced Listen Notes and Local Knowledge](assets/showcase/en/04-listen-notes.png)
-
----
-
-## Mobile Companion & Single-Window Remote Control
-
-Works across **macOS**, **Windows** (with Service mode for lock-screen and elevated-prompt sessions) ↔ **Android** and **iOS / iPadOS**. Mobile clients display only the chosen desktop window adapted cleanly for portrait control; supports automatic LAN discovery, encrypted direct links, Tailscale, a **black-screen Host Privacy Curtain**, encrypted QR pairing, and emergency abort.
+Works across **macOS**, **Windows** (with optional SYSTEM Service mode for lock-screen and elevated-prompt sessions) ↔ **Android** and **iOS / iPadOS**. Mobile clients display your desktop or selected application window cleanly, with automatic LAN discovery, encrypted direct P2P / Tailscale links, optional Pro managed relay, a **black-screen Host Privacy Curtain**, QR pairing, link diagnostics, and hold-to-speak voice-to-draft replies.
 
 ![Tally Mobile Companion and Single-Window Remote Control](assets/showcase/en/05-mobile-remote.png)
 
@@ -67,9 +58,17 @@ Works across **macOS**, **Windows** (with Service mode for lock-screen and eleva
 
 ---
 
+## Tally Meeting · Free Meeting Summary & Live Q&A
+
+Crafted as a standalone, lightweight desktop app for **macOS** and **Windows** with zero remote-control transport or Node.js runtime dependencies: dual-track system + microphone capture, offline local transcription (Apple Speech on macOS / Sherpa-ONNX on Windows), structured meeting summaries, speakable live Q&A suggestions, and optional screen-share stealth (`WDA_EXCLUDEFROMCAPTURE` / window sharing exclusion).
+
+![Tally Synced Listen Notes and Local Knowledge](assets/showcase/en/04-listen-notes.png)
+
+---
+
 ## Open-Source Craft, Locales & Roadmap
 
-Ships with **10 system-following locales** (`zh-Hans`, `zh-Hant`, `en`, `ja`, `ko`, `de`, `es`, `fr`, `pt-BR`, `ru`), no hardcoded IPs or private keys, and **free, community-maintained source code under Apache-2.0**. While `v1.0.0` cements the four-platform engineering foundation, future releases advance toward unified multi-task entry, cross-app ticket loops, and visual/voice desktop co-driving.
+Ships with **10 system-following locales** (`zh-Hans`, `zh-Hant`, `en`, `ja`, `ko`, `de`, `es`, `fr`, `pt-BR`, `ru`), strict TLS origin pinning with zero hardcoded secrets or private keys, and **Apache-2.0 licensed source code**.
 
 ![Tally Open-Source Foundation and Product Roadmap](assets/showcase/en/06-craft-roadmap.png)
 
@@ -79,42 +78,45 @@ Ships with **10 system-following locales** (`zh-Hans`, `zh-Hant`, `en`, `ja`, `k
 
 ```text
 Tally/
-├── apps/
-│   ├── macos/               # macOS desktop host
-│   ├── windows/             # Windows desktop host & installers
-│   ├── android/             # Android mobile companion
-│   └── ios/                 # iOS / iPadOS mobile companion
+├── packages/
+│   ├── tally-shared-apple/     # Shared Apple SwiftPM package (TallySharedCore + TallySharedUI)
+│   └── tally-shared-windows/   # Shared Windows .NET 8 WPF library (Tally.Shared)
+├── products/
+│   ├── tally-agent/            # Tally Agent (4 platforms: macos, windows, android, ios)
+│   └── tally-meeting/          # Tally Meeting (free PC apps: macos, windows)
 ├── assets/
-│   ├── showcase/            # Visual design gallery spreads (zh/ & en/)
-│   ├── tally-poster.jpg     # Promotional mobile remote poster
-│   └── tally-mobile-demo.mp4# Mobile remote demo video
+│   ├── showcase/               # Visual design gallery spreads (zh/ & en/)
+│   ├── tally-poster.jpg        # Promotional mobile remote poster
+│   └── tally-mobile-demo.mp4   # Mobile remote demo video
 ├── server/
-│   └── coord/               # Optional self-hosted coordination service (Docker)
-├── shared/                  # Shared configs, 10-language i18n, bot presets & helpers
-├── scripts/                 # Build scripts, i18n sync, version sync & release helpers
-├── third_party/             # Third-party transport core & runtime dependencies
-└── THIRD_PARTY_LICENSES/    # Retained third-party MIT/ISC notices (`NOTICE`)
+│   └── coord/                  # Optional self-hosted coordination & blind-push service (Docker)
+├── shared/                     # Single source of truth: i18n, brand tokens, protocol, network, release
+├── scripts/                    # Transport build, i18n/version/token/STUN sync & release checks
+├── tests/
+│   └── WindowsListen/          # Windows transcription & summary replay tests
+├── third_party/                # Third-party transport core & runtime dependencies
+└── THIRD_PARTY_LICENSES/       # Retained third-party MIT/ISC notices (`NOTICE`)
 ```
 
 ---
 
 ## Quick Start & Self-Hosted Configuration
 
-All four clients use `https://61.184.23.186` for device lookup and encrypted relay when needed. The bundled public CA certificate applies only to that HTTPS origin. No relay token is included. Click the current version ten times in About or Updates to edit or clear both addresses, then save and restart. LAN, direct IP and Tailscale connections do not require these services.
+All four clients use `https://61.184.23.186` by default for device lookup, account sync, and encrypted relay when needed. The bundled public CA certificate in `shared/network/tally-origin.crt` applies strictly to that HTTPS origin. No relay token, entitlement private key, or API key is included. Click the current version ten times in About or Updates to edit or clear coordination/relay addresses, then save and restart. LAN, direct IP, and Tailscale connections do not require these services.
 
-Desktop clients default to the OpenAI-compatible endpoint `https://api.code1024.cc/v1` with an empty API key. Updates use GitHub Releases.
-
-When building custom distributions or self-hosted deployments, set compile-time environment hooks instead of editing tracked source files:
+Updates use GitHub Releases. When building custom distributions or self-hosted deployments, set compile-time environment hooks instead of editing tracked source files:
 
 | Environment Variable | Target | Purpose |
 |---|---|---|
 | `TALLY_COORD_URL` | Transport Core | Self-hosted coordination API URL (e.g. `https://coord.example.com`) |
 | `TALLY_RELAY_URL` | Transport Core | Self-hosted relay server URL(s), comma-separated |
 | `TALLY_RELAY_AUTH_TOKEN` | Transport Core | Bearer auth token for private relay servers |
+| `TALLY_CLOUD_URL` | Transport Core / Shared Clients | Override Tally Cloud account & entitlement API URL |
+| `TALLY_CLOUD_ENTITLEMENT_PUBKEY` | Transport Core / Shared Clients | Ed25519 public key used to verify signed entitlement payloads |
 | `TALLY_CUSTOM_CA_PEM` | Transport Core | Path to a custom root CA PEM file for IP/private-CA endpoints |
 | `TALLY_RELEASES_PAGE` / `TALLY_RELEASES_LIST_API` / `TALLY_LATEST_RELEASE_API` | Transport Core / Desktop | Override default GitHub Releases update URLs (`daQzi/tally`) |
-| `TALLY_SPARKLE_PUBLIC_KEY` / `TALLY_SU_FEED_URL` | `apps/macos/Scripts/bundle_app.sh` | macOS update public key & `appcast.xml` feed URL |
-| `TALLY_KEYSTORE_FILE` / `TALLY_KEYSTORE_PASSWORD` / `TALLY_KEY_ALIAS` / `TALLY_KEY_PASSWORD` | `apps/android` | Android Release APK signing credentials |
+| `TALLY_SPARKLE_PUBLIC_KEY` / `TALLY_SU_FEED_URL` | `products/tally-agent/macos/Scripts/bundle_app.sh` | macOS update public key & `appcast.xml` feed URL |
+| `TALLY_KEYSTORE_FILE` / `TALLY_KEYSTORE_PASSWORD` / `TALLY_KEY_ALIAS` / `TALLY_KEY_PASSWORD` | `products/tally-agent/android` | Android Release APK signing credentials |
 
 See [`server/coord/README.md`](server/coord/README.md) and [`server/coord/docker-compose.example.yml`](server/coord/docker-compose.example.yml) to run your own coordination service with Docker.
 
@@ -122,51 +124,58 @@ See [`server/coord/README.md`](server/coord/README.md) and [`server/coord/docker
 
 ## Build & Test
 
-### Shared Checks & Verification
+### Shared Checks & Coordinator
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full low-level test suite, contribution workflow, and dependency prerequisites.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for full prerequisites and contribution guidelines.
 
 ```bash
-# Verify 10-language catalogs and design tokens
 python3 scripts/sync_i18n.py --check
 python3 scripts/sync_version.py --check
 python3 scripts/sync_brushed_reel.py --check
-
-# Run Coordinator unit tests
+python3 scripts/sync_stun.py --check
 python3 -m unittest discover -s server/coord -p 'test_*.py' -v
 ```
 
 ### macOS (`macOS 15.2+`)
 
 ```bash
+# Tally Agent
 ./scripts/build_transport_core.sh --macos-universal
-cd apps/macos
+cd products/tally-agent/macos
 ./Scripts/run_tests.sh
-./Scripts/bundle_app.sh --release
+./Scripts/package_dmg.sh --universal
+
+# Tally Meeting (standalone, zero transport-core dependency)
+cd products/tally-meeting/macos
+./Scripts/run_tests.sh
+./Scripts/package_meeting_dmg.sh --universal
 ```
 
 ### Windows (`x64`)
 
 ```powershell
-.\apps\windows\scripts\build.ps1 -Configuration Release -Runtime win-x64
+dotnet run --project tests/WindowsListen/WindowsListen.csproj
+.\products\tally-agent\windows\scripts\build.ps1 -Configuration Release -Runtime win-x64
+.\products\tally-meeting\windows\scripts\build_meeting.ps1 -Configuration Release -Runtime win-x64
 ```
 
-Optional installer packaging uses `apps/windows/installer/Tally.iss` or `apps/windows/installer/Tally.nsi`.
+Optional installer packaging uses `products/tally-agent/windows/installer/Tally.iss` and `products/tally-meeting/windows/installer/TallyMeeting.iss`.
 
 ### Android
 
 ```bash
 ./scripts/build_transport_core.sh --android
-cd apps/android
-./gradlew testDebugUnitTest assembleDebug --no-daemon
+cd products/tally-agent/android
+./gradlew :app:testDebugUnitTest assembleDebug --no-daemon
 ```
 
 ### iOS (`iOS 17+`)
 
 ```bash
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-./apps/ios/scripts/build_ios.sh --simulator
-./apps/ios/scripts/build_ios.sh --unsigned-ipa
+./products/tally-agent/ios/scripts/test_video_startup.sh
+./products/tally-agent/ios/scripts/build_ios.sh --simulator
+./products/tally-agent/ios/scripts/build_ios.sh --unsigned-ipa
 ```
 
 ---

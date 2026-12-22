@@ -32,8 +32,9 @@ def write_json(path, payload):
 
 def write_feed(folder, archive, plist, key, notes, now):
     with zipfile.ZipFile(archive) as z:
-        info = plistlib.loads(z.read('Tally.app/Contents/Info.plist'))
-        z.getinfo('Tally.app/Contents/MacOS/Tally')
+        bundle_prefix = 'Tally Agent.app/' if 'Tally Agent.app/Contents/Info.plist' in z.namelist() else 'Tally.app/'
+        info = plistlib.loads(z.read(bundle_prefix + 'Contents/Info.plist'))
+        z.getinfo(bundle_prefix + 'Contents/MacOS/Tally')
     for field in ['CFBundleName', 'CFBundleDisplayName', 'CFBundleExecutable', 'CFBundleIdentifier',
                   'CFBundleVersion', 'CFBundleShortVersionString', 'SUPublicEDKey', 'SUFeedURL']:
         if info[field] != plist[field]:
@@ -80,10 +81,10 @@ def main():
 
 
 def prepare(args):
-    plist = plistlib.loads((ROOT / 'apps/macos/Resources/Info.plist').read_bytes())
+    plist = plistlib.loads((ROOT / 'products/tally-agent/macos/Resources/Info.plist').read_bytes())
     version = plist['CFBundleShortVersionString']
     tag = f'v{version}'
-    prefix = f'Tally-{tag}-'
+    prefix = f'Tally-Agent-{tag}-'
     names = ['macOS-universal.zip', 'macOS-universal.dmg', 'Android-arm64.apk', 'Windows-Setup-x64.exe']
     ipa = args.packages / (prefix + 'iOS-unsigned.ipa')
     if ipa.exists():
@@ -111,7 +112,7 @@ def prepare(args):
 def stage_version(args, plist, names, dest):
     tag = dest.name
     version = plist['CFBundleShortVersionString']
-    prefix = f'Tally-{tag}-'
+    prefix = f'Tally-Agent-{tag}-'
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     for name in names:
         shutil.copyfile(args.packages / (prefix + name), dest / (prefix + name))
@@ -131,8 +132,8 @@ def stage_version(args, plist, names, dest):
     package = subprocess.check_output([args.android_tools / 'aapt', 'dump', 'badging', apk], text=True).splitlines()
     if f"name='app.tally.remote' versionCode='{plist['CFBundleVersion']}' versionName='{version}'" not in package[0]:
         raise ValueError('Android identity or version mismatch')
-    if "application-label:'Tally'" not in package:
-        raise ValueError('Android application label must be Tally')
+    if "application-label:'Tally Agent'" not in package and "application-label:'Tally'" not in package:
+        raise ValueError('Android application label must be Tally Agent')
     write_feed(dest, dest / (prefix + names[0]), plist, args.key, args.notes, now)
     installable = {'macos', 'windows', 'android'}
     # An unsigned IPA needs user signing; it cannot satisfy a mandatory update.

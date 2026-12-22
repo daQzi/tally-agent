@@ -17,14 +17,14 @@ class ReleaseRecovery(unittest.TestCase):
         root = Path(folder.name)
         self.args = argparse.Namespace(packages=root, output=root / 'public', notes='Test', key=root / 'key',
                                        android_tools=root, ios_install_url='')
-        info = plistlib.loads((release.ROOT / 'apps/macos/Resources/Info.plist').read_bytes())
+        info = plistlib.loads((release.ROOT / 'products/tally-agent/macos/Resources/Info.plist').read_bytes())
         version = info['CFBundleShortVersionString']
         self.final = self.args.output / f'v{version}'
         for suffix in ['macOS-universal.zip', 'macOS-universal.dmg', 'Android-arm64.apk', 'Windows-Setup-x64.exe']:
-            (root / f'Tally-v{version}-{suffix}').write_bytes(b'fixture')
+            (root / f'Tally-Agent-v{version}-{suffix}').write_bytes(b'fixture')
         self.archive = next(root.glob('*.zip'))
         apk = (f"name='app.tally.remote' versionCode='{info['CFBundleVersion']}' versionName='{version}'"
-               "\napplication-label:'Tally'")
+               "\napplication-label:'Tally Agent'")
         mock = patch.object(release.subprocess, 'check_output', side_effect=lambda cmd, **kw:
                             'Signer #1 certificate SHA-256 digest: ' + 'a' * 64 if cmd[0].name == 'apksigner' else apk)
         mock.start()
@@ -48,7 +48,7 @@ class ReleaseRecovery(unittest.TestCase):
 
     def test_mismatched_android_marker_blocks_publication(self):
         apk = next(self.args.packages.glob('*.apk'))
-        info = plistlib.loads((release.ROOT / 'apps/macos/Resources/Info.plist').read_bytes())
+        info = plistlib.loads((release.ROOT / 'products/tally-agent/macos/Resources/Info.plist').read_bytes())
         marker = self.args.packages / 'android-install.json'
         marker.write_text(json.dumps(dict(name=apk.name, signer_sha256='b' * 64,
                                           version_code=int(info['CFBundleVersion']))))

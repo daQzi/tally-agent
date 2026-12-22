@@ -1,0 +1,1627 @@
+import AppKit
+import DingPinCore
+import Foundation
+import TallySharedUI
+
+@Observable
+@MainActor
+public final class CompanionController {
+    public var isRunning: Bool = false
+    public var isStarting: Bool = false
+    public var port: UInt16 = 0
+    public var sessionToken: String = CompanionSecurityToken.generateHexToken(byteCount: 16)
+    public var allowControl: Bool = true {
+        didSet {
+            if !allowControl {
+                openuuInjector.releaseRemoteInput()
+                openuuCaptureManager?.cancelWindowFollow()
+            }
+            refreshAccessNotice()
+        }
+    }
+
+    public var openuuPort: UInt16 = 0
+    public var openuuDeviceCode: String = ""
+    public var openuuFormattedCode: String = ""
+    public var openuuPin: String = UserDefaults.standard.string(forKey: "dingpin.openuu.pin") ?? ""
+    public var openuuTicket: String = ""
+    public var openuuClientConnected: Bool = false
+    public var hasConnectedMobileClient: Bool { openuuClientConnected }
+    public var openuuLinkMode: String = ""
+    public var openuuLinkRTTMs: UInt32 = 0
+    public var openuuStatusText: String = "未启动"
+    public private(set) var directOnlyNoRelay: Bool = (UserDefaults.standard.object(forKey: "dingpin.openuu.directOnlyNoRelay") as? Bool) ?? false
+    public private(set) var allowDingPinNetwork = UserDefaults.standard.object(forKey: "dingpin.companion.allowDingPinNetwork") as? Bool ?? true
+    public private(set) var allowTailscale = UserDefaults.standard.object(forKey: "dingpin.companion.allowTailscale") as? Bool ?? true
+    private var pairingDeviceID = ""
+    private var pairingFingerprint = ""
+    public var availableAddresses: [CompanionNetworkAddress] = []
+    public var selectedAddressIndex: Int = 0
+    public var lastClientIP: String?
+    public var lastClientActivityAt: Date?
+    public var lastActionToast: String = ""
+    public var errorMessage: String?
+    public var isPrivacyCurtainActive: Bool = false { didSet { refreshAccessNotice() } }
+    public private(set) var accessPaused = UserDefaults.standard.bool(forKey: "dingpin.remote.accessPaused")
+    private let accessPanel = RemoteAccessPanel()
+    private var remoteDevice = ""
+    private var sharedTargets: [UInt32: String] = [:]
+    private var lastInputBundle: String?
+
+    private let server = CompanionServer()
+    private let privacyCurtainManager = MacPrivacyCurtainManager()
+
+    private var openuuBridge: OpenUUBridge?
+    private var pendingCloudRelayToken: RelayTokenResponse?
+    private var openuuCaptureManager: MultiWindowCaptureManager?
+    private let openuuInjector = InputInjector()
+    private let openuuVirtualDisplay = VirtualDisplayManager()
+    private var lastMobileVirtualDisplaySize: CGSize?
+    private let openuuClipboard = ClipboardSyncManager()
+    private let openuuSleepPreventer = SleepPreventer()
+    private var openuuIdentityPollTask: Task<Void, Never>?
+    private var openuuPendingDroppedFiles: [UInt32: [URL]] = [:]
+    private var openuuPendingDropTasks: [UInt32: Task<Void, Never>] = [:]
+
+    func isRemoteFocus(_ bundleID: String) -> Bool {
+        guard openuuClientConnected, let active = openuuActiveBundleID else { return false }
+        return active == MultiWindowCaptureManager.fullDesktopBundleID
+            || active.caseInsensitiveCompare(bundleID) == .orderedSame
+    }
+
+    private var openuuActiveBundleID: String? {
+        didSet { previewTask?.cancel() }
+    }
+    @ObservationIgnored private var previewTask: Task<Void, Never>?
+    private var lastPreviewRequest = Date.distantPast
+    private var openuuSessionEvents: [ControlEventMessage] = []
+    private var openuuSessionTask: Task<Void, Never>?
+    private var stopSessionVDTeardownTask: Task<Void, Never>?
+    public let linkDiagnosticsCoordinator = LinkDiagnosticsCoordinator()
+    private let mobileViewportCoordinator = MobileViewportCoordinator()
+    private let hostAppLibraryCatalog = HostAppLibraryCatalog()
+
+    private var stageGraceTask: Task<Void, Never>?
+    private var appIconBase64Cache: [String: String] = [:]
+
+    private weak var appState: AppState?
+
+    public init(appState: AppState) {
+        self.appState = appState
+        for key in ["coordURL", "relayURL", "relayAuthToken", "publicFallback", "allowInsecureTls"] {
+            UserDefaults.standard.removeObject(forKey: "dingpin.openuu.\(key)")
+        }
+        refreshNetworkAddresses()
+        privacyCurtainManager.onStateChanged = { [weak self] active, message in
+            guard let self else { return }
+            self.isPrivacyCurtainActive = active
+            self.lastActionToast = message
+            self.appState?.refreshWatchListenKeepAwake()
+            self.pushOpenUUPrivacyState(messageOverride: message)
+        }
+    }
+
+    public var tailscaleAddress: String? {
+        availableAddresses.first(where: { $0.kind == .tailscale })?.ip
+    }
+
+    public var tailscaleEndpoint: String? {
+        guard let address = tailscaleAddress else { return nil }
+        let host = address.contains(":") ? "[\(address)]" : address
+        return "\(host):\(openuuPort > 0 ? openuuPort : 39481)"
+    }
+
+    public func setConnectionModes(dingPin: Bool, tailscale: Bool) {
+        guard !isStarting, dingPin != allowDingPinNetwork || tailscale != allowTailscale else { return }
+        allowDingPinNetwork = dingPin
+        allowTailscale = tailscale
+        UserDefaults.standard.set(dingPin, forKey: "dingpin.companion.allowDingPinNetwork")
+        UserDefaults.standard.set(tailscale, forKey: "dingpin.companion.allowTailscale")
+        if isRunning {
+            stop()
+            Task { await start() }
+        }
+    }
+
+    public var selectedAddress: CompanionNetworkAddress? {
+        guard !availableAddresses.isEmpty else { return nil }
+        let idx = min(max(0, selectedAddressIndex), availableAddresses.count - 1)
+        return availableAddresses[idx]
+    }
+
+    #if DEBUG
+    var localTestAPKURL: String? {
+        guard allowDingPinNetwork, isRunning, port > 0,
+              let ip = availableAddresses.first(where: { $0.kind == .lan })?.ip,
+              Self.locateAndroidAPKURL() != nil else { return nil }
+        return RemotePairURI.apkDownloadURL(host: ip, httpPort: port)
+    }
+    #endif
+
+    public var apkDownloadURLString: String? {
+        guard isRunning, port > 0, let addr = selectedAddress else { return nil }
+        return RemotePairURI.apkDownloadURL(host: addr.ip, httpPort: port)
+    }
+
+    public var openuuLinkBadge: String {
+        if !openuuLinkMode.isEmpty {
+            let tierLabel = StreamNetworkTier(rawValue: openuuLinkMode)?.label ?? openuuLinkMode
+            return openuuLinkRTTMs > 0 ? "\(tierLabel) · \(openuuLinkRTTMs)ms" : tierLabel
+        }
+        if openuuClientConnected {
+            return "QUIC 已连接"
+        }
+        return isRunning && openuuPort > 0 ? "QUIC 等待连接" : "未启动"
+    }
+
+    public var openuuPairQRString: String? { pairingURL(lanOnly: false) }
+
+    #if DEBUG
+    var localTestQR: String? { pairingURL(lanOnly: true) }
+    #endif
+
+    private func pairingURL(lanOnly: Bool) -> String? {
+        guard isRunning, openuuPort > 0 else { return nil }
+        let lan = allowDingPinNetwork ? availableAddresses.first(where: { $0.kind == .lan })?.ip : nil
+        if lanOnly && (lan == nil || openuuPin.isEmpty || pairingFingerprint.isEmpty) { return nil }
+        let tailscale = !lanOnly && allowTailscale ? tailscaleAddress : nil
+        guard tailscale != nil || (allowDingPinNetwork && (!openuuDeviceCode.isEmpty || lan != nil)) else { return nil }
+
+        var comps = URLComponents()
+        comps.scheme = "tally"
+        comps.host = "connect"
+        var items = [
+            URLQueryItem(name: "network", value: allowDingPinNetwork ? "1" : "0"),
+            URLQueryItem(name: "id", value: pairingDeviceID),
+            URLQueryItem(name: "fp", value: pairingFingerprint),
+            URLQueryItem(name: "code", value: lanOnly ? "" : openuuDeviceCode),
+            URLQueryItem(name: "pin", value: openuuPin),
+            URLQueryItem(name: "name", value: Host.current().localizedName ?? "Tally Mac"),
+            URLQueryItem(name: "port", value: "\(openuuPort)")
+        ]
+        if let lan { items.append(URLQueryItem(name: "lan", value: lan)) }
+        if let tailscale { items.append(URLQueryItem(name: "ts", value: tailscale)) }
+        if !lanOnly, let bc = appState?.cloudAccount.latestBindingCode, !bc.isEmpty {
+            items.append(URLQueryItem(name: "bc", value: bc))
+        }
+        comps.queryItems = items
+        return comps.string
+    }
+
+    public var isClientRecentlyActive: Bool {
+        if openuuClientConnected { return true }
+        guard let lastClientActivityAt else { return false }
+        return Date().timeIntervalSince(lastClientActivityAt) <= 12.0
+    }
+
+    public var statusSummaryText: String {
+        if accessPaused { return L10n.tr("remote.access.paused", default: "远控已暂停。恢复后，设备才能重新连接。") }
+        if !isRunning { return "未启动" }
+        if openuuClientConnected { return "QUIC · \(openuuLinkBadge)" }
+        if isClientRecentlyActive, let ip = lastClientIP { return "手机已连 (\(ip))" }
+        return openuuPort > 0 ? "QUIC :\(openuuPort) · 等待手机连接" : "等待手机扫码"
+    }
+
+    public func refreshNetworkAddresses() {
+        let previousIP = selectedAddress?.ip
+        let lan = CompanionNetworkInspector.discoverLocalAddresses().filter { $0.kind == .lan }
+        let tailscale = OpenUUBridge.tailscaleAddresses().map {
+            CompanionNetworkAddress(kind: .tailscale, interfaceName: "Tailscale", ip: $0)
+        }
+        let discovered = lan + tailscale
+        if availableAddresses != discovered { availableAddresses = discovered }
+        if let previousIP, let matchIdx = discovered.firstIndex(where: { $0.ip == previousIP }) {
+            selectedAddressIndex = matchIdx
+        } else {
+            selectedAddressIndex = 0
+        }
+    }
+
+    private func refreshAccessNotice() {
+        var notices: [RemoteAccessNotice] = []
+        let desktop = L10n.tr("remote.access.desktop", default: "整个桌面")
+        let unknown = L10n.tr("remote.access.unknown", default: "未知设备")
+        if openuuClientConnected {
+            let all = RemoteAccess.targets(
+                Set(sharedTargets.values),
+                focused: lastInputBundle ?? openuuActiveBundleID,
+                desktop: MultiWindowCaptureManager.fullDesktopBundleID
+            )
+            let apps = all.map { bundle in
+                if bundle == MultiWindowCaptureManager.fullDesktopBundleID { return desktop }
+                return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.localizedName ?? bundle
+            }
+            notices.append(RemoteAccessNotice(
+                device: remoteDevice.isEmpty ? unknown : remoteDevice,
+                target: apps.isEmpty ? nil : apps.joined(separator: " · "),
+                allowsControl: allowControl
+            ))
+        }
+        accessPanel.update(accessPaused ? [] : notices, privacy: isPrivacyCurtainActive) { [weak self] in
+            self?.stopRemoteAccess()
+        }
+    }
+
+    func stopRemoteAccess() {
+        accessPaused = true
+        UserDefaults.standard.set(true, forKey: "dingpin.remote.accessPaused")
+        stop()
+        rotateToken()
+        lastActionToast = statusSummaryText
+    }
+
+    func resumeRemoteAccess() async {
+        accessPaused = false
+        UserDefaults.standard.removeObject(forKey: "dingpin.remote.accessPaused")
+        await start()
+    }
+
+    public func start() async {
+        guard !accessPaused, !isRunning, !isStarting else { return }
+        guard allowDingPinNetwork || allowTailscale else {
+            errorMessage = L10n.tr("connection.no_modes", default: "Enable an available connection method.")
+            return
+        }
+        isStarting = true
+        errorMessage = nil
+        refreshNetworkAddresses()
+
+        server.setAllowsTailscale(allowTailscale)
+        server.requestHandler = { [weak self] request in
+            guard let self else {
+                return CompanionHTTPResponse.text("Unavailable", statusCode: 503, statusText: "Service Unavailable")
+            }
+            return await self.handleHTTPRequest(request)
+        }
+
+        do {
+            if allowDingPinNetwork {
+                port = try await server.start()
+                guard isStarting, !accessPaused else { stop(); return }
+            }
+            startOpenUUHost()
+            if openuuPort == 0 && port == 0 {
+                stop()
+                errorMessage = L10n.tr("settings.remote.host_failed", default: "Failed to start remote host service")
+                return
+            }
+            isRunning = true
+            isStarting = false
+            if openuuPort > 0 {
+                lastActionToast = L10n.format("settings.remote.service_started", default: "已启动高速远控服务（QUIC 端口 %d）", Int(openuuPort))
+            } else if port > 0 {
+                lastActionToast = L10n.format("settings.remote.service_started", default: "手机伴侣已启动（端口 %d）", Int(port))
+            }
+        } catch {
+            isRunning = false
+            isStarting = false
+            port = 0
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func stop() {
+        stageGraceTask?.cancel()
+        stageGraceTask = nil
+        stopOpenUUHost()
+        refreshAccessNotice()
+        privacyCurtainManager.disable(reason: .companionStopped)
+        isPrivacyCurtainActive = false
+        server.stop()
+        server.requestHandler = nil
+        isRunning = false
+        isStarting = false
+        port = 0
+        lastClientActivityAt = nil
+        lastClientIP = nil
+    }
+
+    func appLink(for pinID: UUID? = nil) -> String? {
+        let code = openuuDeviceCode.filter { $0.isASCII && $0.isNumber }
+        var items: [URLQueryItem] = []
+        if code.count == 9 { items.append(URLQueryItem(name: "code", value: code)) }
+        if let pinID { items.append(URLQueryItem(name: "pin", value: pinID.uuidString)) }
+        guard !items.isEmpty else { return nil }
+        var comps = URLComponents()
+        comps.scheme = "tally"
+        comps.host = "remote"
+        comps.queryItems = items
+        return comps.string
+    }
+
+    public func rotateToken() {
+        sessionToken = CompanionSecurityToken.generateHexToken(byteCount: 16)
+        lastClientActivityAt = nil
+        lastClientIP = nil
+        lastActionToast = "已重置会话令牌，旧手机端需重新扫码"
+    }
+
+    @discardableResult
+    public func enablePrivacyCurtainLocally(lockOnDisconnect: Bool = false) -> (ok: Bool, message: String) {
+        let excludeID: CGDirectDisplayID? = openuuVirtualDisplay.displayID != 0 ? openuuVirtualDisplay.displayID : nil
+        let res = privacyCurtainManager.enable(
+            excludingVirtualDisplayID: excludeID,
+            lockOnDisconnect: lockOnDisconnect
+        )
+        isPrivacyCurtainActive = privacyCurtainManager.isActive
+        appState?.refreshWatchListenKeepAwake()
+        pushOpenUUPrivacyState(messageOverride: res.ok ? nil : res.message)
+        lastActionToast = res.ok ? "已开启纯黑熄屏防窥（连按 3 次 Esc / ⌃⌥Esc / 动鼠标点「解除防窥」退出）" : res.message
+        return res
+    }
+
+    public func disablePrivacyCurtainLocally() {
+        privacyCurtainManager.disable(reason: .emergencyEscape)
+        isPrivacyCurtainActive = privacyCurtainManager.isActive
+        appState?.refreshWatchListenKeepAwake()
+        pushOpenUUPrivacyState()
+    }
+
+    // MARK: - HTTP Request Routing (Local Android APK download helper)
+
+    private func handleHTTPRequest(_ req: CompanionHTTPRequest) async -> CompanionHTTPResponse {
+        guard !accessPaused, isRunning else { return .text("Unavailable", statusCode: 503) }
+        if !isAllowedHostHeader(req.headers["host"]) {
+            return CompanionHTTPResponse.text("Forbidden Host", statusCode: 403, statusText: "Forbidden")
+        }
+        if req.method == "GET" && req.path == "/download/dingpin-android.apk" {
+            return handleDownloadAndroidAPK()
+        }
+        return .text("Not Found", statusCode: 404, statusText: "Not Found")
+    }
+
+    private func isAllowedHostHeader(_ rawHost: String?) -> Bool {
+        guard let rawHost, !rawHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        let cleaned = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hostWithoutPort: String
+        if let colon = cleaned.lastIndex(of: ":"), !cleaned.hasSuffix("]") {
+            let portPart = String(cleaned[cleaned.index(after: colon)...])
+            if port > 0 && UInt16(portPart) != port { return false }
+            hostWithoutPort = String(cleaned[..<colon])
+        } else {
+            hostWithoutPort = cleaned
+        }
+        if hostWithoutPort == "localhost" || hostWithoutPort == "127.0.0.1" { return true }
+        if availableAddresses.contains(where: { $0.ip.lowercased() == hostWithoutPort }) { return true }
+        return hostWithoutPort.hasSuffix(".local") || hostWithoutPort.hasSuffix(".ts.net")
+    }
+
+    private func handleDownloadAndroidAPK() -> CompanionHTTPResponse {
+        if let url = Self.locateAndroidAPKURL(),
+           let data = try? Data(contentsOf: url),
+           !data.isEmpty {
+            return CompanionHTTPResponse(
+                statusCode: 200,
+                statusText: "OK",
+                contentType: "application/vnd.android.package-archive",
+                body: data,
+                extraHeaders: ["Content-Disposition": "attachment; filename=\"Tally-Android.apk\""]
+            )
+        }
+        let hint = "这台电脑尚未提供 Android 安装包。"
+        return CompanionHTTPResponse(
+            statusCode: 404,
+            statusText: "Not Found",
+            contentType: "text/plain; charset=utf-8",
+            body: Data(hint.utf8)
+        )
+    }
+
+    private static func locateAndroidAPKURL() -> URL? {
+        var candidates: [URL] = []
+        if let envPath = ProcessInfo.processInfo.environment["DINGPIN_ANDROID_APK_PATH"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !envPath.isEmpty {
+            candidates.append(URL(fileURLWithPath: envPath))
+        }
+        if let bundleRes = Bundle.main.resourceURL?.appendingPathComponent("dingpin-android.apk") {
+            candidates.append(bundleRes)
+        }
+        if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            candidates.append(appSupport.appendingPathComponent("Tally/dingpin-android.apk"))
+        }
+        return candidates.first { FileManager.default.isReadableFile(atPath: $0.path) }
+    }
+
+    private func scheduleStageGraceCleanup() {
+        stageGraceTask?.cancel()
+        stageGraceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard let self, !Task.isCancelled, !self.openuuClientConnected else { return }
+            if self.privacyCurtainManager.isActive {
+                self.privacyCurtainManager.disable(reason: .disconnectTimeout)
+                self.isPrivacyCurtainActive = self.privacyCurtainManager.isActive
+            }
+        }
+    }
+
+    private func cachedIconBase64(forBundleID bundleID: String, pid: Int32? = nil) -> String? {
+        let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return nil }
+        if let existing = appIconBase64Cache[key] { return existing }
+        guard let image = AppIconCache.shared.icon(pid: pid, bundleID: key) else { return nil }
+        let targetPx = 48
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: targetPx,
+            pixelsHigh: targetPx,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ),
+        let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ctx
+        image.draw(
+            in: NSRect(x: 0, y: 0, width: targetPx, height: targetPx),
+            from: .zero,
+            operation: .copy,
+            fraction: 1.0
+        )
+        NSGraphicsContext.restoreGraphicsState()
+        guard let pngData = rep.representation(using: .png, properties: [:]) else { return nil }
+        let encoded = pngData.base64EncodedString()
+        appIconBase64Cache[key] = encoded
+        return encoded
+    }
+
+    // MARK: - OpenUU (MIT) QUIC / iroh Host + Tally Agent Extension Orchestration
+
+    private struct OpenUUHostStateExt: Encodable {
+        let supportsVirtualDisplay = true
+        let allowControl: Bool
+        let pins: [String] = []
+        let hostScreenLocked: Bool
+        let keepAwakeActive: Bool
+    }
+
+    private struct OpenUUPrivacyStateExt: Codable {
+        let privacyEnabled: Bool
+        let lockOnExit: Bool
+        let message: String
+    }
+
+    private struct OpenUUAdaptStateExt: Codable {
+        let pinId: String?
+        let bundleId: String
+        let profile: String
+        let useVirtualDisplay: Bool
+        let splitPaneRatio: Double?
+        let recommendedGesturePreset: String
+        let mobileStageFitActive: Bool
+        let supportsMobileStageFit: Bool
+        let adaptStatus: String?
+        let zoomSupported: Bool?
+        let recommendedSplitFocus: String?
+        let actualWindowWidth: Double?
+        let actualWindowHeight: Double?
+        let adaptReason: String?
+    }
+
+    private struct OpenUUTouchNativeFeedbackExt: Codable {
+        let windowId: UInt32
+        let snapped: Bool
+        let controlLabel: String
+        let controlRole: String
+        let normX: Float
+        let normY: Float
+        let imeFocused: Bool
+        let timestampMs: UInt64
+    }
+
+    private struct PreviewTarget: Decodable { let windowId, pid: UInt32 }
+    private struct WindowPreview: Encodable {
+        let requestId, bundleId: String
+        let windowId, pid: UInt32
+        let imageBase64: String
+    }
+
+    private func shareWindowPreviews(_ request: OpenUUDingPinExtIncoming) {
+        guard openuuClientConnected, allowControl, let bundle = openuuActiveBundleID,
+              !bundle.isEmpty, bundle != MultiWindowCaptureManager.fullDesktopBundleID,
+              request.bundleId?.caseInsensitiveCompare(bundle) == .orderedSame,
+              let id = request.requestId, UUID(uuidString: id) != nil,
+              let targets = request.previewTargets, (1...12).contains(targets.count),
+              Date().timeIntervalSince(lastPreviewRequest) > 0.5 else { return }
+        lastPreviewRequest = Date()
+        previewTask?.cancel()
+        previewTask = Task { [weak self] in
+            guard let snapshot = try? await WindowDiscovery.fetchSelectableTargets(bundleID: bundle) else { return }
+            let cache = WindowThumbnailCache()
+            for target in targets {
+                guard let self, !Task.isCancelled, self.allowControl, self.openuuClientConnected,
+                      self.openuuActiveBundleID == bundle else { return }
+                guard let window = snapshot.windows.first(where: {
+                    $0.id == target.windowId && $0.processID == pid_t(exactly: target.pid) &&
+                        $0.bundleID.caseInsensitiveCompare(bundle) == .orderedSame
+                }), !SensitivePrivacyGuard.isSensitiveWindow(
+                    bundleID: bundle,
+                    appName: window.appName,
+                    windowTitle: window.title,
+                    ocrExcerpt: ""
+                ),
+                let image = await cache.requestThumbnail(for: window, rawWindow: snapshot.rawWindowsByID[window.id]),
+                let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                let data = NSBitmapImageRep(cgImage: cg).representation(using: .jpeg, properties: [.compressionFactor: 0.54]),
+                data.count < 45_000 else { continue }
+                guard !Task.isCancelled, self.openuuClientConnected, self.allowControl,
+                      self.openuuActiveBundleID == bundle else { return }
+                let preview = WindowPreview(
+                    requestId: id,
+                    bundleId: bundle,
+                    windowId: window.id,
+                    pid: target.pid,
+                    imageBase64: data.base64EncodedString()
+                )
+                if let json = Self.encodeJSONString(preview) {
+                    _ = self.openuuBridge?.sendDingPinExt(kind: "workspace_preview", payloadJSON: json)
+                }
+            }
+        }
+    }
+
+    private struct OpenUUDingPinExtIncoming: Decodable {
+        let requestId: String?
+        let previewTargets: [PreviewTarget]?
+        let windowId: UInt32?
+        let enabled: Bool?
+        let lockOnExit: Bool?
+        let useVirtualDisplay: Bool?
+        let targetWidth: Int?
+        let targetHeight: Int?
+        let magneticSnapEnabled: Bool?
+        let bundleId: String?
+        let pid: UInt32?
+        let action: Int32?
+        let includeInstalled: Bool?
+    }
+
+    private static func encodeJSONString<T: Encodable>(_ value: T) -> String? {
+        guard let data = try? JSONEncoder().encode(value) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public func rotateOpenUUPin() {
+        let generated = openuuBridge?.generateAccessCode(strongAlphanumeric: false)
+            ?? String(format: "%06d", Int.random(in: 0...999999))
+        openuuPin = generated
+        UserDefaults.standard.set(generated, forKey: "dingpin.openuu.pin")
+        if isRunning {
+            stopOpenUUHost()
+            startOpenUUHost()
+        }
+        lastActionToast = L10n.tr("settings.remote.pin_rotated", default: "已重置远控连接密码，旧设备需重新扫码或输入新密码")
+    }
+
+    public func setDirectOnlyNoRelay(_ enabled: Bool) {
+        guard directOnlyNoRelay != enabled else { return }
+        directOnlyNoRelay = enabled
+        UserDefaults.standard.set(enabled, forKey: "dingpin.openuu.directOnlyNoRelay")
+        if isRunning {
+            startOpenUUHost()
+        }
+    }
+
+    private func startOpenUUHost() {
+        stopOpenUUHost()
+        guard allowDingPinNetwork || allowTailscale else { return }
+
+        let deviceName = Host.current().localizedName ?? "Tally Mac"
+        let bridge = OpenUUBridge(deviceName: deviceName) { [weak self] in
+            Task { @MainActor [weak self] in self?.refreshNetworkAddresses() }
+        }
+        let capManager = MultiWindowCaptureManager()
+
+        _ = bridge.setDirectOnly(directOnlyNoRelay)
+
+        capManager.virtualDisplayManager = openuuVirtualDisplay
+        dedicatedDisplayFailed = false
+        capManager.useVirtualDisplayMode = allowControl
+        capManager.dynamicResolutionEnabled = true
+
+        openuuVirtualDisplay.onDisplayIDChanged = { [weak self] dispID in
+            guard let self else { return }
+            self.openuuInjector.setVirtualDisplayID(0)
+            self.privacyCurtainManager.updateExcludedVirtualDisplay(dispID != 0 ? dispID : nil)
+        }
+
+        capManager.videoEncodeBudget = { [weak bridge] id in
+            bridge?.videoEncodeBudget(windowID: id) ?? (false, 0)
+        }
+        capManager.onEncodedFrame = { [weak bridge, weak capManager] codec, flags, winID, pts, w, h, data in
+            guard let bridge, let capManager else { return false }
+            return bridge.captureGeneration.sendIfCurrent(capManager.currentSessionGeneration, default: false) {
+                bridge.sendVideoFrame(
+                    codec: codec,
+                    flags: flags,
+                    windowID: winID,
+                    timestampUS: pts,
+                    width: w,
+                    height: h,
+                    data: data
+                )
+            }
+        }
+        capManager.onCaptureState = { [weak bridge] id, state in
+            _ = bridge?.sendDingPinExt(kind: "capture_state", payloadJSON: #"{"windowId":\#(id),"state":"\#(state)"}"#)
+        }
+        capManager.onTopologyChanged = { [weak self, weak bridge, weak capManager] items in
+            guard let self, let bridge, let capManager,
+                  self.openuuBridge === bridge,
+                  self.openuuCaptureManager === capManager,
+                  self.openuuClientConnected else { return }
+            let session = capManager.currentSessionGeneration
+            guard session == bridge.captureGeneration.current else { return }
+            var targets: [UInt32: String] = [:]
+            for item in items { targets[item.window_id] = item.bundle_id }
+            if targets != self.sharedTargets {
+                self.sharedTargets = targets
+                self.refreshAccessNotice()
+            }
+            bridge.captureGeneration.sendIfCurrent(session) {
+                bridge.sendWindowTopology(items)
+            }
+        }
+        capManager.onWindowContentInset = { [weak self] winID, inset, size in
+            self?.openuuInjector.setContentInset(for: winID, inset: inset, croppedSize: size)
+        }
+        capManager.onBackdropWindowsChanged = { [weak self, weak capManager] ids in
+            guard let self, self.openuuCaptureManager === capManager else { return }
+            self.openuuInjector.setBackdropWindows(ids)
+        }
+        capManager.onStatus = { [weak self] msg in
+            Task { @MainActor [weak self] in
+                self?.openuuStatusText = msg.replacingOccurrences(of: "openuu", with: "Tally", options: .caseInsensitive)
+            }
+        }
+
+        openuuInjector.silentMode = true
+        openuuInjector.hoverCursorSync = true
+        openuuInjector.magneticSnapEnabled = true
+        openuuInjector.onWindowLeftClickReleased = { [weak self, weak capManager] id, uptime in
+            Task { @MainActor [weak self, weak capManager] in
+                guard let self, let capManager, self.openuuCaptureManager === capManager,
+                      self.openuuClientConnected, self.allowControl, let bundleID = self.openuuActiveBundleID else { return }
+                capManager.noteMobileClick(windowID: id, bundleID: bundleID, uptime: uptime)
+            }
+        }
+        openuuInjector.onCursorKindChanged = { [weak bridge] kind in
+            bridge?.sendCursorUpdate(kind: kind)
+        }
+        openuuInjector.onSmartTouchFeedback = { [weak self, weak bridge, weak capManager] id, snapped, label, role, nx, ny, imeFocused in
+            guard let self, let capManager, self.openuuCaptureManager === capManager,
+                  self.openuuClientConnected, self.allowControl,
+                  let target = capManager.touchFeedbackTarget(windowID: id, requiresMainWindow: role == "chatComposer") else { return }
+            let ext = OpenUUTouchNativeFeedbackExt(
+                windowId: target,
+                snapped: snapped,
+                controlLabel: label,
+                controlRole: role,
+                normX: nx,
+                normY: ny,
+                imeFocused: imeFocused,
+                timestampMs: UInt64(Date().timeIntervalSince1970 * 1000)
+            )
+            if let payloadJSON = Self.encodeJSONString(ext) {
+                _ = bridge?.sendDingPinExt(kind: "touch_native_feedback", payloadJSON: payloadJSON)
+            }
+        }
+        openuuInjector.onDragOutFilesDetected = { [weak self, weak bridge] urls in
+            Task { @MainActor [weak self] in
+                guard let self, self.openuuClientConnected else { return }
+                for url in urls {
+                    bridge?.sendFileBlob(windowID: 0xFFFF_FFFE, x: 0, y: 0, fileURL: url)
+                }
+            }
+        }
+
+        openuuClipboard.isEnabled = true
+        openuuClipboard.onSendText = { [weak self, weak bridge] hash, text in
+            guard let self, self.openuuClientConnected else { return }
+            bridge?.sendClipboardText(hash: hash, text: text)
+        }
+        openuuClipboard.onSendImage = { [weak self, weak bridge] hash, mime, data in
+            guard let self, self.openuuClientConnected else { return }
+            bridge?.sendClipboardImage(hash: hash, mimeType: mime, data: data)
+        }
+
+        bridge.onStatus = { [weak self, weak bridge] msg in
+            let statusGeneration = bridge?.captureGeneration.current ?? 0
+            Task { @MainActor [weak self, weak bridge] in
+                guard let self, let bridge, self.openuuBridge === bridge, !self.accessPaused else { return }
+                if msg.hasPrefix("client connected:") {
+                    guard statusGeneration == bridge.captureGeneration.current else { return }
+                    self.openuuStatusText = msg.replacingOccurrences(of: "openuu", with: "Tally", options: .caseInsensitive)
+                    self.cancelOpenUUSessionEvents()
+                    self.openuuInjector.releaseRemoteInput()
+                    self.remoteDevice = RemoteAccess.deviceName(msg)
+                    self.lastInputBundle = nil
+                    self.openuuClientConnected = true
+                    self.refreshAccessNotice()
+                    self.openuuCaptureManager?.setSessionGeneration(statusGeneration)
+                    self.openuuCaptureManager?.setMobileFocusWindow(nil)
+                    self.mobileViewportCoordinator.cancelDisconnectRestore()
+                    self.stageGraceTask?.cancel()
+                    self.stageGraceTask = nil
+                    self.lastClientActivityAt = Date()
+                    self.appState?.wakeDisplayForRemote()
+                    self.openuuCaptureManager?.clientQuality = .default
+                    self.refreshOpenUUIdentitySnapshot()
+                    self.refreshNetworkAddresses()
+                    self.refreshOpenUUDiagState()
+                    self.openuuClipboard.start()
+                    self.openuuSleepPreventer.setEnabled(true)
+                    self.appState?.cloudAccount.isActivelyStreamingVideo = true
+                    self.openuuCaptureManager?.requestAllKeyframes()
+                    self.pushHostStatusSnapshot()
+                    self.pushAgentHooksFeed()
+                    self.pushOpenUUPrivacyState()
+                    self.pushOpenUUAppLibraryList()
+                } else if msg == "client disconnected" {
+                    guard statusGeneration == bridge.captureGeneration.current else { return }
+                    self.openuuStatusText = msg.replacingOccurrences(of: "openuu", with: "Tally", options: .caseInsensitive)
+                    self.openuuInjector.releaseRemoteInput()
+                    self.openuuClientConnected = false
+                    self.sharedTargets.removeAll()
+                    self.refreshAccessNotice()
+                    self.cancelOpenUUSessionEvents()
+                    self.openuuLinkMode = ""
+                    self.openuuLinkRTTMs = 0
+                    self.openuuActiveBundleID = nil
+                    self.lastMobileVirtualDisplaySize = nil
+                    self.refreshOpenUUDiagState()
+                    self.openuuCaptureManager?.networkTier = .lan
+                    self.openuuCaptureManager?.linkRTTMs = 0
+                    self.openuuCaptureManager?.clientQuality = .default
+                    self.openuuClipboard.stop()
+                    self.openuuSleepPreventer.setEnabled(false)
+                    self.appState?.cloudAccount.isActivelyStreamingVideo = false
+                    await self.openuuCaptureManager?.stopAll()
+                    guard self.openuuBridge === bridge,
+                          !self.openuuClientConnected,
+                          statusGeneration == bridge.captureGeneration.current else { return }
+                    self.mobileViewportCoordinator.scheduleDisconnectRestore { [weak self] in
+                        guard let self, !self.openuuClientConnected else { return }
+                        self.openuuInjector.setVirtualDisplayID(0)
+                        self.openuuVirtualDisplay.destroyVirtualDisplay()
+                        self.privacyCurtainManager.updateExcludedVirtualDisplay(nil)
+                    }
+                    self.scheduleStageGraceCleanup()
+                } else {
+                    self.openuuStatusText = msg.replacingOccurrences(of: "openuu", with: "Tally", options: .caseInsensitive)
+                }
+            }
+        }
+
+        bridge.onControlEvent = { [weak self, weak bridge] evt in
+            let eventGeneration = bridge?.captureGeneration.current ?? 0
+            Task { @MainActor [weak self, weak bridge] in
+                guard let self, let bridge, self.openuuBridge === bridge,
+                      eventGeneration == bridge.captureGeneration.current,
+                      self.openuuClientConnected, !self.accessPaused else { return }
+                switch (evt.type, evt.kind) {
+                case ("start_session", _), ("stop_session", _), ("mobile_viewport", _),
+                     ("dingpin_ext", "adapt_config"), ("dingpin_ext", "mobile_focus_window"):
+                    self.enqueueOpenUUSessionEvent(evt)
+                case ("app_action", _) where evt.action == 0:
+                    self.enqueueOpenUUSessionEvent(evt)
+                default:
+                    await self.handleOpenUUControlEvent(evt)
+                }
+            }
+        }
+
+        if pendingCloudURL.isEmpty, let cloud = appState?.cloudAccount, cloud.isAuthenticated {
+            pendingCloudURL = cloud.config.cloudURL
+            pendingCloudBearerToken = cloud.currentAccessTokenSnapshot()
+        }
+        if pendingCloudRelayToken != nil || !pendingCloudBearerToken.isEmpty {
+            _ = bridge.applyRuntimeRelayAuth(
+                pendingCloudRelayToken,
+                cloudURL: pendingCloudURL,
+                cloudBearerToken: pendingCloudBearerToken
+            )
+        }
+
+        let preferredPIN = openuuPin.trimmingCharacters(in: .whitespacesAndNewlines)
+        let startResult = bridge.startHost(preferredPIN: preferredPIN, dingPin: allowDingPinNetwork, tailscale: allowTailscale)
+            ?? bridge.startHost(port: 0, preferredPIN: preferredPIN, dingPin: allowDingPinNetwork, tailscale: allowTailscale)
+
+        guard let result = startResult else {
+            openuuPort = 0
+            openuuStatusText = L10n.tr("settings.remote.host_failed", default: "远控服务启动失败")
+            return
+        }
+
+        openuuBridge = bridge
+        openuuCaptureManager = capManager
+        if let cap = appState?.cloudAccount.currentRelayCap {
+            capManager.setEntitlementRelayCap(cap)
+        }
+        mobileViewportCoordinator.virtualDisplayIDProvider = { [weak self] in
+            self?.openuuVirtualDisplay.displayID ?? 0
+        }
+        mobileViewportCoordinator.virtualDisplayOriginalFrameProvider = { [weak self] winID in
+            self?.openuuVirtualDisplay.originalPhysicalFrame(for: CGWindowID(winID))
+        }
+        mobileViewportCoordinator.onSyncVirtualDisplayOriginalFrame = { [weak self] winID, pid, frame in
+            self?.openuuVirtualDisplay.syncOriginalPhysicalFrame(for: CGWindowID(winID), pid: pid, frame: frame)
+        }
+        openuuVirtualDisplay.restoreCrashLeftoversOnStartup()
+        mobileViewportCoordinator.restoreCrashLeftoversOnStartup()
+        mobileViewportCoordinator.onWindowFitted = { [weak self] winID in
+            self?.openuuCaptureManager?.requestKeyframe(windowID: winID)
+        }
+        refreshOpenUUDiagState()
+        openuuPort = result.boundPort
+        openuuPin = result.pin
+        UserDefaults.standard.set(result.pin, forKey: "dingpin.openuu.pin")
+        openuuStatusText = L10n.format("settings.remote.service_started", default: "已启动高速远控服务（QUIC 端口 %d）", Int(result.boundPort))
+        refreshOpenUUIdentitySnapshot()
+
+        openuuIdentityPollTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, self.openuuBridge != nil {
+                let registered = !self.openuuDeviceCode.isEmpty && !self.openuuTicket.isEmpty
+                try? await Task.sleep(for: .seconds(registered ? 30 : 3))
+                guard !Task.isCancelled else { break }
+                if self.openuuClientConnected && registered { continue }
+                self.refreshOpenUUIdentitySnapshot()
+            }
+        }
+    }
+
+    private func stopOpenUUHost() {
+        openuuClientConnected = false
+        sharedTargets.removeAll()
+        refreshAccessNotice()
+        openuuInjector.releaseRemoteInput()
+        openuuBridge?.stopHost()
+        openuuBridge?.disconnect()
+        openuuBridge = nil
+        cancelOpenUUSessionEvents()
+        stopSessionVDTeardownTask?.cancel()
+        stopSessionVDTeardownTask = nil
+        mobileViewportCoordinator.restoreAllNow(reason: "host_stop")
+        openuuIdentityPollTask?.cancel()
+        openuuIdentityPollTask = nil
+        for (_, t) in openuuPendingDropTasks { t.cancel() }
+        openuuPendingDropTasks.removeAll()
+        openuuPendingDroppedFiles.removeAll()
+
+        let cap = openuuCaptureManager
+        openuuCaptureManager = nil
+        openuuInjector.setBackdropWindows([])
+        if let cap {
+            Task { @MainActor in await cap.stopAll() }
+        }
+        openuuClipboard.stop()
+        openuuSleepPreventer.setEnabled(false)
+        appState?.cloudAccount.isActivelyStreamingVideo = false
+        openuuInjector.setVirtualDisplayID(0)
+        openuuVirtualDisplay.destroyVirtualDisplay()
+        openuuPort = 0
+        openuuLinkMode = ""
+        openuuLinkRTTMs = 0
+        openuuActiveBundleID = nil
+        openuuStatusText = "未启动"
+    }
+
+    private func refreshOpenUUIdentitySnapshot() {
+        guard let snap = openuuBridge?.getIdentitySnapshot() else { return }
+        var identityUpdated = false
+        if pairingDeviceID != snap.device_id { pairingDeviceID = snap.device_id }
+        if pairingFingerprint != snap.cert_fingerprint { pairingFingerprint = snap.cert_fingerprint }
+        if currentHostEndpointID != snap.endpoint_id {
+            currentHostEndpointID = snap.endpoint_id
+            identityUpdated = true
+        }
+        if openuuDeviceCode != snap.device_code {
+            openuuDeviceCode = snap.device_code
+            identityUpdated = true
+        }
+        if openuuFormattedCode != snap.formatted_code { openuuFormattedCode = snap.formatted_code }
+        if openuuTicket != snap.host_ticket { openuuTicket = snap.host_ticket }
+        if identityUpdated, snap.endpoint_id.count == 64 {
+            Task { @MainActor [weak self] in
+                await self?.appState?.cloudAccount.ensureHostSelfRegistered()
+            }
+        }
+    }
+
+    public var currentHostDeviceID: String { pairingDeviceID }
+    public private(set) var currentHostEndpointID: String = ""
+    private var pendingCloudURL: String = ""
+    private var pendingCloudBearerToken: String = ""
+
+    public func applyCloudAuthContext(cloudURL: String, accessToken: String) {
+        pendingCloudURL = cloudURL
+        pendingCloudBearerToken = accessToken
+        if let bridge = openuuBridge {
+            _ = bridge.applyRuntimeRelayAuth(
+                pendingCloudRelayToken,
+                cloudURL: cloudURL,
+                cloudBearerToken: accessToken
+            )
+        }
+        if !accessToken.isEmpty && currentHostEndpointID.count == 64 {
+            Task { @MainActor [weak self] in
+                await self?.appState?.cloudAccount.ensureHostSelfRegistered()
+            }
+        }
+    }
+
+    public func applyCloudRelayAuth(_ token: RelayTokenResponse?) {
+        let prevTicket = pendingCloudRelayToken?.relayAuthToken ?? ""
+        let nextTicket = token?.relayAuthToken ?? ""
+        pendingCloudRelayToken = token
+        if pendingCloudURL.isEmpty, let cloud = appState?.cloudAccount, cloud.isAuthenticated {
+            pendingCloudURL = cloud.config.cloudURL
+            pendingCloudBearerToken = cloud.currentAccessTokenSnapshot()
+        }
+        if let bridge = openuuBridge {
+            _ = bridge.applyRuntimeRelayAuth(
+                token,
+                cloudURL: pendingCloudURL,
+                cloudBearerToken: pendingCloudBearerToken
+            )
+            if prevTicket != nextTicket && !openuuClientConnected {
+                restartOpenUUHostForRelayUpdate()
+            }
+        }
+        let cap: EntitlementRelayCap? = if let token {
+            token.relayProfile == .pro ? .pro : .economy
+        } else {
+            appState?.cloudAccount.currentRelayCap
+        }
+        openuuCaptureManager?.setEntitlementRelayCap(cap)
+    }
+
+    private func restartOpenUUHostForRelayUpdate() {
+        guard isRunning, openuuBridge != nil else { return }
+        stopOpenUUHost()
+        startOpenUUHost()
+    }
+
+    public func pushHostStatusSnapshot() {
+        guard openuuClientConnected, let bridge = openuuBridge else { return }
+        let ext = OpenUUHostStateExt(
+            allowControl: allowControl,
+            hostScreenLocked: appState?.isHostScreenLocked ?? false,
+            keepAwakeActive: appState?.isKeepAwakeActive ?? false
+        )
+        if let json = Self.encodeJSONString(ext) {
+            _ = bridge.sendDingPinExt(kind: "watch_pins_snapshot", payloadJSON: json)
+        }
+    }
+
+    public func pushAgentHooksFeed() {
+        guard openuuClientConnected, let bridge = openuuBridge, let appState else { return }
+        struct AgentSessionDTO: Encodable {
+            let session_id: String
+            let agent: String
+            let agent_name: String
+            let project_name: String
+            let cwd: String
+            let phase: String
+            let headline: String
+            let detail: String
+            let updated_at_ms: Int64
+        }
+        struct FeedPayload: Encodable {
+            let sessions: [AgentSessionDTO]
+        }
+        let items = appState.agentHooks.sessions.values
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(24)
+            .map { s in
+                AgentSessionDTO(
+                    session_id: s.sessionID,
+                    agent: s.agent.rawValue,
+                    agent_name: s.agent.displayName,
+                    project_name: s.projectName,
+                    cwd: s.cwd,
+                    phase: s.phase.rawValue,
+                    headline: s.headline,
+                    detail: s.detail,
+                    updated_at_ms: Int64(s.updatedAt.timeIntervalSince1970 * 1000)
+                )
+            }
+        if let json = Self.encodeJSONString(FeedPayload(sessions: Array(items))) {
+            _ = bridge.sendDingPinExt(kind: "agent_hooks_feed", payloadJSON: json)
+        }
+    }
+
+    public func notifyMobileAgentAlert(
+        agentName: String,
+        headline: String,
+        body: String,
+        timestampMs: UInt64
+    ) {
+        guard openuuClientConnected, let bridge = openuuBridge else { return }
+        bridge.sendNotification(
+            bundleID: "app.tally.agent",
+            title: "[\(agentName)] \(headline)",
+            subtitle: "",
+            body: String(body.prefix(180)),
+            timestampMS: timestampMs
+        )
+    }
+
+    private func pushOpenUUPrivacyState(messageOverride: String? = nil) {
+        guard openuuClientConnected, let bridge = openuuBridge else { return }
+        let msg = messageOverride ?? (privacyCurtainManager.isActive ? "Mac 纯黑熄屏防窥运行中" : "Mac 防窥已关闭")
+        let ext = OpenUUPrivacyStateExt(
+            privacyEnabled: privacyCurtainManager.isActive,
+            lockOnExit: privacyCurtainManager.lockOnDisconnect,
+            message: msg
+        )
+        if let payloadJSON = Self.encodeJSONString(ext) {
+            _ = bridge.sendDingPinExt(kind: "privacy_state", payloadJSON: payloadJSON)
+        }
+    }
+
+    private var dedicatedDisplayFailed = false
+
+    private func prepareDedicatedDisplay() async {
+        let ready = await openuuVirtualDisplay.ensureVirtualDisplayReady(preferredLogicalSize: lastMobileVirtualDisplaySize)
+        guard !Task.isCancelled else { return }
+        dedicatedDisplayFailed = !ready
+        openuuCaptureManager?.useVirtualDisplayMode = ready
+        openuuInjector.setVirtualDisplayID(ready ? openuuVirtualDisplay.displayID : 0)
+        guard ready else { return }
+        privacyCurtainManager.updateExcludedVirtualDisplay(openuuVirtualDisplay.displayID)
+    }
+
+    private func pushOpenUUAdaptState() {
+        guard openuuClientConnected, let bridge = openuuBridge else { return }
+        let useVD = openuuCaptureManager?.useVirtualDisplayMode ?? false
+        if let bid = openuuActiveBundleID,
+           !bid.isEmpty,
+           bid != MultiWindowCaptureManager.fullDesktopBundleID {
+            let appName = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first?.localizedName ?? bid
+            let rec = AppMobileAdaptationEngine.recommend(
+                bundleID: bid,
+                appName: appName,
+                windowTitle: "",
+                sourceKind: .window,
+                profileOverride: nil
+            )
+            let resolvedProfile = AppContextClassifier.classify(
+                bundleID: bid,
+                appName: appName,
+                windowTitle: ""
+            ).profile
+            let targetWinID = mobileViewportCoordinator.activeTargetWindowID
+            let telemetry = targetWinID != 0 ? mobileViewportCoordinator.lastTelemetry(for: targetWinID) : nil
+            let resolvedStatus: String = {
+                if !allowControl { return ViewportAdaptStatus.readOnlyMode.rawValue }
+                if !AXIsProcessTrusted() { return ViewportAdaptStatus.permissionMissing.rawValue }
+                return telemetry?.status.rawValue ?? ViewportAdaptStatus.snugExact.rawValue
+            }()
+            let resolvedReason: String? = {
+                if !allowControl { return "只读观看模式：未移动桌面端原窗口，可在手机端使用局部聚焦查看" }
+                if !AXIsProcessTrusted() { return "宿主机未授予「辅助功能」权限，无法重排原窗口" }
+                return telemetry?.reasonText
+            }()
+            let ext = OpenUUAdaptStateExt(
+                pinId: nil,
+                bundleId: bid,
+                profile: resolvedProfile.rawValue,
+                useVirtualDisplay: useVD,
+                splitPaneRatio: rec.splitPaneRatio,
+                recommendedGesturePreset: rec.recommendedGesturePreset.rawValue,
+                mobileStageFitActive: targetWinID != 0,
+                supportsMobileStageFit: true,
+                adaptStatus: resolvedStatus,
+                zoomSupported: telemetry?.zoomSupported ?? MobileZoomBook.isZoomable(bid),
+                recommendedSplitFocus: telemetry?.recommendedSplitFocus ?? (rec.splitPaneRatio != nil ? "right_chat" : nil),
+                actualWindowWidth: telemetry?.actualWidth,
+                actualWindowHeight: telemetry?.actualHeight,
+                adaptReason: resolvedReason
+            )
+            if let payloadJSON = Self.encodeJSONString(ext) {
+                _ = bridge.sendDingPinExt(kind: "adapt_state", payloadJSON: payloadJSON)
+            }
+        } else {
+            let ext = OpenUUAdaptStateExt(
+                pinId: nil,
+                bundleId: MultiWindowCaptureManager.fullDesktopBundleID,
+                profile: AppContextProfile.generic.rawValue,
+                useVirtualDisplay: false,
+                splitPaneRatio: nil,
+                recommendedGesturePreset: CompanionGesturePreset.trackpad.rawValue,
+                mobileStageFitActive: false,
+                supportsMobileStageFit: false,
+                adaptStatus: allowControl && !AXIsProcessTrusted()
+                    ? ViewportAdaptStatus.permissionMissing.rawValue : ViewportAdaptStatus.fullDesktop.rawValue,
+                zoomSupported: false,
+                recommendedSplitFocus: nil,
+                actualWindowWidth: nil,
+                actualWindowHeight: nil,
+                adaptReason: nil
+            )
+            if let payloadJSON = Self.encodeJSONString(ext) {
+                _ = bridge.sendDingPinExt(kind: "adapt_state", payloadJSON: payloadJSON)
+            }
+        }
+    }
+
+    private func pushOpenUUAppLibraryList(includeInstalled: Bool = true) {
+        guard let bridge = openuuBridge else { return }
+        let summaries = hostAppLibraryCatalog.buildAppList(
+            includeInstalled: includeInstalled,
+            watchedFallbackApps: [],
+            zoomSummaryProvider: { [weak self] bid in
+                self?.mobileViewportCoordinator.zoomSummary(for: bid) ?? (false, 0)
+            },
+            iconProvider: { [weak self] bid, pid in
+                self?.cachedIconBase64(forBundleID: bid, pid: pid)
+            }
+        )
+        bridge.sendAppList(summaries)
+    }
+
+    private func enqueueOpenUUSessionEvent(_ event: ControlEventMessage) {
+        openuuSessionEvents.append(event)
+        guard openuuSessionTask == nil else { return }
+        openuuSessionTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let self, !self.openuuSessionEvents.isEmpty {
+                let event = self.openuuSessionEvents.removeFirst()
+                await self.handleOpenUUControlEvent(event)
+            }
+            if !Task.isCancelled { self?.openuuSessionTask = nil }
+        }
+    }
+
+    private func cancelOpenUUSessionEvents() {
+        openuuSessionTask?.cancel()
+        openuuSessionTask = nil
+        openuuSessionEvents.removeAll()
+    }
+
+    private func handleOpenUUControlEvent(_ evt: ControlEventMessage) async {
+        guard openuuClientConnected, !accessPaused, !Task.isCancelled else { return }
+        lastClientActivityAt = Date()
+
+        switch evt.type {
+        case "link_quality":
+            let modeRaw = evt.link_mode ?? "lan"
+            let rtt = evt.rtt_ms ?? 0
+            let tier = StreamNetworkTier(rawValue: modeRaw) ?? .lan
+            openuuLinkMode = modeRaw
+            openuuLinkRTTMs = rtt
+            openuuCaptureManager?.networkTier = tier
+            openuuCaptureManager?.linkRTTMs = rtt
+
+        case "stream_quality":
+            let qMode = StreamQualityMode(rawValue: evt.quality_mode ?? 0) ?? .auto
+            let hevcUnsupported = evt.hevc_unsupported ?? false
+            let cfg = ClientStreamQualityConfig(
+                mode: qMode,
+                maxLongEdge: Int(evt.max_long_edge ?? 0),
+                maxFPS: Int(evt.max_fps ?? 0),
+                maxBitrateKbps: Int(evt.max_bitrate_kbps ?? 0),
+                preferHEVC: (evt.prefer_hevc ?? false) && !hevcUnsupported,
+                hevcUnsupported: hevcUnsupported
+            )
+            openuuCaptureManager?.clientQuality = cfg
+            refreshOpenUUDiagState()
+
+        case "congestion_hint":
+            openuuCaptureManager?.handleCongestion(windowID: evt.window_id ?? 0)
+
+        case "list_apps_req":
+            pushOpenUUAppLibraryList(includeInstalled: evt.include_installed ?? true)
+
+        case "app_action":
+            guard allowControl else { return }
+            let act = evt.action ?? 0
+            let bid = evt.bundle_id ?? ""
+            let pid = evt.pid ?? 0
+            let wid = evt.window_id ?? 0
+            guard act != 2 || (openuuClientConnected && !bid.isEmpty &&
+                bid != MultiWindowCaptureManager.fullDesktopBundleID &&
+                openuuActiveBundleID?.caseInsensitiveCompare(bid) == .orderedSame) else { return }
+            _ = await hostAppLibraryCatalog.performAction(action: act, bundleID: bid, pid: pid, windowID: wid)
+            if act != 0 { try? await Task.sleep(for: .milliseconds(280)) }
+            guard !Task.isCancelled else { return }
+            pushOpenUUAppLibraryList(includeInstalled: true)
+
+        case "start_session":
+            lastInputBundle = nil
+            stopSessionVDTeardownTask?.cancel()
+            stopSessionVDTeardownTask = nil
+            let bid = evt.bundle_id ?? ""
+            guard !bid.isEmpty else { return }
+            mobileViewportCoordinator.stopViewportFitting()
+            openuuCaptureManager?.isRelocationPaused = false
+            if bid == MultiWindowCaptureManager.fullDesktopBundleID {
+                await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
+                await mobileViewportCoordinator.restoreAllNowVerified(reason: "switch_full_desktop", forceRestoreGeometry: true)
+                guard !Task.isCancelled else { return }
+                openuuActiveBundleID = MultiWindowCaptureManager.fullDesktopBundleID
+                openuuInjector.magneticSnapEnabled = false
+                pushOpenUUAdaptState()
+                await openuuCaptureManager?.addSharedApp(bundleID: bid, requestedWindowID: evt.window_id ?? 0)
+                refreshOpenUUDiagState()
+            } else {
+                openuuActiveBundleID = bid
+                openuuInjector.magneticSnapEnabled = true
+                if allowControl && openuuCaptureManager?.useVirtualDisplayMode == true {
+                    await prepareDedicatedDisplay()
+                    guard !Task.isCancelled else { return }
+                }
+                pushOpenUUAdaptState()
+                await openuuCaptureManager?.addSharedApp(bundleID: bid, requestedWindowID: evt.window_id ?? 0)
+                refreshOpenUUDiagState()
+            }
+
+        case "stop_session":
+            let winID = evt.window_id ?? 0
+            let focused = openuuCaptureManager?.mobileFocusWindowID
+            if winID == 0 || focused == nil || focused == winID {
+                openuuInjector.releaseRemoteInput()
+            }
+            if winID == 0 {
+                sharedTargets.removeAll()
+                refreshAccessNotice()
+                mobileViewportCoordinator.stopViewportFitting()
+                openuuActiveBundleID = nil
+                lastMobileVirtualDisplaySize = nil
+                await openuuCaptureManager?.stopAll()
+                await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
+                await mobileViewportCoordinator.restoreAllNowVerified(reason: "stop_session_all", forceRestoreGeometry: true)
+                guard !Task.isCancelled else { return }
+                scheduleDebouncedStopSessionVDTeardown()
+            } else {
+                await openuuCaptureManager?.stopWindow(windowID: winID)
+                await openuuVirtualDisplay.returnWindowToMainDisplay(windowID: CGWindowID(winID))
+                await mobileViewportCoordinator.restoreWindowNowVerified(winID, forceRestoreGeometry: true)
+                guard !Task.isCancelled else { return }
+                if (openuuCaptureManager?.activeStreamCount ?? 0) == 0 {
+                    scheduleDebouncedStopSessionVDTeardown()
+                }
+            }
+            refreshOpenUUDiagState()
+
+        case "mobile_viewport":
+            guard allowControl else { return }
+            let targetID = evt.target_window_id ?? 0
+            let changesWindow = evt.enabled == true && evt.force_restore_all != true
+            if changesWindow && dedicatedDisplayFailed { return }
+            if changesWindow && openuuCaptureManager?.acceptsMobileViewport(windowID: targetID) != true { return }
+            if evt.force_restore_all == true {
+                lastMobileVirtualDisplaySize = nil
+            } else if evt.enabled == true {
+                let vdSize = VirtualDisplayLayoutPolicy.preferredVirtualDisplaySize(
+                    canvasWidthPt: CGFloat(evt.canvas_width_pt ?? 0),
+                    canvasHeightPt: CGFloat(evt.canvas_height_pt ?? 0),
+                    preferredBaseWidth: evt.preferred_base_width ?? 0,
+                    deviceKind: evt.device_kind ?? "phone"
+                )
+                lastMobileVirtualDisplaySize = vdSize
+                if openuuCaptureManager?.useVirtualDisplayMode == true,
+                   openuuVirtualDisplay.isActive,
+                   let vdSize,
+                   openuuVirtualDisplay.reconfigureIfNeeded(preferredLogicalSize: vdSize) {
+                    try? await Task.sleep(for: .milliseconds(120))
+                }
+            } else {
+                lastMobileVirtualDisplaySize = nil
+            }
+            guard !Task.isCancelled else { return }
+            if changesWindow && openuuCaptureManager?.acceptsMobileViewport(windowID: targetID) != true { return }
+            await mobileViewportCoordinator.applyViewport(
+                enabled: evt.enabled ?? false,
+                canvasWidthPt: evt.canvas_width_pt ?? 0,
+                canvasHeightPt: evt.canvas_height_pt ?? 0,
+                devicePixelRatio: evt.device_pixel_ratio ?? 2.0,
+                preferredBaseWidth: evt.preferred_base_width ?? 0,
+                deviceKind: evt.device_kind ?? "phone",
+                targetWindowID: targetID,
+                fontZoomDelta: evt.font_zoom_delta ?? 0,
+                hasDefaultZoomOverride: evt.has_default_zoom_override ?? false,
+                defaultZoomSteps: evt.default_zoom_steps ?? 0,
+                heightOverflowPolicy: evt.height_overflow_policy ?? 0,
+                deferRestoreUntilDisconnect: evt.defer_restore_until_disconnect ?? false,
+                hasDisconnectGraceOverride: evt.has_disconnect_grace_override ?? false,
+                disconnectGraceSecs: evt.disconnect_grace_secs ?? 0,
+                forceRestoreAll: evt.force_restore_all ?? false
+            )
+            pushOpenUUAdaptState()
+
+        case "request_keyframe":
+            openuuCaptureManager?.requestKeyframe(windowID: evt.window_id ?? 0)
+
+        case "clipboard_sync":
+            openuuClipboard.applyRemoteClipboard(
+                hash: evt.content_hash ?? "",
+                clipKind: evt.clip_kind ?? 0,
+                text: evt.text,
+                mimeType: evt.mime_type,
+                imageBase64: evt.image_b64
+            )
+
+        case "file_drop":
+            if let path = evt.local_path, !path.isEmpty {
+                enqueueOpenUUDroppedFile(windowID: evt.window_id ?? 0, fileURL: URL(fileURLWithPath: path))
+            }
+
+        case "dingpin_ext":
+            await handleOpenUUDingPinExtension(kind: evt.kind ?? "", payloadJSON: evt.payload_json ?? "{}")
+
+        default:
+            guard allowControl else { return }
+            if let id = evt.window_id, let bundle = sharedTargets[id], bundle != lastInputBundle {
+                lastInputBundle = bundle
+                refreshAccessNotice()
+            }
+            openuuInjector.handleControlEvent(evt)
+        }
+    }
+
+    private func handleOpenUUDingPinExtension(kind: String, payloadJSON: String) async {
+        let incoming = (payloadJSON.data(using: .utf8)).flatMap {
+            try? JSONDecoder().decode(OpenUUDingPinExtIncoming.self, from: $0)
+        }
+
+        switch kind {
+        case "watch_request_snapshot":
+            appState?.wakeDisplayForRemote()
+            pushHostStatusSnapshot()
+            pushAgentHooksFeed()
+            pushOpenUUPrivacyState()
+
+        case "workspace_previews":
+            if let incoming { shareWindowPreviews(incoming) }
+
+        case "request_app_library":
+            pushOpenUUAppLibraryList(includeInstalled: incoming?.includeInstalled ?? true)
+
+        case "app_library_action", "workspace_close_window":
+            guard allowControl, let act = incoming?.action,
+                  kind != "workspace_close_window" || act == 2 else { return }
+            let bid = incoming?.bundleId ?? ""
+            let pid = incoming?.pid ?? 0
+            let wid = incoming?.windowId ?? 0
+            guard act != 2 || (openuuClientConnected && !bid.isEmpty &&
+                bid != MultiWindowCaptureManager.fullDesktopBundleID &&
+                openuuActiveBundleID?.caseInsensitiveCompare(bid) == .orderedSame) else { return }
+            _ = await hostAppLibraryCatalog.performAction(action: act, bundleID: bid, pid: pid, windowID: wid)
+            try? await Task.sleep(for: .milliseconds(280))
+            pushOpenUUAppLibraryList(includeInstalled: true)
+
+        case "agent_voice_reply":
+            if let data = payloadJSON.data(using: .utf8),
+               let reply = try? JSONDecoder().decode(AgentVoiceReplyPayload.self, from: data) {
+                _ = appState?.agentHooks.receiveMobileVoiceDraftReply(reply)
+                pushAgentHooksFeed()
+            }
+
+        case "request_agent_hooks_feed":
+            pushAgentHooksFeed()
+
+        case "privacy_toggle":
+            guard allowControl else {
+                pushOpenUUPrivacyState(messageOverride: "当前为只读观看模式")
+                return
+            }
+            let wantEnabled = incoming?.enabled ?? !privacyCurtainManager.isActive
+            let lockOnExit = incoming?.lockOnExit ?? true
+            if wantEnabled {
+                let excludeID: CGDirectDisplayID? = openuuVirtualDisplay.displayID != 0 ? openuuVirtualDisplay.displayID : nil
+                let res = privacyCurtainManager.enable(
+                    excludingVirtualDisplayID: excludeID,
+                    lockOnDisconnect: lockOnExit
+                )
+                isPrivacyCurtainActive = privacyCurtainManager.isActive
+                if !res.ok {
+                    pushOpenUUPrivacyState(messageOverride: res.message)
+                }
+            } else {
+                privacyCurtainManager.disable(reason: .explicitToggleOff)
+                isPrivacyCurtainActive = privacyCurtainManager.isActive
+            }
+            appState?.refreshWatchListenKeepAwake()
+
+        case "wake_display":
+            appState?.wakeDisplayForRemote()
+            pushHostStatusSnapshot()
+            pushOpenUUPrivacyState()
+            lastActionToast = "已响应手机熄屏唤醒请求"
+
+        case "keep_awake_toggle":
+            guard allowControl else {
+                pushOpenUUPrivacyState(messageOverride: "当前为只读观看模式")
+                return
+            }
+            let wantKeepAwake = incoming?.enabled ?? !(appState?.persisted.manualKeepAwakeEnabled ?? false)
+            appState?.setManualKeepAwake(wantKeepAwake)
+            pushHostStatusSnapshot()
+            lastActionToast = wantKeepAwake ? "已开启 Mac 常亮防锁屏" : "已恢复系统默认休眠策略"
+
+        case "adapt_config":
+            guard allowControl else { return }
+            let wantVD = incoming?.useVirtualDisplay ?? !(openuuCaptureManager?.useVirtualDisplayMode ?? false)
+            if !dedicatedDisplayFailed, openuuCaptureManager?.useVirtualDisplayMode == wantVD,
+               openuuVirtualDisplay.isActive == wantVD { return }
+            dedicatedDisplayFailed = false
+            openuuCaptureManager?.useVirtualDisplayMode = wantVD
+            openuuCaptureManager?.isRelocationPaused = false
+            if wantVD {
+                stopSessionVDTeardownTask?.cancel()
+                stopSessionVDTeardownTask = nil
+                await prepareDedicatedDisplay()
+                guard !Task.isCancelled else { return }
+            } else {
+                await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
+                guard !Task.isCancelled else { return }
+                openuuInjector.setVirtualDisplayID(0)
+                openuuVirtualDisplay.destroyVirtualDisplay()
+                privacyCurtainManager.updateExcludedVirtualDisplay(nil)
+                await mobileViewportCoordinator.restoreAllNowVerified(reason: "vd_toggle_off", forceRestoreGeometry: true)
+            }
+            guard !Task.isCancelled else { return }
+            await openuuCaptureManager?.syncNow()
+            guard !Task.isCancelled else { return }
+            await openuuCaptureManager?.restartNormalEnginesForDisplayMove()
+            if !dedicatedDisplayFailed { await mobileViewportCoordinator.refitActiveWindowForDisplayChange() }
+            pushOpenUUAdaptState()
+
+        case "mobile_focus_window":
+            if let id = incoming?.windowId {
+                if (openuuCaptureManager?.mobileFocusWindowID ?? 0) != id {
+                    openuuInjector.releaseRemoteInput()
+                }
+                openuuCaptureManager?.setMobileFocusWindow(id)
+                pushOpenUUAdaptState()
+            }
+
+        case "restore_all_windows":
+            await restoreAllRemoteHostWindows()
+            pushOpenUUAdaptState()
+
+        case "mobile_stage_fit":
+            guard allowControl else { return }
+            let wantFit = incoming?.enabled ?? (mobileViewportCoordinator.activeTargetWindowID == 0)
+            if wantFit {
+                let reqW = CGFloat(max(360, min(680, incoming?.targetWidth ?? 430)))
+                let reqH = CGFloat(max(620, min(1100, incoming?.targetHeight ?? 840)))
+                if let resolvedWinID = incoming?.windowId, resolvedWinID != 0 {
+                    await mobileViewportCoordinator.fitLegacyStageRect(windowID: resolvedWinID, width: reqW, height: reqH)
+                }
+            } else {
+                mobileViewportCoordinator.restoreAllNow(reason: "legacy_stage_fit_off")
+            }
+            pushOpenUUAdaptState()
+
+        case "exit_fullscreen_for_snug":
+            guard allowControl else { return }
+            let targetWinID = incoming?.windowId ?? mobileViewportCoordinator.activeTargetWindowID
+            if targetWinID != 0 {
+                _ = await mobileViewportCoordinator.exitFullscreenIfRequested(windowID: targetWinID)
+            }
+            pushOpenUUAdaptState()
+
+        case "touch_native_config":
+            guard allowControl else { return }
+            openuuInjector.magneticSnapEnabled = incoming?.magneticSnapEnabled ?? true
+
+        default:
+            break
+        }
+    }
+
+    private func enqueueOpenUUDroppedFile(windowID: UInt32, fileURL: URL) {
+        openuuPendingDroppedFiles[windowID, default: []].append(fileURL)
+        openuuPendingDropTasks[windowID]?.cancel()
+        openuuPendingDropTasks[windowID] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(140))
+            guard let self, !Task.isCancelled else { return }
+            self.openuuPendingDropTasks.removeValue(forKey: windowID)
+            guard let urls = self.openuuPendingDroppedFiles.removeValue(forKey: windowID), !urls.isEmpty else { return }
+            if windowID == 0 {
+                self.openuuClipboard.applyRemoteClipboardFiles(urls)
+            } else {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.writeObjects(urls as [NSURL])
+                self.openuuClipboard.ignoreCurrentPasteboardChange(forFiles: urls)
+                self.openuuInjector.pasteDroppedFiles(windowID: CGWindowID(windowID), fileURLs: urls)
+                self.lastActionToast = "已将 \(urls.count) 个文件注入远控窗口"
+            }
+        }
+    }
+
+    public func restoreAllRemoteHostWindows() async {
+        let virtualResult = await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
+        let viewportResult = await mobileViewportCoordinator.restoreAllNowVerified(reason: "manual_restore", forceRestoreGeometry: true)
+        let result = virtualResult.merging(viewportResult)
+        if result.ledgerUnavailable {
+            lastActionToast = L10n.tr("remote.restore_ledger_unavailable", default: "Some saved window positions could not be read.")
+        } else if result.restored.isEmpty && result.pending.isEmpty {
+            lastActionToast = L10n.tr("remote.restore_none", default: "No windows to restore.")
+        } else if result.pending.isEmpty {
+            lastActionToast = L10n.format("remote.restore_done", default: "Windows restored: %d.", result.restored.count)
+        } else {
+            lastActionToast = L10n.format(
+                "remote.restore_partial",
+                default: "Windows restored: %d. Still pending: %d.",
+                result.restored.count,
+                result.pending.count
+            )
+        }
+    }
+
+    private func scheduleDebouncedStopSessionVDTeardown() {
+        stopSessionVDTeardownTask?.cancel()
+        stopSessionVDTeardownTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled, let self else { return }
+            guard (self.openuuCaptureManager?.activeStreamCount ?? 0) == 0 else { return }
+            await self.openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
+            guard !Task.isCancelled, (self.openuuCaptureManager?.activeStreamCount ?? 0) == 0 else { return }
+            self.openuuInjector.setVirtualDisplayID(0)
+            self.openuuVirtualDisplay.destroyVirtualDisplay()
+            self.privacyCurtainManager.updateExcludedVirtualDisplay(nil)
+        }
+    }
+
+    func remoteDisplayDidSleep() {
+        guard openuuClientConnected else { return }
+        openuuCaptureManager?.displayDidSleep()
+    }
+
+    func remoteDisplayDidWake() {
+        guard openuuClientConnected else { return }
+        openuuCaptureManager?.displayDidWake()
+    }
+
+    public func refreshOpenUUDiagState() {
+        openuuBridge?.updateHostDiagState(
+            activeStreams: UInt32(openuuCaptureManager?.activeStreamCount ?? 0),
+            targetFPS: UInt32(openuuCaptureManager?.targetFPS ?? 45),
+            dynamicResolutionEnabled: openuuCaptureManager?.dynamicResolutionEnabled ?? true,
+            hasScreenPermission: CGPreflightScreenCaptureAccess(),
+            hasInputPermission: AXIsProcessTrusted()
+        )
+    }
+
+    public func runActiveLinkDiagnosis() {
+        refreshOpenUUDiagState()
+        linkDiagnosticsCoordinator.runActiveSessionDiagnosis(bridge: openuuBridge)
+    }
+
+    public func runTargetLinkDiagnosis(target: String, pin: String) {
+        linkDiagnosticsCoordinator.runTargetDiagnosis(bridge: openuuBridge, target: target, pin: pin)
+    }
+
+    public func cancelLinkDiagnosis() {
+        linkDiagnosticsCoordinator.cancel(bridge: openuuBridge)
+    }
+
+    public func copyDiagDirectRules() {
+        linkDiagnosticsCoordinator.copyDirectRules(coordURL: "", relayURL: "", enablePublicFallback: false)
+    }
+
+    public func copyDiagProxyAIPrompt() {
+        linkDiagnosticsCoordinator.copyProxyAIPrompt(coordURL: "", relayURL: "", enablePublicFallback: false)
+    }
+
+    public func copyDiagRouterAIPrompt() {
+        linkDiagnosticsCoordinator.copyRouterAIPrompt()
+    }
+
+    public func copyDiagFullReport() {
+        let label = linkDiagnosticsCoordinator.activeTargetKey == "__live_session__"
+            ? L10n.tr("diag.live_session_tag", default: "Connected · Live Check")
+            : linkDiagnosticsCoordinator.activeTargetKey
+        linkDiagnosticsCoordinator.copyFullReport(targetLabel: label)
+    }
+}

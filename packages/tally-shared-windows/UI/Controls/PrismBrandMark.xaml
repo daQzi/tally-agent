@@ -1,0 +1,5 @@
+<UserControl x:Class="DingPin.Windows.UI.Controls.PrismBrandMark"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Image Source="pack://application:,,,/Tally.Shared;component/Resources/Tally.png" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="Tally" />
+</UserControl>

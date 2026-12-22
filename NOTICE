@@ -11,15 +11,7 @@ whose license texts are retained in THIRD_PARTY_LICENSES/:
    Copyright (c) 2026 onekb — MIT License
    See THIRD_PARTY_LICENSES/OPENUU_LICENSE
 
-2. Pi Coding Agent Runtime (@mariozechner/pi-coding-agent)
-   Copyright (c) 2026 Earendil Inc. — MIT License
-   See THIRD_PARTY_LICENSES/PI_LICENSE
-
-3. Node.js Runtime
-   Copyright Node.js contributors. All rights reserved. — MIT License
-   See THIRD_PARTY_LICENSES/NODE_LICENSE
-
-4. Lucide Icons (and Feather Icons derivations)
+2. Lucide Icons (and Feather Icons derivations)
    Copyright (c) 2026 Lucide Icons and Contributors — ISC License
    Copyright (c) 2013-present Cole Bemis — MIT License
    See THIRD_PARTY_LICENSES/LUCIDE_LICENSE

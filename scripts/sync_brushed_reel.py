@@ -64,15 +64,15 @@ def generate(spec: dict, language: str) -> str:
             scales[key] = value
     result = [f"// {HEADER}"]
     if language == "swift":
-        result += ["import SwiftUI", "", "enum BrushedReelTokens {", "    struct Palette {"]
-        result += [f"        let {name}: Color" for name, _ in colors]
+        result += ["import SwiftUI", "", "public enum BrushedReelTokens {", "    public struct Palette: Sendable {"]
+        result += [f"        public let {name}: Color" for name, _ in colors]
         result += ["    }", ""]
         for mode, palette in appearance.items():
-            result += [f"    static let {mode} = Palette("]
+            result += [f"    public static let {mode} = Palette("]
             result += [f"        {name}: {native_color(palette[name], language)}{',' if i < len(colors) - 1 else ''}"
                        for i, (name, _) in enumerate(colors)]
             result += ["    )", ""]
-        result += [f"    static let {name}: {'Int' if name.endswith('Ms') else 'CGFloat'} = {value}"
+        result += [f"    public static let {name}: {'Int' if name.endswith('Ms') else 'CGFloat'} = {value}"
                    for name, value in scales.items()]
         result += [
             "",
@@ -99,16 +99,16 @@ def generate(spec: dict, language: str) -> str:
         result += [f"    const val {name} = {value}{'f' if isinstance(value, float) else ''}" for name, value in scales.items()]
         result += ["}"]
     else:
-        result += ["using System.Windows.Media;", "", "namespace DingPin.Windows.Services;", "", "internal static class BrushedReelTokens",
-                   "{", "    internal sealed record Palette("]
+        result += ["using System.Windows.Media;", "", "namespace DingPin.Windows.Services;", "", "public static class BrushedReelTokens",
+                   "{", "    public sealed record Palette("]
         result += [f"        Color {title_case(name)}{',' if i < len(colors) - 1 else ');'}"
                    for i, (name, _) in enumerate(colors)]
         for mode, palette in appearance.items():
-            result += ["", f"    internal static readonly Palette {title_case(mode)} = new("]
+            result += ["", f"    public static readonly Palette {title_case(mode)} = new("]
             result += [f"        {native_color(palette[name], language)}{',' if i < len(colors) - 1 else ');'}"
                        for i, (name, _) in enumerate(colors)]
         result += [""]
-        result += [f"    internal const {'double' if isinstance(value, float) else 'int'} {title_case(name)} = {value};"
+        result += [f"    public const {'double' if isinstance(value, float) else 'int'} {title_case(name)} = {value};"
                    for name, value in scales.items()]
         result += ["}"]
     return "\n".join(result) + "\n"
@@ -119,10 +119,10 @@ def main() -> int:
     check = parser.parse_args().check
     spec = json.loads(TOKENS.read_text(encoding="utf-8"))
     targets = {
-        "apps/macos/Sources/DingPin/UI/BrushedReelTokens.swift": "swift",
-        "apps/ios/Sources/Core/BrushedReelTokens.swift": "swift",
-        "apps/android/app/src/main/java/app/dingpin/remote/ui/theme/BrushedReelTokens.kt": "kt",
-        "apps/windows/Services/BrushedReelTokens.cs": "cs",
+        "packages/tally-shared-apple/Sources/TallySharedUI/BrushedReelTokens.swift": "swift",
+        "products/tally-agent/ios/Sources/Core/BrushedReelTokens.swift": "swift",
+        "products/tally-agent/android/app/src/main/java/app/dingpin/remote/ui/theme/BrushedReelTokens.kt": "kt",
+        "packages/tally-shared-windows/Services/BrushedReelTokens.cs": "cs",
     }
     stale = []
     for relative_path, language in targets.items():

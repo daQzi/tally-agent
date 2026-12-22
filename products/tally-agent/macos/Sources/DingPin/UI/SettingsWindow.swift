@@ -1,0 +1,1133 @@
+import TallySharedUI
+import AppKit
+import DingPinCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+public enum SettingsSection: String, CaseIterable, Identifiable {
+    case account
+    case general
+    case watchAndListen
+    case phoneRemote
+    case about
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .account: return "账号与会员"
+        case .general: return L10n.tr("settings.section.general", default: "通用")
+        case .watchAndListen: return "胶囊与提醒"
+        case .phoneRemote: return L10n.tr("settings.section.phone_remote", default: "手机远控")
+        case .about: return L10n.tr("update.about_title", default: "About & Updates")
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .account: return "person.crop.circle"
+        case .general: return "gearshape"
+        case .watchAndListen: return "bell.badge"
+        case .phoneRemote: return "iphone"
+        case .about: return "info.circle"
+        }
+    }
+}
+
+struct SettingsRootView: View {
+    @Bindable var appState: AppState
+    @Binding var selectedSection: SettingsSection
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: PrismPalette {
+        ThemeManager.shared.resolvedPalette(for: colorScheme)
+    }
+
+    var body: some View {
+        let _ = appState.persisted.visualTheme
+        let _ = appState.persisted.appearanceMode
+        let _ = appState.languageRevision
+
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    let visibleSections = SettingsSection.allCases.filter {
+                        $0 != .account || appState.cloudAccount.isFeatureEnabled
+                    }
+                    ForEach(visibleSections) { section in
+                        let selected = selectedSection == section
+                        Button {
+                            selectedSection = section
+                        } label: {
+                            Label(section.title, systemImage: section.symbol)
+                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? palette.homeAccentInk : palette.homeInk)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 6.5)
+                                .background(
+                                    Capsule()
+                                        .fill(selected ? palette.homeAccent : palette.homeSurface)
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(selected ? Color.clear : palette.homeBorder, lineWidth: 0.6)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 22)
+                .padding(.vertical, 11)
+            }
+            .background(palette.homeTopbar)
+
+            Rectangle()
+                .fill(palette.homeBorder)
+                .frame(height: 1)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    switch selectedSection {
+                    case .account:
+                        AccountSettingsView(appState: appState, palette: palette)
+                    case .general:
+                        GeneralSettingsView(appState: appState, palette: palette)
+                    case .watchAndListen:
+                        WatchAndListenSettingsView(appState: appState, palette: palette)
+                    case .phoneRemote:
+                        PhoneRemoteSettingsView(appState: appState, palette: palette)
+                    case .about:
+                        AboutUpdateSettingsView(appState: appState, palette: palette) {
+                            selectedSection = .phoneRemote
+                        }
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: 760, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(palette.homeBackground)
+        }
+        .background(palette.homeBackground)
+        .foregroundStyle(palette.homeInk)
+    }
+}
+
+// MARK: - 1. 通用
+
+private struct GeneralSettingsView: View {
+    @Bindable var appState: AppState
+    let palette: PrismPalette
+
+    @State private var recordingAction: HotkeyAction?
+    @State private var localMonitor: Any?
+    @State private var hasScreenPermission = CGPreflightScreenCaptureAccess()
+    @State private var passthroughStatus = PassthroughPermissionStatus(
+        accessibilityTrusted: false,
+        postEventPreflight: false
+    )
+    @State private var showAdvanced = false
+    @State private var resetFeedback: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            SettingsCardGroup(
+                title: L10n.tr("settings.general.appearance_card", default: "外观与运行方式"),
+                palette: palette
+            ) {
+                SettingsIconRow(
+                    symbol: "circle.lefthalf.filled",
+                    title: L10n.tr("theme.title", default: "应用外观"),
+                    subtitle: L10n.tr("theme.subtitle", default: "跟随系统或固定浅色 / 深色工作台界面"),
+                    palette: palette
+                ) {
+                    Picker("", selection: Binding(
+                        get: { appState.persisted.appearanceMode },
+                        set: { appState.setAppearanceMode($0) }
+                    )) {
+                        ForEach(AppAppearanceMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 196)
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsIconRow(
+                    symbol: "globe",
+                    title: L10n.tr("lang.title", default: "界面语言"),
+                    subtitle: L10n.tr("lang.subtitle", default: "默认跟随系统语言，也可手动指定显示语言"),
+                    palette: palette
+                ) {
+                    Picker("", selection: Binding(
+                        get: { appState.persisted.appLanguage },
+                        set: { appState.setAppLanguage($0) }
+                    )) {
+                        ForEach(AppLanguage.allCases) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 196)
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsIconRow(
+                    symbol: "power",
+                    title: L10n.tr("settings.general.launch_login", default: "登录 macOS 时自动启动"),
+                    subtitle: L10n.tr("settings.general.launch_login_sub", default: "开机后静默托管在顶部菜单栏并常驻胶囊"),
+                    palette: palette
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.launchAtLogin },
+                        set: { appState.setLaunchAtLogin($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(palette.homeSwitchAccent)
+                }
+
+                if appState.loginItemStatus == .requiresApproval {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                        Text(L10n.tr("settings.general.launch_approval_hint", default: "需要在「系统设置 → 登录项」中手动允许后生效"))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.homeMuted)
+                        Spacer()
+                        Button(L10n.tr("settings.general.open_login_items", default: "打开登录项设置")) {
+                            appState.openLoginItemsSettings()
+                        }
+                        .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsIconRow(
+                    symbol: "eye.slash",
+                    title: L10n.tr("settings.general.stealth", default: "共享屏幕时隐身"),
+                    subtitle: L10n.tr("settings.general.stealth_sub", default: "在腾讯会议、飞书、Zoom 共享屏幕时隐藏胶囊与提词面板"),
+                    palette: palette
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.isStealthEnabled },
+                        set: { newVal in
+                            if newVal != appState.isStealthEnabled {
+                                appState.toggleStealth()
+                            }
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(palette.homeSwitchAccent)
+                }
+            }
+
+            SettingsCardGroup(
+                title: L10n.tr("settings.general.permissions_card", default: "系统权限与全局快捷键"),
+                palette: palette
+            ) {
+                if !hasScreenPermission || !passthroughStatus.isFullyVerified {
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text("核心权限尚未全部开启（屏幕录制 + 辅助功能）")
+                            .font(.system(size: 12, weight: .medium))
+                        Spacer()
+                        Button("一键打开双权限引导") {
+                            appState.showStartupCorePermissionGuideIfNeeded(force: true)
+                        }
+                        .buttonStyle(DingPinButtonStyle(.primary, size: .compact, palette: palette))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color.orange.opacity(0.08))
+
+                    SettingsRowDivider(palette: palette)
+                }
+
+                permissionStatusRow("屏幕录制（手机远控画面传输时需要）", granted: hasScreenPermission) {
+                    appState.presentPermissionGuide(for: .pin)
+                }
+                SettingsRowDivider(palette: palette)
+                permissionStatusRow("辅助功能（手机远控操控与跳回窗口）", granted: passthroughStatus.isFullyVerified) {
+                    appState.presentPermissionGuide(for: .accessibility)
+                }
+
+                ForEach(HotkeyAction.activeShortcutCases) { action in
+                    SettingsRowDivider(palette: palette)
+                    let binding = appState.hotkeyBindings[action] ?? HotkeySpec.defaultBindings[action]!
+                    HStack {
+                        Text(action.displayTitle)
+                            .font(.system(size: 12.5, weight: .medium))
+                        Spacer()
+                        Button(recordingAction == action ? "按下新快捷键…" : (binding.isEnabled ? binding.displayString : "未设置")) {
+                            beginRecording(action)
+                        }
+                        .buttonStyle(DingPinButtonStyle(recordingAction == action ? .primary : .secondary, size: .compact, palette: palette))
+
+                        Button("清除") {
+                            appState.clearHotkey(action)
+                        }
+                        .buttonStyle(DingPinButtonStyle(.subtle, size: .compact, palette: palette))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8.5)
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                HStack {
+                    Button("恢复默认快捷键") {
+                        appState.resetDefaultHotkeys()
+                    }
+                    .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+        }
+        .onAppear {
+            refreshPermissionStates()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshPermissionStates()
+        }
+        .onDisappear {
+            stopRecording()
+        }
+    }
+
+    private func permissionStatusRow(_ title: String, granted: Bool, onFix: @escaping () -> Void) -> some View {
+        HStack {
+            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .foregroundStyle(granted ? Color.green : Color.orange)
+            Text(title)
+                .font(.system(size: 12.5))
+            Spacer()
+            Button(granted ? "已授权" : "引导授权", action: onFix)
+                .buttonStyle(DingPinButtonStyle(granted ? .subtle : .secondary, size: .compact, palette: palette))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8.5)
+    }
+
+    private func refreshPermissionStates() {
+        hasScreenPermission = appState.hasScreenRecordingPermission()
+        passthroughStatus = appState.passthroughPermissionStatus()
+    }
+
+    private func beginRecording(_ action: HotkeyAction) {
+        stopRecording()
+        recordingAction = action
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 {
+                stopRecording()
+                return nil
+            }
+            var carbonMods: UInt32 = 0
+            if event.modifierFlags.contains(.control) { carbonMods |= HotkeyBinding.CarbonModifier.control }
+            if event.modifierFlags.contains(.option) { carbonMods |= HotkeyBinding.CarbonModifier.option }
+            if event.modifierFlags.contains(.shift) { carbonMods |= HotkeyBinding.CarbonModifier.shift }
+            if event.modifierFlags.contains(.command) { carbonMods |= HotkeyBinding.CarbonModifier.command }
+            guard carbonMods != 0 else { return nil }
+            appState.updateHotkey(action, keyCode: UInt32(event.keyCode), carbonModifiers: carbonMods)
+            stopRecording()
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        recordingAction = nil
+        if let monitor = localMonitor {
+            NSEvent.removeMonitor(monitor)
+            localMonitor = nil
+        }
+    }
+}
+
+private struct AboutUpdateSettingsView: View {
+    @Bindable var appState: AppState
+    let palette: PrismPalette
+    let openDiagnostics: () -> Void
+    @State private var versionClicks = 0
+    @State private var lastVersionClick: ContinuousClock.Instant?
+    @State private var showOperations = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsCardGroup(
+                title: L10n.tr("update.about_title", default: "About & Updates"),
+                palette: palette
+            ) {
+                HStack(spacing: 14) {
+                    TallyLogo().frame(width: 68, height: 68)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Tally").font(.title2.weight(.light))
+                        Text(L10n.tr("app.tagline", default: "给重要窗口，装一盏哨灯。"))
+                        Text(L10n.tr("app.story", default: "Tally Light 是演播室摄像机上的直播指示灯。"))
+                            .foregroundStyle(palette.homeMuted).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.padding(14)
+                SettingsRowDivider(palette: palette)
+                let currentVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+
+                SettingsIconRow(
+                    symbol: "arrow.triangle.2.circlepath.circle",
+                    title: L10n.tr("update.section_title", default: "Software Updates"),
+                    palette: palette
+                ) {
+                    Button(L10n.format("update.current_version", default: "Current Version: v%@", currentVer)) {
+                        let now = ContinuousClock().now
+                        if let lastVersionClick, lastVersionClick.duration(to: now) >= .seconds(2) {
+                            versionClicks = 0
+                        }
+                        lastVersionClick = now
+                        versionClicks += 1
+                        if versionClicks == 10 {
+                            versionClicks = 0
+                            showOperations = true
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(palette.homeMuted)
+
+                    Button(
+                        appState.isCheckingForUpdates
+                            ? L10n.tr("update.checking", default: "Checking for updates…")
+                            : L10n.tr("update.check_button", default: "Check for Updates")
+                    ) {
+                        appState.checkForUpdatesNow()
+                    }
+                    .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+                    .disabled(appState.isCheckingForUpdates)
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsIconRow(
+                    symbol: "shippingbox",
+                    title: L10n.tr("update.channel_title", default: "Update Channel"),
+                    palette: palette
+                ) {
+                    Picker("", selection: Binding(
+                        get: { appState.persisted.updateChannel },
+                        set: { appState.setUpdateChannel($0) }
+                    )) {
+                        Text(L10n.tr("update.channel_stable", default: "Stable")).tag("stable")
+                        Text(L10n.tr("update.channel_beta", default: "Beta (Prerelease)")).tag("beta")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 220)
+                }
+
+                if let outcome = appState.updateCheckOutcome {
+                    SettingsRowDivider(palette: palette)
+                    HStack(spacing: 10) {
+                        switch outcome {
+                        case .upToDate(let current):
+                            Label(
+                                L10n.format("update.up_to_date", default: "Up to date (v%@)", current),
+                                systemImage: "checkmark.circle.fill"
+                            )
+                            .font(.system(size: 12))
+                            .foregroundStyle(.green)
+                        case .updateAvailable(let item):
+                            Label(
+                                L10n.format("update.available", default: "New version available: %@", "v\(item.shortVersion)"),
+                                systemImage: "arrow.down.circle.fill"
+                            )
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.updateAmber)
+                            Spacer()
+                            Button(L10n.tr("update.ignore_version", default: "Skip This Version")) {
+                                appState.ignoreCurrentUpdateVersion()
+                            }
+                            .buttonStyle(DingPinButtonStyle(.subtle, size: .compact, palette: palette))
+                            Button(L10n.tr("update.download_install", default: "Download & Install")) {
+                                appState.installAvailableUpdate()
+                            }
+                            .buttonStyle(DingPinButtonStyle(.primary, size: .compact, palette: palette))
+                        case .failed(let message):
+                            Text(L10n.tr(message, default: "Could not check for updates."))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.orange)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                }
+            }
+            if appState.updateInstallFailed {
+                Text(L10n.tr("update.install_failed", default: "Could not open the installer."))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .sheet(isPresented: $showOperations) {
+            NetworkOperationsSheet(
+                exportLog: appState.exportDiagnosticLog,
+                openDiagnostics: {
+                    showOperations = false
+                    openDiagnostics()
+                }
+            )
+        }
+    }
+}
+
+private struct NetworkOperationsSheet: View {
+    let exportLog: () -> String
+    let openDiagnostics: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = NetworkOperationsSettings.load()
+    @State private var result: Int32?
+    @State private var checking = false
+    @State private var message: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(L10n.tr("ops.network.title", default: "Operations & Diagnostics"))
+                .font(.title3.weight(.semibold))
+
+            Form {
+                TextField(L10n.tr("ops.network.coord", default: "Device lookup URL"), text: $draft.coord_url)
+                TextField(L10n.tr("ops.network.relay", default: "Relay URL"), text: $draft.relay_url)
+                SecureField(L10n.tr("ops.network.token", default: "Relay token (optional)"), text: $draft.relay_auth_token)
+            }
+
+            HStack {
+                Button(L10n.tr("ops.network.restore", default: "Restore defaults")) { draft = .defaults }
+                Spacer()
+                Button(L10n.tr("ops.network.test", default: "Check connectivity")) { checkConnectivity() }
+                    .disabled(checking)
+                if checking { ProgressView().controlSize(.small) }
+            }
+            if let result {
+                LabeledContent(L10n.tr("ops.network.coord", default: "Device lookup URL"), value: status(result & 1 != 0))
+                LabeledContent(L10n.tr("ops.network.relay", default: "Relay URL"), value: status(result & 2 != 0))
+            }
+            if let message {
+                Text(message).font(.callout).foregroundStyle(.secondary)
+            }
+
+            Divider()
+            HStack {
+                Button(L10n.tr("tab.link_diagnostics", default: "Link diagnostics"), action: openDiagnostics)
+                Button(L10n.tr("ops.network.export", default: "Export diagnostic log")) { message = exportLog() }
+            }
+            HStack {
+                Spacer()
+                Button(L10n.tr("common.cancel", default: "Cancel")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(L10n.tr("common.save", default: "Save")) {
+                    switch draft.save() {
+                    case 0: message = L10n.tr("ops.network.saved", default: "Saved. Restart Tally to apply.")
+                    case -3: message = invalidMessage
+                    default: message = L10n.tr("ops.network.save_failed", default: "Could not save settings.")
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(minWidth: 500)
+        .onChange(of: draft) {
+            result = nil
+            message = nil
+        }
+    }
+
+    private var invalidMessage: String {
+        L10n.tr("ops.network.invalid", default: "Enter valid HTTPS URLs and check the token.")
+    }
+
+    private func status(_ reachable: Bool) -> String {
+        reachable
+            ? L10n.tr("ops.network.reachable", default: "Reachable")
+            : L10n.tr("ops.network.unreachable", default: "Unreachable")
+    }
+
+    private func checkConnectivity() {
+        let settings = draft
+        checking = true
+        message = nil
+        result = nil
+        Task {
+            let response = await settings.checkConnectivity()
+            checking = false
+            guard settings == draft else { return }
+            if response >= 0 {
+                result = response
+            } else {
+                message = response == -3 ? invalidMessage
+                    : L10n.tr("ops.network.test_failed", default: "Could not run the check.")
+            }
+        }
+    }
+}
+
+// MARK: - 3. 提醒与声音
+
+private struct CapsuleSettingsCardView: View {
+    @Bindable var appState: AppState
+    let palette: PrismPalette
+
+    var body: some View {
+        SettingsCardGroup(
+            title: "桌面灵动胶囊",
+            subtitle: "所有 Coding Agent 提醒与状态都在顶部胶囊一步完成，点击即可直接跳回原窗口。",
+            palette: palette
+        ) {
+            SettingsIconRow(
+                symbol: "rectangle.topthird.inset.filled",
+                title: "停靠边缘",
+                subtitle: "也可直接按住胶囊拖到顶部、左侧或右侧边缘吸附",
+                palette: palette
+            ) {
+                Picker("", selection: Binding(
+                    get: {
+                        let edge = appState.persisted.studioCapsuleDockAnchor.edge
+                        return edge == .floating ? .top : edge
+                    },
+                    set: { edge in
+                        let ratio: Double = edge == .top ? 0.5 : 0.36
+                        let next = CapsuleDockAnchor(
+                            edge: edge,
+                            ratio: ratio,
+                            displayID: appState.persisted.studioCapsuleDockAnchor.displayID
+                        )
+                        appState.persisted.studioCapsuleDockAnchor = next
+                        appState.schedulePersist()
+                        appState.studioDrawer?.applyDockAnchor(next, animated: true)
+                    }
+                )) {
+                    Text("顶部居中").tag(CapsuleDockEdge.top)
+                    Text("屏幕左侧").tag(CapsuleDockEdge.left)
+                    Text("屏幕右侧").tag(CapsuleDockEdge.right)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 210)
+            }
+
+            SettingsRowDivider(palette: palette)
+
+            SettingsIconRow(
+                symbol: "eye.slash",
+                title: "闲置自动半藏",
+                subtitle: "空闲 5 秒后自动收窄贴边，悬停、来消息或开会时立即展开",
+                palette: palette
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { appState.persisted.studioCapsuleAutoTuck },
+                    set: {
+                        appState.persisted.studioCapsuleAutoTuck = $0
+                        if !$0 { appState.studioDrawerState.isTucked = false }
+                        appState.schedulePersist()
+                        appState.studioDrawer?.relayoutCollapsedFrame(animated: true)
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(palette.homeSwitchAccent)
+            }
+
+            SettingsRowDivider(palette: palette)
+
+            SettingsIconRow(
+                symbol: "rectangle.dashed.badge.record",
+                title: "屏幕共享时隐身",
+                subtitle: "共享屏幕或录屏时自动隐藏桌面悬浮胶囊",
+                palette: palette
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { appState.isStealthEnabled },
+                    set: { enabled in
+                        if enabled != appState.isStealthEnabled {
+                            appState.toggleStealth()
+                        }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(palette.homeSwitchAccent)
+            }
+        }
+    }
+}
+
+private struct WatchAndListenSettingsView: View {
+    @Bindable var appState: AppState
+    let palette: PrismPalette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            CapsuleSettingsCardView(appState: appState, palette: palette)
+
+            SettingsCardGroup(
+                title: "Agent 提醒与通知",
+                palette: palette
+            ) {
+                SettingsIconRow(
+                    symbol: "bell.badge",
+                    title: "系统通知",
+                    palette: palette
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.persisted.watchSystemNotificationEnabled },
+                        set: { enabled in
+                            appState.persisted.watchSystemNotificationEnabled = enabled
+                            appState.schedulePersist()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(palette.homeSwitchAccent)
+                }
+
+                SettingsIconRow(
+                    symbol: "eye.slash",
+                    title: "通知隐藏具体内容（隐私模式）",
+                    subtitle: "开启后仅提示有新提醒，不在横幅显示窗口内容摘要。",
+                    palette: palette
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.persisted.watchNotificationHideDetails },
+                        set: { hidden in
+                            appState.persisted.watchNotificationHideDetails = hidden
+                            appState.schedulePersist()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(palette.homeSwitchAccent)
+                    .disabled(!appState.persisted.watchSystemNotificationEnabled)
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsIconRow(
+                    symbol: "bell.slash",
+                    title: "暂停全部 Agent 提醒与推送",
+                    subtitle: "开启后保留本地记录，但不再弹窗、亮灯或发送任何外部推送。",
+                    palette: palette
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.persisted.watchAlertsPaused },
+                        set: { paused in
+                            appState.persisted.watchAlertsPaused = paused
+                            appState.schedulePersist()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(palette.homeSwitchAccent)
+                }
+            }
+
+            AgentIntegrationSettingsCardView(appState: appState, palette: palette)
+
+            PresenceAndExternalPushCardView(appState: appState, palette: palette)
+        }
+        .onDisappear {
+            appState.persistNow()
+        }
+    }
+}
+
+// MARK: - 4. 手机伴侣（精简版 · 图六）
+
+private struct PhoneRemoteSettingsView: View {
+    @Bindable var appState: AppState
+    let palette: PrismPalette
+
+    @State private var companion: CompanionController?
+    @State private var showNetworkAdvanced: Bool = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if let companion {
+                SettingsCardGroup(title: L10n.tr("connection.pairing", default: "Connection & Pairing"), palette: palette) {
+                    SettingsIconRow(symbol: "globe", title: L10n.tr("connection.dingpin", default: "Tally Network"),
+                                    subtitle: L10n.tr("connection.with_code", default: "Connect using the device code"), palette: palette) {
+                        Toggle(L10n.tr("connection.dingpin", default: "Tally Network"), isOn: Binding(
+                            get: { companion.allowDingPinNetwork },
+                            set: { companion.setConnectionModes(dingPin: $0, tailscale: companion.allowTailscale) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(palette.homeSwitchAccent)
+                        .disabled(companion.isStarting)
+                    }
+                    SettingsRowDivider(palette: palette)
+                    SettingsIconRow(symbol: "qrcode", title: L10n.tr("connection.scan", default: "Pair with QR code"),
+                                    subtitle: "手机扫码即可绑定本机并自动探测最优直连",
+                                    palette: palette) {
+                        Button(L10n.tr("connection.show_qr", default: "Show QR code")) { appState.openCompanionPanel() }
+                            .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+                            .disabled(!companion.allowDingPinNetwork && (!companion.allowTailscale || companion.tailscaleAddress == nil))
+                    }
+                }
+            }
+
+            SettingsCardGroup(
+                title: L10n.tr("connection.access", default: "Access"),
+                palette: palette
+            ) {
+                SettingsIconRow(
+                    symbol: "iphone.radiowaves.left.and.right",
+                    title: "启动时自动开启远控",
+                    palette: palette
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.persisted.autoStartRemoteHost },
+                        set: { appState.setAutoStartRemoteHost($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(palette.homeSwitchAccent)
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsIconRow(
+                    symbol: "sun.max.fill",
+                    title: "保持电脑常亮不锁屏",
+                    subtitle: appState.isKeepAwakeActive ? "防休眠生效中" : "防止空闲锁屏导致远控中断",
+                    palette: palette
+                ) {
+                    HStack(spacing: 8) {
+                        Button(appState.isPrivacyCurtainActive ? "解除防窥" : "熄屏防窥") {
+                            _ = appState.togglePrivacyCurtainLocally(lockOnDisconnect: false)
+                        }
+                        .buttonStyle(DingPinButtonStyle(appState.isPrivacyCurtainActive ? .destructive : .secondary, size: .compact, palette: palette))
+
+                        Toggle("", isOn: Binding(
+                            get: { appState.persisted.manualKeepAwakeEnabled },
+                            set: { appState.setManualKeepAwake($0) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(palette.homeSwitchAccent)
+                    }
+                }
+
+                if let companion {
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsIconRow(
+                        symbol: "hand.tap",
+                        title: "允许手机操控电脑",
+                        subtitle: "关闭后手机端仅可查看画面与审批",
+                        palette: palette
+                    ) {
+                        Toggle("", isOn: Binding(
+                            get: { companion.allowControl },
+                            set: { companion.allowControl = $0 }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(palette.homeSwitchAccent)
+                    }
+                }
+            }
+
+            if let companion {
+                SettingsCardGroup(title: L10n.tr("wb.open_advanced_network", default: "Advanced Network"), palette: palette) {
+                    DisclosureGroup(isExpanded: $showNetworkAdvanced) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Toggle("Tailscale（\(companion.tailscaleEndpoint ?? L10n.tr("connection.tailscale_missing", default: "未检测到"))）", isOn: Binding(
+                                get: { companion.allowTailscale },
+                                set: { companion.setConnectionModes(dingPin: companion.allowDingPinNetwork, tailscale: $0) }
+                            ))
+                            .toggleStyle(.switch)
+                            .tint(palette.homeSwitchAccent)
+                            .disabled(companion.isStarting || (!companion.allowTailscale && companion.tailscaleAddress == nil))
+
+                            Toggle(L10n.tr("net.mode_direct_only", default: "Direct Only"), isOn: Binding(
+                                get: { companion.directOnlyNoRelay },
+                                set: { companion.setDirectOnlyNoRelay($0) }
+                            ))
+                            .toggleStyle(.switch)
+                            .tint(palette.homeSwitchAccent)
+                            .disabled(!companion.allowDingPinNetwork)
+                        }
+                        .padding(.top, 10)
+                    } label: {
+                        Text(L10n.tr("net.mode_title", default: "Connection Mode"))
+                    }
+                    .padding(14)
+                }
+
+                LinkDiagnosticsCardView(
+                    companion: companion,
+                    diagnostics: companion.linkDiagnosticsCoordinator,
+                    palette: palette
+                )
+            }
+        }
+        .task {
+            let controller = appState.ensureCompanionController()
+            companion = controller
+            while !Task.isCancelled {
+                controller.refreshNetworkAddresses()
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+}
+
+private struct AgentIntegrationSettingsCardView: View {
+    @Bindable var appState: AppState
+    let palette: PrismPalette
+    @State private var copiedCommand = false
+
+    var body: some View {
+        SettingsCardGroup(
+            title: "Agent 原生自动接入",
+            subtitle: "已安装的编程工具默认自动提醒并同步顶部胶囊；工具列表可在「Agent 伴侣」主页按需启停。",
+            palette: palette
+        ) {
+            SettingsIconRow(
+                symbol: "wand.and.stars",
+                title: "启动时自动接入本机 Agent",
+                subtitle: "首次启动自动配置，后续启动补齐新安装的工具；手动关闭的工具会跳过。",
+                palette: palette
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { appState.persisted.agentHookConfig.autoInstallDetectedAgents },
+                    set: { enabled in
+                        appState.persisted.agentHookConfig.autoInstallDetectedAgents = enabled
+                        appState.schedulePersist()
+                        if enabled {
+                            appState.agentHooks.autoInstallDetectedAgents()
+                        }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(palette.homeSwitchAccent)
+            }
+
+            SettingsRowDivider(palette: palette)
+
+            SettingsIconRow(
+                symbol: "checkmark.circle",
+                title: "单轮任务完成时提醒并推送",
+                subtitle: "包含 Stop / AfterAgent / session.idle 完成通知（默认开启）。",
+                palette: palette
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { appState.persisted.agentHookConfig.notifyOnCompletion },
+                    set: {
+                        appState.persisted.agentHookConfig.notifyOnCompletion = $0
+                        appState.schedulePersist()
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(palette.homeSwitchAccent)
+            }
+
+            SettingsRowDivider(palette: palette)
+
+            SettingsIconRow(
+                symbol: "terminal",
+                title: "通用 CLI / 构建脚本上报",
+                subtitle: "复制命令即可在 CI 或其他工具内一行接入（tally-hook emit）。",
+                palette: palette
+            ) {
+                Button(copiedCommand ? "已复制" : "复制命令") {
+                    let cmd = AgentHookInstaller.sampleEmitCommand(binaryPath: appState.agentHooks.syncedBinaryPath)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(cmd, forType: .string)
+                    copiedCommand = true
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(2))
+                        copiedCommand = false
+                    }
+                }
+                .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+            }
+        }
+        .onAppear {
+            appState.agentHooks.refreshStatuses()
+        }
+    }
+}
+
+private struct PresenceAndExternalPushCardView: View {
+    @Bindable var appState: AppState
+    let palette: PrismPalette
+    @State private var webhookTestStatus: String?
+
+    var body: some View {
+        SettingsCardGroup(
+            title: "在场感知与离线推送",
+            subtitle: "在智能体窗口前也会及时提醒；锁屏、离席或连手机时再升级推到手机与外部渠道。",
+            palette: palette
+        ) {
+            SettingsIconRow(
+                symbol: "person.wave.2",
+                title: "键鼠闲置多久判定为「离开电脑」",
+                subtitle: "离开后自动升级通知到手机伴侣与外部推送渠道。",
+                palette: palette
+            ) {
+                Picker("", selection: Binding(
+                    get: { appState.persisted.agentHookConfig.presenceAwaySeconds },
+                    set: {
+                        appState.persisted.agentHookConfig.presenceAwaySeconds = $0
+                        appState.schedulePersist()
+                    }
+                )) {
+                    Text("15 秒").tag(15)
+                    Text("30 秒").tag(30)
+                    Text("45 秒").tag(45)
+                    Text("60 秒").tag(60)
+                    Text("120 秒").tag(120)
+                }
+                .labelsHidden()
+                .frame(width: 110)
+            }
+
+            SettingsRowDivider(palette: palette)
+
+            SettingsIconRow(
+                symbol: "paperplane.fill",
+                title: "开启离线必达推送（Webhook / Bark）",
+                subtitle: "允许开启提醒的关注任务与 Hook 在满足条件时推送至外部渠道。",
+                palette: palette
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { appState.persisted.agentHookConfig.botExternalPushEnabled },
+                    set: {
+                        appState.persisted.agentHookConfig.botExternalPushEnabled = $0
+                        appState.schedulePersist()
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(palette.homeSwitchAccent)
+            }
+
+            if appState.persisted.agentHookConfig.botExternalPushEnabled {
+                SettingsRowDivider(palette: palette)
+
+                SettingsIconRow(
+                    symbol: "bell.and.waves.left.and.right",
+                    title: "在电脑前也始终发外部推送",
+                    subtitle: "开启后无需等到离开电脑或锁屏，看其他窗口时也同步发送。",
+                    palette: palette
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.persisted.agentHookConfig.alwaysDispatchExternalPush },
+                        set: {
+                            appState.persisted.agentHookConfig.alwaysDispatchExternalPush = $0
+                            appState.schedulePersist()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(palette.homeSwitchAccent)
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("推送渠道")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .frame(width: 88, alignment: .leading)
+                        Picker("", selection: $appState.persisted.webhookConfig.provider) {
+                            ForEach(WebhookProviderKind.allCases) { kind in
+                                Text(kind.displayName).tag(kind)
+                            }
+                        }
+                        .labelsHidden()
+                        .onChange(of: appState.persisted.webhookConfig.provider) { _, newProvider in
+                            if newProvider == .bark {
+                                appState.persisted.agentHookConfig.externalPushLinkMode = .appScheme
+                            }
+                            appState.schedulePersist()
+                        }
+                    }
+
+                    if appState.persisted.webhookConfig.provider != .disabled {
+                        HStack {
+                            Text("Webhook URL")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .frame(width: 88, alignment: .leading)
+                            TextField("https://...", text: $appState.persisted.webhookConfig.endpointURL)
+                                .textFieldStyle(.roundedBorder)
+                                .onChange(of: appState.persisted.webhookConfig.endpointURL) { _, _ in appState.schedulePersist() }
+                        }
+
+                        if appState.persisted.webhookConfig.provider == .telegram {
+                            HStack {
+                                Text("Chat ID")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .frame(width: 88, alignment: .leading)
+                                TextField("Telegram 会话 ID", text: $appState.persisted.webhookConfig.telegramChatID)
+                                    .textFieldStyle(.roundedBorder)
+                                    .onChange(of: appState.persisted.webhookConfig.telegramChatID) { _, _ in appState.schedulePersist() }
+                            }
+                        }
+
+                        HStack {
+                            Text("远控链接")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .frame(width: 88, alignment: .leading)
+                            Picker("", selection: Binding(
+                                get: { appState.persisted.agentHookConfig.externalPushLinkMode },
+                                set: {
+                                    appState.persisted.agentHookConfig.externalPushLinkMode = $0
+                                    appState.schedulePersist()
+                                }
+                            )) {
+                                ForEach(ExternalPushLinkMode.allCases) { mode in
+                                    Text(mode.displayName).tag(mode)
+                                }
+                            }
+                            .labelsHidden()
+                        }
+
+                        HStack {
+                            if let webhookTestStatus {
+                                Text(webhookTestStatus)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(palette.homeMuted)
+                            }
+                            Spacer()
+                            Button("发送测试推送") {
+                                webhookTestStatus = "正在发送…"
+                                Task {
+                                    let res = await appState.sendTestWebhook()
+                                    await MainActor.run {
+                                        switch res {
+                                        case .success(let msg): webhookTestStatus = "成功：\(msg)"
+                                        case .failure(let err): webhookTestStatus = "失败：\(err.localizedDescription)"
+                                        }
+                                    }
+                                }
+                            }
+                            .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            }
+        }
+    }
+}

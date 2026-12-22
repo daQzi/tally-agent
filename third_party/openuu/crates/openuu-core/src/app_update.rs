@@ -324,8 +324,12 @@ fn select_asset<'a>(release: &'a PublishedRelease, request: &Request) -> Option<
         .filter(|asset| official_asset(release, asset))
         .find(|asset| {
             let name = asset.name.to_ascii_lowercase();
+            if name.starts_with("tally-meeting-") {
+                return false;
+            }
             let Some(package) = name
-                .strip_prefix("tally-")
+                .strip_prefix("tally-agent-")
+                .or_else(|| name.strip_prefix("tally-"))
                 .or_else(|| name.strip_prefix("dingpin-"))
             else {
                 return false;
@@ -546,9 +550,10 @@ mod tests {
             (Platform::Ios, "iOS-Install.json"),
             (Platform::IosSimulator, "v1.1.1-iOS-Simulator.app.zip"),
         ] {
-            let tally = format!("Tally-{suffix}");
+            let tally = format!("Tally-Agent-{suffix}");
+            let meeting = format!("Tally-Meeting-{suffix}");
             let legacy = format!("DingPin-{suffix}");
-            let entry = release("v1.1.1", &[&tally, &legacy]);
+            let entry = release("v1.1.1", &[&meeting, &tally, &legacy]);
             let req = request(platform);
             assert_eq!(select_asset(&entry, &req).unwrap().name, tally);
             let legacy_only = release("v1.1.1", &[&legacy]);

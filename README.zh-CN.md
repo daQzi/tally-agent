@@ -4,10 +4,10 @@
 
 **重要窗口，亮灯叫你 · 把电脑装进口袋。**
 
-*一句话交代，跟到有结果——离开的时候不用盯，回来的时候正好接上；人在路上，也能从手机接着做。*
+*以产品优先的单仓架构拆分为两个轻量原生产品：**Tally Agent**（19+ Coding Agent 原生 Hook 提醒与四端低延迟远控）与 **Tally Meeting**（100% 免费 PC 双端会议总结与实时解答）。*
 
 <p>
-  <img src="https://img.shields.io/badge/version-v1.0.0-E8392B?style=flat-square" alt="Version v1.0.0" />
+  <img src="https://img.shields.io/badge/version-v2.0.0-E8392B?style=flat-square" alt="Version v2.0.0" />
   <img src="https://img.shields.io/badge/license-Apache%202.0-1E2022?style=flat-square" alt="License Apache 2.0" />
   <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Android%20%C2%B7%20iOS-141515?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/i18n-10%20Languages-4A4E52?style=flat-square" alt="10 Languages" />
@@ -21,37 +21,28 @@
 
 ---
 
-## 窗口持续盯守 & 18 个开箱即用 Bot
+## v2.0.0 双产品矩阵
 
-演播室里，导播切到哪台摄像机，那盏红灯（**Tally Light**）才亮。Tally 采用**本地规则优先（无变化不消耗模型）**、按需调用分析，只在真正命中条件或需要你确认时亮灯提醒；所有外发类能力坚持**「结果的最后一米留给你」**——消息只拟草稿、工单只整理格式，绝不越权自动提交（支持 Webhook 推送与在席防打扰路由）。
-
-![Tally 18 个内置 Bot 矩阵](assets/showcase/zh/02-watch-bots.png)
+| 产品 | 支持平台 | 核心能力 | 权益说明 |
+| --- | --- | --- | --- |
+| **Tally Agent** | macOS · Windows · Android · iOS | 19+ Coding Agent 原生 Hook 提醒、悬浮胶囊、一键跳回原窗、语音转草稿回复、局域网 / P2P / Tailscale / 托管中继远控 | Free（直连 + 1 台主机）/ Pro（4 台主机 + 托管中继） |
+| **Tally Meeting** | macOS · Windows | 系统声音 + 麦克风双轨采集、离线语音转写、会议总结与实时解答、防共享屏幕隐身、零传输核心与零 Node 运行时依赖 | **100% 免费**（共用 Tally 账号，不占用远控主机配额） |
 
 ---
 
-## 编程协作 · 结束 ≠ 测试通过
+## Tally Agent · 编程协作与原生 Hook 提醒
 
-原生接入 **Claude Code、Codex、Cursor、Antigravity、Gemini CLI、Cline、OpenCode、GitHub Copilot CLI、Kimi Code、Qwen Code** 等 19+ 编程工具及自定义 CLI。仅有退出信号时不误报成功，自动保留报错片段与上下文依据；**「停这条就停这条」**——关闭关注绝不会终止你正在运行的终端或 IDE。
+原生接入 **Claude Code、Codex、Cursor、Antigravity、Gemini CLI、Cline、OpenCode、GitHub Copilot CLI、Kimi Code、Qwen Code** 等 19+ 编程工具及自定义 CLI。仅有退出信号时不误报成功，自动保留报错片段与上下文依据，通过悬浮胶囊提醒并支持一键跳回原窗口。
 
-Mac 和 Windows 首次启动 Tally 时会自动检测本机工具、合并事件配置。以后安装了新工具，重启 Tally 即可补齐；手动卸载的集成会跳过。首次接入 Codex 时，若弹出授权提示，确认一次即可接入 Tally 的 6 类事件。已信任的配置无需重复确认。若当前 Codex 版本不支持在 Tally 内确认，请在 Codex 的 Hook 设置中检查后新开会话。
-
-在「设置 → Agent 原生集成」可检查授权和最近收到事件的时间。默认只提醒正在关注的窗口，需要接收其他会话的提醒时，打开「未手动关注时也自动提醒」。
+Mac 和 Windows 首次启动 Tally Agent 时会自动检测本机工具、合并事件配置。以后安装了新工具，重启即可补齐；手动卸载的集成会跳过。在「设置 → Agent 原生集成」可检查授权、最近收到事件的时间，以及外部推送渠道（Bark、飞书、企微、Telegram、ntfy、Webhook）。
 
 ![Tally 编程助手联动与测试核验](assets/showcase/zh/03-coding-hooks.png)
 
 ---
 
-## 听窗笔记 & 本地知识库
+## Tally Agent · 手机伴侣与低延迟远控
 
-遵循源自 1960 年代演播室仪器的克制界面设计：系统音频 + 麦克风双轨采集、支持离线与云端语音转写、自动关联关键窗口画面并导出图文笔记与复习题；搭配隔离运行的只读问答与本机全文检索（自带 API Key 或本地 Ollama 即可离线使用），支持自定义技能与按需授权工具，毫秒级定位到历史原话与资料出处。
-
-![Tally 音画同步听窗笔记与本地知识库](assets/showcase/zh/04-listen-notes.png)
-
----
-
-## 手机伴侣与单窗级跨端远控
-
-支持 **macOS**、**Windows**（含锁屏与管理员界面后台服务）↔ **Android**、**iOS / iPadOS**。手机端只显示选中的单个应用窗口并自适应竖屏布局，应用随手切换；支持局域网自动发现、跨网加密直连与 Tailscale 直连，并配备**电脑纯黑防窥幕布**、扫码加密配对与一键紧急中止。
+支持 **macOS**、**Windows**（含锁屏与管理员界面 SYSTEM 后台服务）↔ **Android**、**iOS / iPadOS**。支持局域网自动发现、跨网加密 P2P 直连、Tailscale 直连与可选 Pro 托管中继，配备**电脑纯黑防窥幕布**、扫码配对、链路检测与按住说话转草稿回复。
 
 ![Tally 手机伴侣与单窗级跨端远控](assets/showcase/zh/05-mobile-remote.png)
 
@@ -67,9 +58,17 @@ Mac 和 Windows 首次启动 Tally 时会自动检测本机工具、合并事件
 
 ---
 
-## 开源底线、多语种与演进路线（Roadmap）
+## Tally Meeting · 免费会议总结与实时解答
 
-内置 `简体中文`、`繁體中文`、`English`、`日本語`、`한국어`、`Deutsch`、`Español`、`Français`、`Português (BR)`、`Русский` **10 语种系统跟随**，无付费门槛、生产 IP 或私有密钥，采用 **Apache-2.0 协议开源，由社区共同维护**；`v1.0.0` 已验证四端工程底座，后续将面向**「一处入口 · 几件事并行 · 人机共驾」**继续演进。
+独立轻量的 **macOS** 与 **Windows** 桌面应用，彻底移除远控传输核心与 Node.js 运行时依赖：系统声音 + 麦克风双轨采集、端侧离线转写（macOS Apple Speech / Windows Sherpa-ONNX）、自动生成结构化纪要与待办、边听边给可直接口播的回答要点，并支持共享屏幕时自动隐身本窗口。
+
+![Tally 音画同步听窗笔记与本地知识库](assets/showcase/zh/04-listen-notes.png)
+
+---
+
+## 开源底线、多语种与演进路线
+
+内置 `简体中文`、`繁體中文`、`English`、`日本語`、`한국어`、`Deutsch`、`Español`、`Français`、`Português (BR)`、`Русский` **10 语种系统跟随**，严格 Pin 公网 CA TLS，零硬编码私有密钥，采用 **Apache-2.0 协议开源**。
 
 ![Tally 开源架构与产品演进路线图](assets/showcase/zh/06-craft-roadmap.png)
 
@@ -79,42 +78,45 @@ Mac 和 Windows 首次启动 Tally 时会自动检测本机工具、合并事件
 
 ```text
 Tally/
-├── apps/
-│   ├── macos/               # macOS 桌面端应用
-│   ├── windows/             # Windows 桌面端应用与安装程序
-│   ├── android/             # Android 手机伴侣客户端
-│   └── ios/                 # iOS / iPadOS 手机伴侣客户端
+├── packages/
+│   ├── tally-shared-apple/     # 跨产品 Apple 共享 SwiftPM 包（TallySharedCore + TallySharedUI）
+│   └── tally-shared-windows/   # 跨产品 Windows 共享 .NET 8 WPF 类库（Tally.Shared）
+├── products/
+│   ├── tally-agent/            # Tally Agent（四端：macos、windows、android、ios）
+│   └── tally-meeting/          # Tally Meeting（免费 PC 双端：macos、windows）
 ├── assets/
-│   ├── showcase/            # 中英文产品设计图册（zh/ 与 en/）
-│   ├── tally-poster.jpg     # 手机远控实机宣传图
-│   └── tally-mobile-demo.mp4# 手机远控实机演示视频
+│   ├── showcase/               # 中英文产品设计图册（zh/ 与 en/）
+│   ├── tally-poster.jpg        # 手机远控实机宣传图
+│   └── tally-mobile-demo.mp4   # 手机远控实机演示视频
 ├── server/
-│   └── coord/               # 可选自托管远控协调服务（Docker）
-├── shared/                  # 共享配置、10 语种词库、预设 Bot 模板与辅助模块
-├── scripts/                 # 跨端编译、多语言与版本号同步等构建脚本
-├── third_party/             # 第三方开源传输核心与运行依赖
-└── THIRD_PARTY_LICENSES/    # 第三方开源许可保留文件（参见 NOTICE）
+│   └── coord/                  # 可选自托管远控协调与加密推送服务（Docker）
+├── shared/                     # 单一真源：i18n、视觉令牌、协议契约、默认网络与发布模板
+├── scripts/                    # 跨端核心编译、i18n / 版本 / 令牌 / STUN 同步校验脚本
+├── tests/
+│   └── WindowsListen/          # Windows 转写与长摘要回放测试
+├── third_party/                # 第三方开源传输核心与运行依赖
+└── THIRD_PARTY_LICENSES/       # 第三方开源许可保留文件（参见 NOTICE）
 ```
 
 ---
 
 ## 自托管配置与编译期注入钩子
 
-四端默认使用 `https://61.184.23.186` 进行设备码查找和必要的加密中继，仅对此 HTTPS 地址信任随应用提供的 CA 公共证书。默认不含中继令牌。可在关于或更新页面连续点击当前版本号 10 次，进入「运维与调试」，修改或清空两个地址后保存并重启。局域网和手动 IP / Tailscale 直连无需这些服务。
+四端默认使用 `https://61.184.23.186` 进行设备码查找、账号同步和必要的加密中继，仅对此 HTTPS 地址严格信任随应用提供的 `shared/network/tally-origin.crt` 公共 CA 证书。仓库不含任何中继令牌、签名私钥或 API Key。可在关于或更新页面连续点击当前版本号 10 次，进入「运维与调试」修改或清空协调/中继地址后保存重启。局域网、手动 IP 和 Tailscale 直连无需这些服务。
 
-桌面端的 OpenAI 兼容地址默认是 `https://api.code1024.cc/v1`，API Key 留空，需自行填写。检查更新使用 GitHub Releases。
-
-如需打包私有或自托管发行版，请使用编译期环境变量注入，切勿将真实密钥或私网地址写入 Git：
+检查更新默认使用 GitHub Releases。如需打包私有或自托管发行版，请使用编译期环境变量注入，切勿将真实密钥或私网地址写入 Git：
 
 | 环境变量 | 作用范围 | 用途说明 |
 |---|---|---|
 | `TALLY_COORD_URL` | 传输核心 | 自建协调服务地址（如 `https://coord.example.com`） |
 | `TALLY_RELAY_URL` | 传输核心 | 自建中继服务地址（支持逗号分隔多个） |
 | `TALLY_RELAY_AUTH_TOKEN` | 传输核心 | 私有中继鉴权 Bearer Token |
+| `TALLY_CLOUD_URL` | 传输核心 / 共享客户端 | 覆盖 Tally Cloud 账号与权益接口地址 |
+| `TALLY_CLOUD_ENTITLEMENT_PUBKEY` | 传输核心 / 共享客户端 | 校验云端权益签名的 Ed25519 公钥 |
 | `TALLY_CUSTOM_CA_PEM` | 传输核心 | 自签根证书 / 私有 CA PEM 文件路径 |
 | `TALLY_RELEASES_PAGE` / `TALLY_RELEASES_LIST_API` / `TALLY_LATEST_RELEASE_API` | 传输核心 / 桌面端 | 覆盖默认 GitHub Releases 更新源（`daQzi/tally`） |
-| `TALLY_SPARKLE_PUBLIC_KEY` / `TALLY_SU_FEED_URL` | `apps/macos/Scripts/bundle_app.sh` | macOS 自动更新公钥与 `appcast.xml` 地址 |
-| `TALLY_KEYSTORE_FILE` / `TALLY_KEYSTORE_PASSWORD` / `TALLY_KEY_ALIAS` / `TALLY_KEY_PASSWORD` | `apps/android` | Android Release APK 签名密钥配置 |
+| `TALLY_SPARKLE_PUBLIC_KEY` / `TALLY_SU_FEED_URL` | `products/tally-agent/macos/Scripts/bundle_app.sh` | macOS 自动更新公钥与 `appcast.xml` 地址 |
+| `TALLY_KEYSTORE_FILE` / `TALLY_KEYSTORE_PASSWORD` / `TALLY_KEY_ALIAS` / `TALLY_KEY_PASSWORD` | `products/tally-agent/android` | Android Release APK 签名密钥配置 |
 
 自托管协调服务的 Docker 部署说明见 [`server/coord/README.md`](server/coord/README.md) 与 [`server/coord/docker-compose.example.yml`](server/coord/docker-compose.example.yml)。
 
@@ -122,51 +124,58 @@ Tally/
 
 ## 本地构建与测试
 
-### 公共校验与端到端检查
+### 公共校验与协调服务
 
 完整的底层核心单测、多语言校验与贡献流程请参见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 
 ```bash
-# 校验 10 语种词库、版本号与视觉规范
 python3 scripts/sync_i18n.py --check
 python3 scripts/sync_version.py --check
 python3 scripts/sync_brushed_reel.py --check
-
-# 运行协调服务单元测试
+python3 scripts/sync_stun.py --check
 python3 -m unittest discover -s server/coord -p 'test_*.py' -v
 ```
 
 ### macOS（`macOS 15.2+`）
 
 ```bash
+# Tally Agent
 ./scripts/build_transport_core.sh --macos-universal
-cd apps/macos
+cd products/tally-agent/macos
 ./Scripts/run_tests.sh
-./Scripts/bundle_app.sh --release
+./Scripts/package_dmg.sh --universal
+
+# Tally Meeting（独立无传输核心依赖）
+cd products/tally-meeting/macos
+./Scripts/run_tests.sh
+./Scripts/package_meeting_dmg.sh --universal
 ```
 
 ### Windows（`x64`）
 
 ```powershell
-.\apps\windows\scripts\build.ps1 -Configuration Release -Runtime win-x64
+dotnet run --project tests/WindowsListen/WindowsListen.csproj
+.\products\tally-agent\windows\scripts\build.ps1 -Configuration Release -Runtime win-x64
+.\products\tally-meeting\windows\scripts\build_meeting.ps1 -Configuration Release -Runtime win-x64
 ```
 
-可选使用 `apps/windows/installer/Tally.iss` 或 `apps/windows/installer/Tally.nsi` 打包安装程序。
+安装程序使用 Inno Setup 6 编译 `products/tally-agent/windows/installer/Tally.iss` 与 `products/tally-meeting/windows/installer/TallyMeeting.iss`。
 
 ### Android
 
 ```bash
 ./scripts/build_transport_core.sh --android
-cd apps/android
-./gradlew testDebugUnitTest assembleDebug --no-daemon
+cd products/tally-agent/android
+./gradlew :app:testDebugUnitTest assembleDebug --no-daemon
 ```
 
 ### iOS（`iOS 17+`）
 
 ```bash
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-./apps/ios/scripts/build_ios.sh --simulator
-./apps/ios/scripts/build_ios.sh --unsigned-ipa
+./products/tally-agent/ios/scripts/test_video_startup.sh
+./products/tally-agent/ios/scripts/build_ios.sh --simulator
+./products/tally-agent/ios/scripts/build_ios.sh --unsigned-ipa
 ```
 
 ---

@@ -1,0 +1,4 @@
+module CDingPinTransport {
+    header "../../../../../third_party/openuu/crates/openuu-core/include/openuu_core.h"
+    export *
+}

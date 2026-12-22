@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../apps/windows/Services/SpeechSegmenter.cs" />
-    <Compile Include="../../apps/windows/Services/ListenSessionSummary.cs" />
+    <Compile Include="../../products/tally-meeting/windows/Services/SpeechSegmenter.cs" />
+    <Compile Include="../../products/tally-meeting/windows/Services/ListenSessionSummary.cs" />
   </ItemGroup>
 </Project>
