@@ -11,7 +11,7 @@ namespace DingPin.Windows.Services;
 
 /// <summary>
 /// Native Windows client for live <c>tally-cloud:password-v3</c>.
-/// All HTTPS calls route through Rust <c>openuu_cloud_http_request_json</c> with pinned <c>tally-origin.crt</c>.
+/// All HTTPS calls route through pinned TLS using optional custom CA strictly for configured origins.
 /// Manages password auth, DPAPI token storage, Pro redeem-code activation, bound-host heartbeats,
 /// and 35-second Pro hosted relay lease renewals.
 /// </summary>
@@ -52,7 +52,10 @@ public sealed class CloudAccountService : IDisposable
 
     public Func<CloudDeviceRegistration>? DeviceRegistrationProvider { get; set; }
     public event Action? StateChanged;
+    public CloudNetworkConfig? LatestNetworkConfig { get; private set; }
     public event Action<RelayTokenResponse?>? RelayTokenUpdated;
+    public event Action<CloudNetworkConfig>? CloudNetworkConfigUpdated;
+    public event Action? CloudSessionCleared;
     public event Action<string, string>? CloudAuthContextUpdated;
 
     public bool EnableHostSync => _enableHostSync;
@@ -561,9 +564,9 @@ public sealed class CloudAccountService : IDisposable
             using var doc = JsonDocument.Parse(raw);
             var root = doc.RootElement;
             var ticket = root.TryGetProperty("ticket", out var tEl) ? (tEl.GetString() ?? "") : "";
-            var relayUrl = root.TryGetProperty("relay_url", out var rEl) ? (rEl.GetString() ?? Config.NormalizedCloudUrl) : Config.NormalizedCloudUrl;
+            var relayUrl = root.TryGetProperty("relay_url", out var rEl) ? (rEl.GetString() ?? string.Empty).Trim() : string.Empty;
             var ttl = root.TryGetProperty("ttl_seconds", out var ttlEl) && ttlEl.TryGetInt32(out var s) ? s : 55;
-            if (!string.IsNullOrWhiteSpace(ticket))
+            if (!string.IsNullOrWhiteSpace(ticket) && !string.IsNullOrWhiteSpace(relayUrl))
             {
                 _activeRelayTicket = ticket;
                 var token = new RelayTokenResponse(
@@ -605,6 +608,7 @@ public sealed class CloudAccountService : IDisposable
         Entitlement = EntitlementPayload.FreeFallback();
         IsOfflineGrace = false;
         RelayToken = null;
+        LatestNetworkConfig = null;
         SyncedDevices.Clear();
         MaxBoundHosts = 1;
         ActiveHostCount = 0;
@@ -616,6 +620,7 @@ public sealed class CloudAccountService : IDisposable
         _secrets.SetSecret(UserProfileKey, string.Empty);
         _secrets.SetSecret(CachedEntitlementKey, string.Empty);
         CloudAuthContextUpdated?.Invoke(string.Empty, string.Empty);
+        CloudSessionCleared?.Invoke();
         RelayTokenUpdated?.Invoke(null);
         StateChanged?.Invoke();
     }
@@ -683,6 +688,22 @@ public sealed class CloudAccountService : IDisposable
 
         PlanExpiresAtText = expiresIso.Length >= 10 ? expiresIso[..10] : string.Empty;
         IsOfflineGrace = false;
+        if (root.TryGetProperty("network", out var netEl) && netEl.ValueKind == JsonValueKind.Object)
+        {
+            var coordUrl = netEl.TryGetProperty("coord_url", out var cu) ? (cu.GetString() ?? string.Empty).Trim().TrimEnd('/') : string.Empty;
+            var directDomains = new List<string>();
+            if (netEl.TryGetProperty("direct_domains", out var dd) && dd.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in dd.EnumerateArray())
+                {
+                    var d = (item.GetString() ?? string.Empty).Trim();
+                    if (!string.IsNullOrEmpty(d)) directDomains.Add(d);
+                }
+            }
+            var netCfg = new CloudNetworkConfig(coordUrl, directDomains);
+            LatestNetworkConfig = netCfg;
+            CloudNetworkConfigUpdated?.Invoke(netCfg);
+        }
         _secrets.SetSecret(CachedEntitlementKey, raw);
     }
 

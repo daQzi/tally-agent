@@ -579,6 +579,16 @@ private struct AboutDingPinSubView: View {
                     }
                 )
             }
+            if !DingPinTransportBridge.managedNetworkEndpoints.is_cloud_managed {
+                Section(header: Text(l10n.t("ops.network.selfhost_section", default: "Self-Hosted Network Service"))) {
+                    Text(l10n.t("ops.network.selfhost_desc", default: "LAN, direct IP, and Tailscale work without a server."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button(l10n.t("ops.network.title", default: "Operations & Diagnostics")) {
+                        showOperations = true
+                    }
+                }
+            }
 
         }
         .listStyle(.insetGrouped)
@@ -607,6 +617,7 @@ private struct NetworkOperationsSheet: View {
     @State private var draft = NetworkOperationsSettings.load()
     @State private var result: Int32?
     @State private var checking = false
+    @State private var discovering = false
     @State private var message: String?
     @State private var showExport = false
     @State private var document = DiagnosticLogDocument(text: "")
@@ -615,7 +626,7 @@ private struct NetworkOperationsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
+                Section(footer: Text(l10n.t("ops.network.selfhost_desc", default: "LAN, direct IP, and Tailscale work without a server."))) {
                     TextField(l10n.t("ops.network.coord"), text: $draft.coord_url)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
@@ -630,16 +641,29 @@ private struct NetworkOperationsSheet: View {
                 }
                 Section {
                     Button(l10n.t("ops.network.restore")) { draft = .defaults }
+                    Button(action: discoverBootstrap) {
+                        HStack {
+                            Text(l10n.t(discovering ? "ops.network.discovering" : "ops.network.discover"))
+                            if discovering { Spacer(); ProgressView() }
+                        }
+                    }
+                    .disabled(discovering || checking || draft.coord_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button(action: checkConnectivity) {
                         HStack {
                             Text(l10n.t("ops.network.test"))
                             if checking { Spacer(); ProgressView() }
                         }
                     }
-                    .disabled(checking)
+                    .disabled(checking || discovering)
                     if let result {
-                        LabeledContent(l10n.t("ops.network.coord"), value: status(result & 1 != 0))
-                        LabeledContent(l10n.t("ops.network.relay"), value: status(result & 2 != 0))
+                        LabeledContent(
+                            l10n.t("ops.network.coord"),
+                            value: status(configured: (result & 4) != 0 || !draft.coord_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, reachable: (result & 1) != 0)
+                        )
+                        LabeledContent(
+                            l10n.t("ops.network.relay"),
+                            value: status(configured: (result & 8) != 0 || !draft.relay_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, reachable: (result & 2) != 0)
+                        )
                     }
                     if let message {
                         Text(message).font(.footnote).foregroundStyle(.secondary)
@@ -687,8 +711,30 @@ private struct NetworkOperationsSheet: View {
         }
     }
 
-    private func status(_ reachable: Bool) -> String {
-        l10n.t(reachable ? "ops.network.reachable" : "ops.network.unreachable")
+    private func status(configured: Bool, reachable: Bool) -> String {
+        if !configured { return l10n.t("ops.network.unconfigured") }
+        return l10n.t(reachable ? "ops.network.reachable" : "ops.network.unreachable")
+    }
+
+    private func discoverBootstrap() {
+        let coordURL = draft.coord_url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !coordURL.isEmpty else { return }
+        discovering = true
+        message = nil
+        result = nil
+        Task {
+            let resp = await DingPinTransportBridge.fetchSelfHostedBootstrap(coordURL: coordURL)
+            discovering = false
+            if resp.ok {
+                if let c = resp.coord_url, !c.isEmpty { draft.coord_url = c }
+                if let relays = resp.relay_urls, !relays.isEmpty {
+                    draft.relay_url = relays.joined(separator: ",")
+                }
+                message = l10n.t("ops.network.discover_ok")
+            } else {
+                message = l10n.t("ops.network.discover_failed")
+            }
+        }
     }
 
     private func checkConnectivity() {

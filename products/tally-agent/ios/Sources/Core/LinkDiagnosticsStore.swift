@@ -452,9 +452,21 @@ public enum LinkDiagnosisEvaluator {
         )
     }
 
-    public static func buildDirectRulesSnippet(coordURL: String, relayURL: String, enablePublicFallback: Bool) -> String {
-        var suffixes = ["1kb.ren"]
-        if enablePublicFallback { suffixes.append("iroh.link") }
+    public static func buildDirectRulesSnippet(
+        coordURL: String,
+        relayURL: String,
+        enablePublicFallback: Bool,
+        directDomains: [String] = DingPinTransportBridge.managedNetworkEndpoints.direct_domains,
+        stunHosts: [String] = DingPinTransportBridge.managedNetworkEndpoints.stun_hosts
+    ) -> String {
+        var suffixes: [String] = []
+        for raw in directDomains {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            if !clean.isEmpty && !suffixes.contains(clean) { suffixes.append(clean) }
+        }
+        if enablePublicFallback && !suffixes.contains("iroh.link") { suffixes.append("iroh.link") }
         var lines = [
             "# Tally Direct Rules (Clash / Mihomo / Surge / Shadowrocket)",
             "- PROCESS-NAME,Tally,DIRECT",
@@ -469,7 +481,8 @@ public enum LinkDiagnosisEvaluator {
         for item in ([coordURL] + relayURL.components(separatedBy: CharacterSet(charactersIn: ",; \t\n"))) {
             if let host = URL(string: item.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased(),
                !host.isEmpty,
-               host != "1kb.ren", !host.hasSuffix(".1kb.ren"), seen.insert(host).inserted {
+               !suffixes.contains(where: { host == $0 || host.hasSuffix(".\($0)") }),
+               seen.insert(host).inserted {
                 if host.split(separator: ".").count == 4 && host.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") }) {
                     lines.append("- IP-CIDR,\(host)/32,DIRECT,no-resolve")
                 } else {
@@ -477,8 +490,9 @@ public enum LinkDiagnosisEvaluator {
                 }
             }
         }
-        for stun in ["stun.miwifi.com", "stun.qq.com", "stun.chat.bilibili.com", "stun.douyucdn.cn", "stun.cloudflare.com"] {
-            lines.append("- DOMAIN,\(stun),DIRECT")
+        for stun in stunHosts {
+            let clean = stun.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !clean.isEmpty { lines.append("- DOMAIN,\(clean),DIRECT") }
         }
         return lines.joined(separator: "\n")
     }
@@ -492,19 +506,30 @@ public enum LinkDiagnosisEvaluator {
         return trf("diag.router_ai_prompt_tpl", localDesc, report.host_os.isEmpty ? "Desktop" : report.host_os, remoteDesc, reason)
     }
 
-    public static func buildProxyAIPrompt(report: LinkDiagReportModel, evaluated: EvaluatedLinkDiagnosis, coordURL: String, relayURL: String, enablePublicFallback: Bool) -> String {
-        var domains = ["*.1kb.ren"]
+    public static func buildProxyAIPrompt(
+        report: LinkDiagReportModel,
+        evaluated: EvaluatedLinkDiagnosis,
+        coordURL: String,
+        relayURL: String,
+        enablePublicFallback: Bool,
+        directDomains: [String] = DingPinTransportBridge.managedNetworkEndpoints.direct_domains
+    ) -> String {
+        var domains = directDomains
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
+            .filter { !$0.isEmpty }
+            .map { "*.\($0)" }
         if enablePublicFallback { domains.append("*.iroh.link") }
         for item in [coordURL, relayURL] {
             if let host = URL(string: item.trimmingCharacters(in: .whitespacesAndNewlines))?.host, !host.isEmpty {
                 domains.append(host)
             }
         }
+        let domainList = domains.isEmpty ? "(configured Tally endpoints)" : domains.joined(separator: ", ")
         let proxyBadge = evaluated.activeProxyBadge.isEmpty ? "iOS VPN / Surge / Shadowrocket" : evaluated.activeProxyBadge
         let onlyRemoteProxy = !report.local_tun_detected && !report.local_proxy_detected && (report.remote_tun_detected || report.remote_proxy_detected)
         let targetOS = onlyRemoteProxy ? (report.host_os.isEmpty ? "Desktop" : report.host_os) : "iOS"
         let tpl = tr("diag.proxy_ai_prompt_tpl", default: "Proxy bypass on %@ (%@): %@ | %@")
-        return String(format: tpl, locale: L10nStore.shared.effectiveLocale, targetOS, proxyBadge, "Tally (macOS/Windows/iOS)", domains.joined(separator: ", "))
+        return String(format: tpl, locale: L10nStore.shared.effectiveLocale, targetOS, proxyBadge, "Tally (macOS/Windows/iOS)", domainList)
     }
 
     public static func buildFullReport(report: LinkDiagReportModel, evaluated: EvaluatedLinkDiagnosis) -> String {

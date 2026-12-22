@@ -8,9 +8,18 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Publish from main after all checks pass (e.g. v1.0.0); leave blank for CI only'
+        description: 'Publish from main after all checks pass (e.g. v2.0.0); leave blank for CI only'
         required: false
         type: string
+      build_flavor:
+        description: 'Endpoint flavor: official (Cloud-managed) or opensource (self-hostable); auto-selected when release_tag is set'
+        required: false
+        type: choice
+        options:
+          - ""
+          - official
+          - opensource
+        default: ""
       packages_run_id:
         description: 'Optional failed main release run with identical app sources and four successful builds'
         required: false
@@ -30,6 +39,7 @@ jobs:
       actions: read
     outputs:
       tag: ${{ steps.release.outputs.tag }}
+      flavor: ${{ steps.flavor.outputs.flavor }}
     name: Shared i18n, Brand & Rust Core Tests
     runs-on: ubuntu-latest
     steps:
@@ -63,6 +73,31 @@ jobs:
           test -s ".github/releases/$REQUESTED_TAG.md"
           echo "tag=$REQUESTED_TAG" >> "$GITHUB_OUTPUT"
 
+      - name: Determine build flavor and validate official Cloud variable
+        id: flavor
+        env:
+          REQUESTED_FLAVOR: ${{ inputs.build_flavor }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          TALLY_CLOUD_URL: ${{ vars.TALLY_CLOUD_URL }}
+        run: |
+          if [[ -n "$REQUESTED_FLAVOR" ]]; then
+            FLAVOR="$REQUESTED_FLAVOR"
+          elif [[ -n "$RELEASE_TAG" ]]; then
+            FLAVOR="official"
+          else
+            FLAVOR="opensource"
+          fi
+          if [[ "$FLAVOR" != "official" && "$FLAVOR" != "opensource" ]]; then
+            echo "Invalid build_flavor: $FLAVOR" >&2
+            exit 1
+          fi
+          if [[ "$FLAVOR" == "official" && -z "${TALLY_CLOUD_URL:-}" ]]; then
+            echo "ERROR: Missing repository variable TALLY_CLOUD_URL for official commercial build." >&2
+            exit 1
+          fi
+          echo "flavor=$FLAVOR" >> "$GITHUB_OUTPUT"
+          echo "Selected build flavor: $FLAVOR"
+
       - name: Check original build before reusing release packages
         if: inputs.packages_run_id != ''
         env:
@@ -83,28 +118,34 @@ jobs:
           git diff --exit-code --stat "$source" HEAD -- . ':!.github/workflows/ci-multiplatform.yml' \
             ':!scripts/prepare_release.py' ':!scripts/test_prepare_release.py'
 
-      - name: Verify 10-language catalogs, versions, and brand hygiene
+      - name: Install coordinator and test Python dependencies
+        run: python3 -m pip install --no-cache-dir -r server/coord/requirements.txt
+
+      - name: Verify 10-language catalogs, endpoints, versions, and brand hygiene
         run: |
+          python3 scripts/sync_endpoints.py --check
           python3 scripts/sync_stun.py --check
-          python3 -m unittest discover -s scripts -p test_prepare_release.py -v
+          python3 -m unittest discover -s scripts -p 'test_*.py' -v
           python3 scripts/sync_i18n.py --check
           python3 scripts/sync_version.py --check
           python3 scripts/sync_brushed_reel.py --check
           python3 -c 'import json; json.load(open("shared/brand/theme_tokens.json"))'
 
-      - name: Run Rust transport core unit tests
+      - name: Run Rust transport core unit tests (open-source defaults)
+        env:
+          TALLY_IGNORE_LOCAL_ENDPOINTS: "1"
         run: cargo test --manifest-path third_party/openuu/Cargo.toml -p openuu-core
 
       - name: Run coordinator service unit tests
-        run: |
-          python3 -m pip install --no-cache-dir -r server/coord/requirements.txt
-          python3 -m unittest discover -s server/coord -p 'test_*.py' -v
+        run: python3 -m unittest discover -s server/coord -p 'test_*.py' -v
 
   build-macos:
     if: inputs.packages_run_id == ''
     name: macOS Host (Universal arm64+x64 DMG)
     needs: validate-shared
     runs-on: macos-15
+    env:
+      TALLY_IGNORE_LOCAL_ENDPOINTS: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -119,7 +160,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: third_party/openuu
-          key: macos-universal
+          key: macos-universal-${{ needs.validate-shared.outputs.flavor }}
+
+      - name: Configure official commercial endpoints
+        if: needs.validate-shared.outputs.flavor == 'official'
+        env:
+          CLOUD_URL: ${{ vars.TALLY_CLOUD_URL }}
+          PINNED_CA_ORIGINS: ${{ vars.TALLY_PINNED_CA_ORIGINS }}
+          CUSTOM_CA_PEM_B64: ${{ secrets.TALLY_CUSTOM_CA_PEM_B64 }}
+        run: |
+          echo "TALLY_CLOUD_URL=${CLOUD_URL:?Missing TALLY_CLOUD_URL}" >> "$GITHUB_ENV"
+          if [[ -n "${PINNED_CA_ORIGINS:-}" ]]; then
+            echo "TALLY_PINNED_CA_ORIGINS=$PINNED_CA_ORIGINS" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "${CUSTOM_CA_PEM_B64:-}" ]]; then
+            CA_FILE="$RUNNER_TEMP/tally-custom-ca.pem"
+            printf '%s' "$CUSTOM_CA_PEM_B64" | base64 --decode > "$CA_FILE"
+            grep -q 'BEGIN CERTIFICATE' "$CA_FILE"
+            echo "TALLY_CUSTOM_CA_PEM=$CA_FILE" >> "$GITHUB_ENV"
+          fi
 
       - name: Build macOS Universal transport staticlib
         run: ./scripts/build_transport_core.sh --macos-universal
@@ -187,7 +246,12 @@ jobs:
               echo "ERROR: Tally Meeting must not link openuu" >&2
               exit 1
             fi
+            FLAVOR="${{ needs.validate-shared.outputs.flavor }}" python3 -c 'import json, os; f = os.environ["FLAVOR"]; cfg = json.load(open("build/Tally Meeting.app/Contents/Resources/cloud_endpoints.json")); u = cfg.get("cloud_url", "").strip(); assert bool(u) == (f == "official"), f"Meeting cloud_endpoints.json mismatch: flavor={f} cloud_url={u!r}"'
           )
+
+      - name: Clean temporary custom CA file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/tally-custom-ca.pem"
 
       - uses: actions/upload-artifact@v4
         if: needs.validate-shared.outputs.tag != ''
@@ -206,6 +270,8 @@ jobs:
     name: iOS Client (Simulator + Unsigned IPA)
     needs: [validate-shared, build-macos]
     runs-on: macos-15
+    env:
+      TALLY_IGNORE_LOCAL_ENDPOINTS: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -220,7 +286,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: third_party/openuu
-          key: ios
+          key: ios-${{ needs.validate-shared.outputs.flavor }}
+
+      - name: Configure official commercial endpoints
+        if: needs.validate-shared.outputs.flavor == 'official'
+        env:
+          CLOUD_URL: ${{ vars.TALLY_CLOUD_URL }}
+          PINNED_CA_ORIGINS: ${{ vars.TALLY_PINNED_CA_ORIGINS }}
+          CUSTOM_CA_PEM_B64: ${{ secrets.TALLY_CUSTOM_CA_PEM_B64 }}
+        run: |
+          echo "TALLY_CLOUD_URL=${CLOUD_URL:?Missing TALLY_CLOUD_URL}" >> "$GITHUB_ENV"
+          if [[ -n "${PINNED_CA_ORIGINS:-}" ]]; then
+            echo "TALLY_PINNED_CA_ORIGINS=$PINNED_CA_ORIGINS" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "${CUSTOM_CA_PEM_B64:-}" ]]; then
+            CA_FILE="$RUNNER_TEMP/tally-custom-ca.pem"
+            printf '%s' "$CUSTOM_CA_PEM_B64" | base64 --decode > "$CA_FILE"
+            grep -q 'BEGIN CERTIFICATE' "$CA_FILE"
+            echo "TALLY_CUSTOM_CA_PEM=$CA_FILE" >> "$GITHUB_ENV"
+          fi
 
       - name: Replay iOS first-picture and window-switch events
         run: ./products/tally-agent/ios/scripts/test_video_startup.sh
@@ -232,6 +316,10 @@ jobs:
 
       - name: Build and verify unsigned iPhone/iPad IPA
         run: ./products/tally-agent/ios/scripts/build_ios.sh --unsigned-ipa
+
+      - name: Clean temporary custom CA file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/tally-custom-ca.pem"
 
       - uses: actions/upload-artifact@v4
         if: needs.validate-shared.outputs.tag != ''
@@ -248,6 +336,8 @@ jobs:
     name: Windows Host (C++ Media + .NET 8 WPF)
     needs: validate-shared
     runs-on: windows-latest
+    env:
+      TALLY_IGNORE_LOCAL_ENDPOINTS: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -266,7 +356,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: third_party/openuu
-          key: windows
+          key: windows-${{ needs.validate-shared.outputs.flavor }}
+
+      - name: Configure official commercial endpoints
+        if: needs.validate-shared.outputs.flavor == 'official'
+        shell: pwsh
+        env:
+          CLOUD_URL: ${{ vars.TALLY_CLOUD_URL }}
+          PINNED_CA_ORIGINS: ${{ vars.TALLY_PINNED_CA_ORIGINS }}
+          CUSTOM_CA_PEM_B64: ${{ secrets.TALLY_CUSTOM_CA_PEM_B64 }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:CLOUD_URL)) { throw 'Missing TALLY_CLOUD_URL' }
+          "TALLY_CLOUD_URL=$env:CLOUD_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if (-not [string]::IsNullOrWhiteSpace($env:PINNED_CA_ORIGINS)) {
+            "TALLY_PINNED_CA_ORIGINS=$env:PINNED_CA_ORIGINS" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:CUSTOM_CA_PEM_B64)) {
+            $caFile = Join-Path $env:RUNNER_TEMP "tally-custom-ca.pem"
+            [IO.File]::WriteAllBytes($caFile, [Convert]::FromBase64String($env:CUSTOM_CA_PEM_B64))
+            $pem = Get-Content -Raw -Path $caFile
+            if ($pem -notmatch 'BEGIN CERTIFICATE') { throw 'Decoded custom CA missing BEGIN CERTIFICATE' }
+            "TALLY_CUSTOM_CA_PEM=$caFile" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
 
       - name: Replay Windows Listen history and transcription
         run: dotnet run --project tests/WindowsListen/WindowsListen.csproj
@@ -280,6 +391,17 @@ jobs:
         shell: pwsh
         run: |
           & .\products\tally-meeting\windows\scripts\build_meeting.ps1 -Configuration Release -Runtime win-x64
+          $cfg = Get-Content -Raw "products\tally-meeting\windows\build\publish-meeting-win-x64\network\cloud_endpoints.json" | ConvertFrom-Json
+          $hasCloud = -not [string]::IsNullOrWhiteSpace($cfg.cloud_url)
+          $expected = ("${{ needs.validate-shared.outputs.flavor }}" -eq "official")
+          if ($hasCloud -ne $expected) { throw "Meeting cloud_endpoints.json mismatch for flavor=${{ needs.validate-shared.outputs.flavor }}" }
+
+      - name: Clean temporary custom CA file
+        if: always()
+        shell: pwsh
+        run: |
+          $caFile = Join-Path $env:RUNNER_TEMP "tally-custom-ca.pem"
+          if (Test-Path $caFile) { Remove-Item -Force $caFile }
 
       - name: Package Windows x64 installers
         if: needs.validate-shared.outputs.tag != ''
@@ -312,6 +434,8 @@ jobs:
     name: Android Client (NDK + Gradle)
     needs: validate-shared
     runs-on: ubuntu-latest
+    env:
+      TALLY_IGNORE_LOCAL_ENDPOINTS: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -345,7 +469,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: third_party/openuu
-          key: android
+          key: android-${{ needs.validate-shared.outputs.flavor }}
+
+      - name: Configure official commercial endpoints
+        if: needs.validate-shared.outputs.flavor == 'official'
+        env:
+          CLOUD_URL: ${{ vars.TALLY_CLOUD_URL }}
+          PINNED_CA_ORIGINS: ${{ vars.TALLY_PINNED_CA_ORIGINS }}
+          CUSTOM_CA_PEM_B64: ${{ secrets.TALLY_CUSTOM_CA_PEM_B64 }}
+        run: |
+          echo "TALLY_CLOUD_URL=${CLOUD_URL:?Missing TALLY_CLOUD_URL}" >> "$GITHUB_ENV"
+          if [[ -n "${PINNED_CA_ORIGINS:-}" ]]; then
+            echo "TALLY_PINNED_CA_ORIGINS=$PINNED_CA_ORIGINS" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "${CUSTOM_CA_PEM_B64:-}" ]]; then
+            CA_FILE="$RUNNER_TEMP/tally-custom-ca.pem"
+            printf '%s' "$CUSTOM_CA_PEM_B64" | base64 --decode > "$CA_FILE"
+            grep -q 'BEGIN CERTIFICATE' "$CA_FILE"
+            echo "TALLY_CUSTOM_CA_PEM=$CA_FILE" >> "$GITHUB_ENV"
+          fi
 
       - name: Build Android transport and run tests
         env:
@@ -405,6 +547,10 @@ jobs:
           name: android-unit-test-reports
           path: products/tally-agent/android/app/build/reports/tests/testDebugUnitTest
           if-no-files-found: ignore
+
+      - name: Clean temporary custom CA file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/tally-custom-ca.pem"
 
   publish:
     name: Verify packages and publish GitHub Release

@@ -76,9 +76,6 @@ public struct CloudLoginGateView: View {
                     .font(.system(size: 14, weight: .medium, design: .serif))
                     .foregroundStyle(paper.ink)
                 Spacer()
-                Text(cloud.config.cloudURL.replacingOccurrences(of: "https://", with: ""))
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(paper.tertiary)
             }
             .padding(.horizontal, 28)
             .frame(height: 48)

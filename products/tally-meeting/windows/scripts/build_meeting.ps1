@@ -16,10 +16,20 @@ $PublishDir = Join-Path $WinDir "build\publish-meeting-$Runtime"
 dotnet publish (Join-Path $WinDir "TallyMeeting.csproj") -c $Configuration -r $Runtime --self-contained true -o $PublishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish TallyMeeting failed with exit code $LASTEXITCODE" }
 
-foreach ($required in @("TallyMeeting.exe", "network\default_endpoints.json", "network\tally-origin.crt")) {
+Write-Host "==> 3. Emitting minimal Tally Cloud endpoint bundle..."
+python "$RootDir\scripts\sync_endpoints.py" --emit-meeting-bundle (Join-Path $PublishDir "network")
+if ($LASTEXITCODE -ne 0) { throw "sync_endpoints.py --emit-meeting-bundle failed with exit code $LASTEXITCODE" }
+
+foreach ($required in @("TallyMeeting.exe", "network\cloud_endpoints.json")) {
     $path = Join-Path $PublishDir $required
     if (-not (Test-Path $path)) {
         throw "Required component missing from Tally Meeting publish output: $path"
+    }
+}
+if (-not [string]::IsNullOrWhiteSpace($env:TALLY_CUSTOM_CA_PEM)) {
+    $caOut = Join-Path $PublishDir "network\custom-ca.pem"
+    if (-not (Test-Path $caOut)) {
+        throw "Expected custom CA PEM missing from Tally Meeting publish output: $caOut"
     }
 }
 foreach ($forbidden in @("dingpin_transport.dll", "dingpin_win_media.dll", "tally-hook.exe", "Pi\node.exe")) {

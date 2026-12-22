@@ -48,6 +48,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -559,6 +560,19 @@ fun MobileSettingsScreen(
                         )
                     }
                 }
+                if (!ren.onekb.openuu.ManagedNetworkEndpoints.current.isCloudManaged) {
+                    SettingsSectionGroup(title = tr("ops.network.selfhost_section"), colors = colors) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(tr("ops.network.selfhost_desc"), fontSize = 13.sp, color = colors.muted)
+                            OutlinedButton(onClick = { showOperations = true }) {
+                                Text(tr("ops.network.title"))
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -639,26 +653,65 @@ private fun NetworkOperationsSheet(
                 .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(tr("ops.network.title"), fontSize = 20.sp, fontWeight = FontWeight.Medium)
+            var discovering by remember { mutableStateOf(false) }
+            Text(
+                tr(
+                    if (ren.onekb.openuu.ManagedNetworkEndpoints.current.isCloudManaged) "ops.network.title"
+                    else "ops.network.selfhost_section"
+                ),
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(tr("ops.network.selfhost_desc"), fontSize = 12.sp, color = colors.muted)
             OutlinedTextField(
                 draft.coordUrl, { update(draft.copy(coordUrl = it)) },
                 modifier = Modifier.fillMaxWidth(), label = { Text(tr("ops.network.coord")) },
-                singleLine = true, enabled = !checking,
+                singleLine = true, enabled = !checking && !discovering,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
             )
             OutlinedTextField(
                 draft.relayUrl, { update(draft.copy(relayUrl = it)) },
                 modifier = Modifier.fillMaxWidth(), label = { Text(tr("ops.network.relay")) },
-                singleLine = true, enabled = !checking,
+                singleLine = true, enabled = !checking && !discovering,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
             )
             OutlinedTextField(
                 draft.relayToken, { update(draft.copy(relayToken = it)) },
                 modifier = Modifier.fillMaxWidth(), label = { Text(tr("ops.network.token")) },
-                singleLine = true, enabled = !checking,
+                singleLine = true, enabled = !checking && !discovering,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 visualTransformation = PasswordVisualTransformation()
             )
+            TextButton(onClick = {
+                scope.launch {
+                    discovering = true
+                    checkResult = null
+                    message = null
+                    val resp = viewModel.fetchSelfHostedBootstrap(draft.coordUrl)
+                    discovering = false
+                    if (resp.optBoolean("ok", false)) {
+                        val discoveredCoord = resp.optString("coord_url").ifBlank { draft.coordUrl.trim() }
+                        val relaysArr = resp.optJSONArray("relay_urls")
+                        val relays = buildList {
+                            if (relaysArr != null) {
+                                for (i in 0 until relaysArr.length()) {
+                                    relaysArr.optString(i).trim().takeIf(String::isNotEmpty)?.let(::add)
+                                }
+                            }
+                        }
+                        draft = draft.copy(
+                            coordUrl = discoveredCoord,
+                            relayUrl = if (relays.isNotEmpty()) relays.joinToString(",") else draft.relayUrl
+                        )
+                        message = "ops.network.discover_ok"
+                    } else {
+                        message = "ops.network.discover_failed"
+                    }
+                }
+            }, enabled = !checking && !discovering && draft.coordUrl.isNotBlank()) {
+                Text(tr(if (discovering) "ops.network.discovering" else "ops.network.discover"))
+                if (discovering) CircularProgressIndicator(Modifier.padding(start = 8.dp).size(16.dp), strokeWidth = 2.dp)
+            }
             TextButton(onClick = {
                 scope.launch {
                     checking = true
@@ -669,13 +722,23 @@ private fun NetworkOperationsSheet(
                     if (response >= 0) checkResult = response
                     else message = if (response == -3) "ops.network.invalid" else "ops.network.test_failed"
                 }
-            }, enabled = !checking) {
+            }, enabled = !checking && !discovering) {
                 Text(tr("ops.network.test"))
                 if (checking) CircularProgressIndicator(Modifier.padding(start = 8.dp).size(16.dp), strokeWidth = 2.dp)
             }
             checkResult?.let { result ->
-                val coord = if (result and 1 != 0) "ops.network.reachable" else "ops.network.unreachable"
-                val relay = if (result and 2 != 0) "ops.network.reachable" else "ops.network.unreachable"
+                val coordConfigured = (result and 4 != 0) || draft.coordUrl.isNotBlank()
+                val relayConfigured = (result and 8 != 0) || draft.relayUrl.isNotBlank()
+                val coord = when {
+                    !coordConfigured -> "ops.network.unconfigured"
+                    result and 1 != 0 -> "ops.network.reachable"
+                    else -> "ops.network.unreachable"
+                }
+                val relay = when {
+                    !relayConfigured -> "ops.network.unconfigured"
+                    result and 2 != 0 -> "ops.network.reachable"
+                    else -> "ops.network.unreachable"
+                }
                 Text(tr("ops.network.coord") + " · " + tr(coord), color = colors.muted)
                 Text(tr("ops.network.relay") + " · " + tr(relay), color = colors.muted)
             }

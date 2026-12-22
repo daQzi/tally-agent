@@ -346,24 +346,38 @@ public static class LinkDiagnosticsService
         return (headline, detail, DiagHealthLevel.Warning);
     }
 
-    public static string BuildProxyDirectRulesSnippet(string coordUrl, string relayUrl, bool enablePublicFallback)
+    public static string BuildProxyDirectRulesSnippet(
+        string coordUrl,
+        string relayUrl,
+        bool enablePublicFallback,
+        IEnumerable<string>? directDomains = null,
+        IEnumerable<string>? stunHosts = null)
     {
+        var suffixes = new List<string>();
+        foreach (var raw in directDomains ?? Array.Empty<string>())
+        {
+            var clean = (raw ?? string.Empty).Trim().ToLowerInvariant().TrimEnd('.');
+            if (!string.IsNullOrEmpty(clean) && !suffixes.Contains(clean)) suffixes.Add(clean);
+        }
         var lines = new List<string>
         {
             "# Tally Direct Rules (Clash / Mihomo / Surge)",
             "- PROCESS-NAME,TallyService.exe,DIRECT",
             "- PROCESS-NAME,Tally,DIRECT",
             "- PROCESS-NAME,Tally.exe,DIRECT",
-            "- PROCESS-NAME,DingPin,DIRECT",
-            "- DOMAIN-SUFFIX,1kb.ren,DIRECT"
+            "- PROCESS-NAME,DingPin,DIRECT"
         };
+        foreach (var s in suffixes)
+        {
+            lines.Add($"- DOMAIN-SUFFIX,{s},DIRECT");
+        }
         var extra = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var raw in (coordUrl + "," + relayUrl).Split(new[] { ',', ';', ' ', '\t', '\n' }, StringSplitOptions.RemoveEmptyEntries))
         {
             if (Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Host))
             {
                 var h = uri.Host.TrimEnd('.').ToLowerInvariant();
-                if (h != "1kb.ren" && !h.EndsWith(".1kb.ren", StringComparison.Ordinal))
+                if (!suffixes.Any(s => h == s || h.EndsWith("." + s, StringComparison.Ordinal)))
                 {
                     extra.Add(h);
                 }
@@ -376,9 +390,10 @@ public static class LinkDiagnosticsService
                 ? $"- IP-CIDR,{h}/32,DIRECT,no-resolve"
                 : $"- DOMAIN,{h},DIRECT");
         }
-        foreach (var stun in new[] { "stun.miwifi.com", "stun.qq.com", "stun.chat.bilibili.com", "stun.douyucdn.cn", "stun.cloudflare.com" })
+        foreach (var stun in stunHosts ?? Array.Empty<string>())
         {
-            lines.Add($"- DOMAIN,{stun},DIRECT");
+            var clean = (stun ?? string.Empty).Trim().ToLowerInvariant();
+            if (!string.IsNullOrEmpty(clean)) lines.Add($"- DOMAIN,{clean},DIRECT");
         }
         return string.Join("\n", lines);
     }
@@ -395,7 +410,10 @@ public static class LinkDiagnosticsService
         return l.Format("diag.router_ai_prompt_tpl", localDesc, hostOs, remoteDesc, punchReason);
     }
 
-    public static string BuildProxyAiPrompt(EvaluatedLinkDiagnosis eval, LinkDiagReport? report = null)
+    public static string BuildProxyAiPrompt(
+        EvaluatedLinkDiagnosis eval,
+        LinkDiagReport? report = null,
+        IEnumerable<string>? directDomains = null)
     {
         var l = L10nService.Instance;
         var detected = string.IsNullOrWhiteSpace(eval.ActiveProxyBadge) ? "System Proxy / TUN" : eval.ActiveProxyBadge;
@@ -406,7 +424,14 @@ public static class LinkDiagnosticsService
         var osLabel = onlyRemoteProxy
             ? (string.IsNullOrWhiteSpace(report!.HostOs) ? "Desktop" : report.HostOs)
             : "Windows";
-        return l.Format("diag.proxy_ai_prompt_tpl", osLabel, detected, procList, "*.1kb.ren");
+        var domainList = (directDomains ?? Array.Empty<string>())
+            .Select(d => (d ?? string.Empty).Trim().ToLowerInvariant().TrimEnd('.'))
+            .Where(d => !string.IsNullOrEmpty(d))
+            .Distinct()
+            .Select(d => $"*.{d}")
+            .ToArray();
+        var summary = domainList.Length > 0 ? string.Join(", ", domainList) : "(configured Tally endpoints)";
+        return l.Format("diag.proxy_ai_prompt_tpl", osLabel, detected, procList, summary);
     }
 
     public static string BuildCopyableReport(string targetLabel, LinkDiagReport report, EvaluatedLinkDiagnosis eval)

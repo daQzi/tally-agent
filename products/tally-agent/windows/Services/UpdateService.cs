@@ -39,10 +39,26 @@ public sealed record UpdateCheckResult(
 
 public static class UpdateService
 {
-    public static string ReleasesPageUrl =>
-        Environment.GetEnvironmentVariable("TALLY_RELEASES_PAGE")?.Trim() is { Length: > 0 } env
-            ? env
-            : "https://github.com/daQzi/tally/releases/";
+    public static string ReleasesPageUrl
+    {
+        get
+        {
+            if (Environment.GetEnvironmentVariable("TALLY_RELEASES_PAGE")?.Trim() is { Length: > 0 } env)
+                return env;
+            var raw = Bridge.DingPinTransportBridge.GetManagedNetworkEndpointsJson();
+            if (!string.IsNullOrEmpty(raw))
+            {
+                try
+                {
+                    var managed = JsonSerializer.Deserialize<Models.ManagedNetworkEndpoints>(raw);
+                    if (!string.IsNullOrWhiteSpace(managed?.ReleasesPageUrl))
+                        return managed!.ReleasesPageUrl;
+                }
+                catch { }
+            }
+            return "https://github.com/daQzi/tally/releases/";
+        }
+    }
 
     private static readonly HttpClient DownloadHttp = new() { Timeout = TimeSpan.FromMinutes(15) };
 

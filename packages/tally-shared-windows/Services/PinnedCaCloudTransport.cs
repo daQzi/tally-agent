@@ -21,14 +21,15 @@ public delegate Task<(int Status, string Body, string Error)> CloudHttpRequestHa
     CancellationToken ct);
 
 /// <summary>
-/// Pure .NET strict-TLS HTTPS transport that loads public Tally Cloud defaults from
-/// <c>network/default_endpoints.json</c> and validates server certificates strictly against
-/// system trust roots plus the public bundled <c>network/tally-origin.crt</c> CA.
-/// Enables standalone products (such as <c>Tally Meeting</c>) to talk to Tally Cloud without linking <c>dingpin_transport.dll</c>.
+/// Pure .NET strict-TLS HTTPS transport that loads public Tally Cloud configuration from
+/// <c>network/cloud_endpoints.json</c> and validates server certificates strictly against
+/// system trust roots, adding optional bundled <c>network/custom-ca.pem</c> strictly for
+/// origins explicitly listed in <c>pinned_ca_origins</c>.
 /// </summary>
 public static class PinnedCaCloudTransport
 {
     private static readonly Lazy<X509Certificate2Collection> BundledRoots = new(LoadBundledRoots);
+    private static readonly Lazy<HashSet<string>> PinnedOrigins = new(LoadPinnedOrigins);
     private static readonly Lazy<HttpClient> SharedClient = new(CreatePinnedHttpClient);
 
     public static HttpClient Client => SharedClient.Value;
@@ -40,7 +41,7 @@ public static class PinnedCaCloudTransport
         if (!string.IsNullOrEmpty(envUrl))
             return new CloudConfig(envUrl, envPub);
 
-        var endpointsPath = FindBundledFile("default_endpoints.json");
+        var endpointsPath = FindBundledFile("cloud_endpoints.json") ?? FindBundledFile("default_endpoints.json");
         if (endpointsPath is not null)
         {
             try
@@ -101,6 +102,7 @@ public static class PinnedCaCloudTransport
     {
         var handler = new HttpClientHandler
         {
+            AllowAutoRedirect = false,
             ServerCertificateCustomValidationCallback = ValidateCertificate
         };
         return new HttpClient(handler)
@@ -110,16 +112,19 @@ public static class PinnedCaCloudTransport
     }
 
     private static bool ValidateCertificate(
-        HttpRequestMessage _,
+        HttpRequestMessage requestMessage,
         X509Certificate2? cert,
         X509Chain? chain,
         SslPolicyErrors errors)
     {
         if (errors == SslPolicyErrors.None) return true;
         if (cert is null) return false;
-        // Never bypass hostname mismatch or missing cert; only verify custom root CA trust.
+        // Never bypass hostname mismatch or missing cert.
         if ((errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0) return false;
         if ((errors & SslPolicyErrors.RemoteCertificateNotAvailable) != 0) return false;
+
+        var origin = NormalizeOrigin(requestMessage.RequestUri);
+        if (origin is null || !PinnedOrigins.Value.Contains(origin)) return false;
 
         var roots = BundledRoots.Value;
         if (roots.Count == 0) return false;
@@ -139,10 +144,79 @@ public static class PinnedCaCloudTransport
         return customChain.Build(cert);
     }
 
+    private static string? NormalizeOrigin(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        return Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri) ? NormalizeOrigin(uri) : null;
+    }
+
+    private static string? NormalizeOrigin(Uri? uri)
+    {
+        if (uri is null || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (string.IsNullOrEmpty(uri.Host)) return null;
+        var host = uri.Host.ToLowerInvariant();
+        if (host.Contains(':') && !host.StartsWith('['))
+            host = $"[{host}]";
+        return uri.IsDefaultPort || uri.Port == 443 ? $"https://{host}" : $"https://{host}:{uri.Port}";
+    }
+
+    private static HashSet<string> LoadPinnedOrigins()
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var envPinned = (Environment.GetEnvironmentVariable("TALLY_PINNED_CA_ORIGINS") ?? string.Empty).Trim();
+        if (!string.IsNullOrEmpty(envPinned))
+        {
+            foreach (var item in envPinned.Split([',', ';', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                var norm = NormalizeOrigin(item);
+                if (norm is not null) set.Add(norm);
+            }
+            return set;
+        }
+        var endpointsPath = FindBundledFile("cloud_endpoints.json") ?? FindBundledFile("default_endpoints.json");
+        if (endpointsPath is not null)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(endpointsPath));
+                var root = doc.RootElement;
+                if (root.TryGetProperty("pinned_ca_origins", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var el in arr.EnumerateArray())
+                    {
+                        var norm = NormalizeOrigin(el.GetString());
+                        if (norm is not null) set.Add(norm);
+                    }
+                }
+                if (set.Count == 0 && BundledRoots.Value.Count > 0)
+                {
+                    var fallback = LoadDefaultCloudConfig().NormalizedCloudUrl;
+                    var norm = NormalizeOrigin(fallback);
+                    if (norm is not null) set.Add(norm);
+                }
+            }
+            catch { }
+        }
+        return set;
+    }
+
     private static X509Certificate2Collection LoadBundledRoots()
     {
         var roots = new X509Certificate2Collection();
-        var pemPath = FindBundledFile("tally-origin.crt");
+        var envCa = (Environment.GetEnvironmentVariable("TALLY_CUSTOM_CA_PEM") ?? string.Empty).Trim();
+        if (!string.IsNullOrEmpty(envCa))
+        {
+            try
+            {
+                if (File.Exists(envCa))
+                    roots.ImportFromPemFile(envCa);
+                else if (envCa.Contains("-----BEGIN CERTIFICATE-----", StringComparison.Ordinal))
+                    roots.ImportFromPem(envCa);
+            }
+            catch { }
+        }
+        var pemPath = FindBundledFile("custom-ca.pem");
         if (pemPath is not null)
         {
             try

@@ -52,7 +52,8 @@ sealed interface UpdateUiState {
 
 object AppUpdater {
     private val sha256Pattern = Regex("[0-9a-fA-F]{64}")
-    const val RELEASES_PAGE_URL = "https://github.com/daQzi/tally/releases/"
+    val RELEASES_PAGE_URL: String
+        get() = ren.onekb.openuu.ManagedNetworkEndpoints.current.releasesPageUrl
 
     fun normalizeChannel(raw: String?): String =
         if (raw?.trim()?.equals("beta", ignoreCase = true) == true) "beta" else "stable"

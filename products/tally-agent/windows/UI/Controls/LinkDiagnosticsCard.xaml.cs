@@ -140,13 +140,26 @@ public partial class LinkDiagnosticsCard : System.Windows.Controls.UserControl
 
     private void OnCopyRulesClicked(object sender, RoutedEventArgs e)
     {
-        CopyWithHint(LinkDiagnosticsService.BuildProxyDirectRulesSnippet("", "", false));
+        var raw = DingPin.Windows.Bridge.DingPinTransportBridge.GetManagedNetworkEndpointsJson();
+        var managed = raw is null
+            ? new DingPin.Windows.Models.ManagedNetworkEndpoints()
+            : (System.Text.Json.JsonSerializer.Deserialize<DingPin.Windows.Models.ManagedNetworkEndpoints>(raw) ?? new());
+        CopyWithHint(LinkDiagnosticsService.BuildProxyDirectRulesSnippet(
+            managed.CoordUrl,
+            managed.RelayUrl,
+            false,
+            managed.DirectDomains,
+            managed.StunHosts));
     }
 
     private void OnCopyProxyAiClicked(object sender, RoutedEventArgs e)
     {
         if (_lastEval == null) return;
-        CopyWithHint(LinkDiagnosticsService.BuildProxyAiPrompt(_lastEval, _lastReport));
+        var raw = DingPin.Windows.Bridge.DingPinTransportBridge.GetManagedNetworkEndpointsJson();
+        var managed = raw is null
+            ? new DingPin.Windows.Models.ManagedNetworkEndpoints()
+            : (System.Text.Json.JsonSerializer.Deserialize<DingPin.Windows.Models.ManagedNetworkEndpoints>(raw) ?? new());
+        CopyWithHint(LinkDiagnosticsService.BuildProxyAiPrompt(_lastEval, _lastReport, managed.DirectDomains));
     }
 
     private void OnCopyRouterAiClicked(object sender, RoutedEventArgs e)

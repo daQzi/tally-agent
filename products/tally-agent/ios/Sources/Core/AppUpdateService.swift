@@ -39,7 +39,10 @@ public enum MobileUpdateCheckState: Sendable, Equatable {
 }
 
 public enum AppUpdateService {
-    public static let releasesPageURL = URL(string: "https://github.com/daQzi/tally/releases/")!
+    public static var releasesPageURL: URL {
+        URL(string: DingPinTransportBridge.managedNetworkEndpoints.releases_page_url)
+            ?? URL(string: "https://github.com/daQzi/tally/releases/")!
+    }
 
     private struct CheckResult: Decodable {
         let release: MobileUpdateRelease?

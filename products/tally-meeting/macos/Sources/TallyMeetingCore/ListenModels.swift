@@ -335,16 +335,16 @@ public struct AIProviderPreset: Sendable, Identifiable, Equatable {
         self.badge = badge
     }
 
-    public static let code1024 = AIProviderPreset(
-        id: "code1024",
-        name: "Code1024",
-        baseURL: "https://api.code1024.cc/v1",
-        defaultModel: "gpt-4o-mini",
-        badge: "默认"
+    public static let custom = AIProviderPreset(
+        id: "custom",
+        name: "自定义 OpenAI 兼容",
+        baseURL: "",
+        defaultModel: "",
+        badge: "BYOK"
     )
 
     public static let catalog: [AIProviderPreset] = [
-        code1024,
+        custom,
         AIProviderPreset(
             id: "deepseek",
             name: "DeepSeek",
@@ -578,8 +578,8 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
         silenceTailMs: Int = 2500,
         autoAnswerCooldownSeconds: Double = 15.0,
         stealthShareHidden: Bool = false,
-        openAIBaseURL: String = AIProviderPreset.code1024.baseURL,
-        openAIModel: String = "gpt-4o-mini",
+        openAIBaseURL: String = "",
+        openAIModel: String = "",
         ollamaBaseURL: String = "http://127.0.0.1:11434",
         ollamaModel: String = "qwen2.5:7b",
         localCLICommand: String = "claude",
@@ -600,7 +600,7 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
         localONNXDownloadMirror: String = "",
         ambientNoAudioMode: Bool = false,
         preferredMicDeviceUID: String = "",
-        aiProviderPresetID: String = AIProviderPreset.code1024.id,
+        aiProviderPresetID: String = AIProviderPreset.custom.id,
         fallbackProviderEnabled: Bool = true,
         autoDetectMeetingType: Bool = true,
         includeSpeakerLabelsInNotes: Bool = true,
@@ -617,7 +617,7 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
         sttAPIKey: String = "",
         disabledSkillIDs: [String] = [],
         scanExternalAgentSkills: Bool = false,
-        useTallyCloudManagedAI: Bool = true,
+        useTallyCloudManagedAI: Bool = false,
         useTallyCloudManagedSTT: Bool = true,
         syncLiveQAToMobile: Bool = true
     ) {
@@ -683,7 +683,7 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
         silenceTailMs = max(1000, min(8000, try c.decodeIfPresent(Int.self, forKey: .silenceTailMs) ?? 2500))
         autoAnswerCooldownSeconds = max(5.0, min(60.0, try c.decodeIfPresent(Double.self, forKey: .autoAnswerCooldownSeconds) ?? 15.0))
         stealthShareHidden = try c.decodeIfPresent(Bool.self, forKey: .stealthShareHidden) ?? false
-        openAIBaseURL = try c.decodeIfPresent(String.self, forKey: .openAIBaseURL) ?? "https://api.openai.com/v1"
+        openAIBaseURL = try c.decodeIfPresent(String.self, forKey: .openAIBaseURL) ?? ""
         openAIModel = try c.decodeIfPresent(String.self, forKey: .openAIModel) ?? "gpt-4o-mini"
         ollamaBaseURL = try c.decodeIfPresent(String.self, forKey: .ollamaBaseURL) ?? "http://127.0.0.1:11434"
         ollamaModel = try c.decodeIfPresent(String.self, forKey: .ollamaModel) ?? "qwen2.5:7b"
@@ -705,7 +705,7 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
         localONNXDownloadMirror = try c.decodeIfPresent(String.self, forKey: .localONNXDownloadMirror) ?? ""
         ambientNoAudioMode = try c.decodeIfPresent(Bool.self, forKey: .ambientNoAudioMode) ?? false
         preferredMicDeviceUID = try c.decodeIfPresent(String.self, forKey: .preferredMicDeviceUID) ?? ""
-        aiProviderPresetID = try c.decodeIfPresent(String.self, forKey: .aiProviderPresetID) ?? "openai"
+        aiProviderPresetID = try c.decodeIfPresent(String.self, forKey: .aiProviderPresetID) ?? AIProviderPreset.custom.id
         fallbackProviderEnabled = try c.decodeIfPresent(Bool.self, forKey: .fallbackProviderEnabled) ?? true
         autoDetectMeetingType = try c.decodeIfPresent(Bool.self, forKey: .autoDetectMeetingType) ?? true
         includeSpeakerLabelsInNotes = try c.decodeIfPresent(Bool.self, forKey: .includeSpeakerLabelsInNotes) ?? true
@@ -723,7 +723,7 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
         sttAPIKey = try c.decodeIfPresent(String.self, forKey: .sttAPIKey) ?? ""
         disabledSkillIDs = try c.decodeIfPresent([String].self, forKey: .disabledSkillIDs) ?? []
         scanExternalAgentSkills = try c.decodeIfPresent(Bool.self, forKey: .scanExternalAgentSkills) ?? false
-        useTallyCloudManagedAI = try c.decodeIfPresent(Bool.self, forKey: .useTallyCloudManagedAI) ?? true
+        useTallyCloudManagedAI = try c.decodeIfPresent(Bool.self, forKey: .useTallyCloudManagedAI) ?? false
         useTallyCloudManagedSTT = try c.decodeIfPresent(Bool.self, forKey: .useTallyCloudManagedSTT) ?? true
         syncLiveQAToMobile = try c.decodeIfPresent(Bool.self, forKey: .syncLiveQAToMobile) ?? true
     }
@@ -739,24 +739,19 @@ public struct ListenSettingsConfig: Codable, Sendable, Equatable {
            !scoped.isEmpty {
             return scoped
         }
-        guard targetID != AIProviderPreset.code1024.id else { return "" }
         return openAIAPIKeysByPreset["default"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     public mutating func setOpenAIAPIKey(_ value: String, for presetID: String? = nil) {
         let targetID = (presetID ?? aiProviderPresetID).trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveID = targetID.isEmpty ? "openai" : targetID
+        let effectiveID = targetID.isEmpty ? AIProviderPreset.custom.id : targetID
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             openAIAPIKeysByPreset.removeValue(forKey: effectiveID)
-            if effectiveID != AIProviderPreset.code1024.id {
-                openAIAPIKeysByPreset.removeValue(forKey: "default")
-            }
+            openAIAPIKeysByPreset.removeValue(forKey: "default")
         } else {
             openAIAPIKeysByPreset[effectiveID] = trimmed
-            if effectiveID != AIProviderPreset.code1024.id {
-                openAIAPIKeysByPreset["default"] = trimmed
-            }
+            openAIAPIKeysByPreset["default"] = trimmed
         }
     }
 

@@ -2,6 +2,7 @@ package app.dingpin.remote.core.diagnostics
 
 import org.json.JSONObject
 import ren.onekb.openuu.L10n
+import ren.onekb.openuu.ManagedNetworkEndpoints
 
 enum class DiagHealthLevel {
     GOOD,
@@ -387,21 +388,25 @@ object LinkDiagnosisEvaluator {
     }
 
     fun buildDirectRulesSnippet(coordUrl: String, relayUrl: String, enablePublicFallback: Boolean): String {
+        val suffixes = ManagedNetworkEndpoints.current.directDomains
+            .map { it.trim().lowercase().trimEnd('.') }
+            .filter { it.isNotEmpty() }
+            .distinct()
         val lines = mutableListOf(
             "# Tally Direct Rules (Clash / Mihomo / Surge)",
             "- PROCESS-NAME,Tally,DIRECT",
             "- PROCESS-NAME,Tally.exe,DIRECT",
             "- PROCESS-NAME,TallyService.exe,DIRECT",
-            "- PROCESS-NAME,DingPin,DIRECT",
-            "- DOMAIN-SUFFIX,1kb.ren,DIRECT"
+            "- PROCESS-NAME,DingPin,DIRECT"
         )
+        suffixes.forEach { lines.add("- DOMAIN-SUFFIX,$it,DIRECT") }
         if (enablePublicFallback) lines.add("- DOMAIN-SUFFIX,iroh.link,DIRECT")
         val seen = mutableSetOf<String>()
         ("$coordUrl,$relayUrl").split(',', ';', ' ', '\t', '\n').forEach { raw ->
             val clean = raw.trim()
             val host = runCatching { java.net.URI(clean).host?.lowercase()?.trimEnd('.') }.getOrNull()
             if (!host.isNullOrEmpty()
-                && host != "1kb.ren" && !host.endsWith(".1kb.ren")
+                && suffixes.none { host == it || host.endsWith(".$it") }
                 && seen.add(host)
             ) {
                 val rule = if (host.split('.').size == 4 && host.all { it in '0'..'9' || it == '.' }) {
@@ -412,8 +417,9 @@ object LinkDiagnosisEvaluator {
                 lines.add(rule)
             }
         }
-        listOf("stun.miwifi.com", "stun.qq.com", "stun.chat.bilibili.com", "stun.douyucdn.cn", "stun.cloudflare.com").forEach {
-            lines.add("- DOMAIN,$it,DIRECT")
+        ManagedNetworkEndpoints.current.stunHosts.forEach {
+            val clean = it.trim().lowercase()
+            if (clean.isNotEmpty()) lines.add("- DOMAIN,$clean,DIRECT")
         }
         return lines.joinToString("\n")
     }
@@ -435,13 +441,18 @@ object LinkDiagnosisEvaluator {
             !report.localTunDetected && !report.localProxyDetected &&
             (report.remoteTunDetected || report.remoteProxyDetected)
         val osLabel = if (onlyRemoteProxy) report!!.hostOs.ifBlank { "Desktop" } else "Android"
+        val domainList = ManagedNetworkEndpoints.current.directDomains
+            .map { it.trim().lowercase().trimEnd('.') }
+            .filter { it.isNotEmpty() }
+            .joinToString(", ") { "*.$it" }
+            .ifBlank { "(configured Tally endpoints)" }
         return trf(
             "diag.proxy_ai_prompt_tpl",
             "Proxy bypass on %s (%s): %s | %s",
             osLabel,
             eval.activeProxyBadge.ifBlank { "System Proxy / VPN" },
             "Tally, Tally.exe",
-            "*.1kb.ren"
+            domainList
         )
     }
 

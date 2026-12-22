@@ -464,8 +464,48 @@ public struct DingPinPairUri: Equatable, Sendable {
 }
 
 public struct ManagedNetworkEndpoints: Decodable, Sendable {
-    let coord_url: String
-    let relay_url: String
+    public let cloud_url: String
+    public let cloud_entitlement_pubkey: String
+    public let coord_url: String
+    public let relay_url: String
+    public let relay_configured: Bool
+    public let direct_domains: [String]
+    public let stun_hosts: [String]
+    public let releases_page_url: String
+    public let sparkle_feed_url: String
+    public let is_cloud_managed: Bool
+
+    public init(
+        cloud_url: String = "",
+        cloud_entitlement_pubkey: String = "",
+        coord_url: String = "",
+        relay_url: String = "",
+        relay_configured: Bool = false,
+        direct_domains: [String] = [],
+        stun_hosts: [String] = [],
+        releases_page_url: String = "https://github.com/daQzi/tally/releases/",
+        sparkle_feed_url: String = "https://github.com/daQzi/tally/releases/latest/download/appcast.xml",
+        is_cloud_managed: Bool = false
+    ) {
+        self.cloud_url = cloud_url
+        self.cloud_entitlement_pubkey = cloud_entitlement_pubkey
+        self.coord_url = coord_url
+        self.relay_url = relay_url
+        self.relay_configured = relay_configured
+        self.direct_domains = direct_domains
+        self.stun_hosts = stun_hosts
+        self.releases_page_url = releases_page_url
+        self.sparkle_feed_url = sparkle_feed_url
+        self.is_cloud_managed = is_cloud_managed
+    }
+}
+
+public struct SelfHostedBootstrapResult: Decodable, Sendable {
+    public let ok: Bool
+    public let coord_url: String?
+    public let relay_urls: [String]?
+    public let direct_domains: [String]?
+    public let error: String?
 }
 
 public struct TrustedPeerModel: Codable, Identifiable, Hashable, Sendable {

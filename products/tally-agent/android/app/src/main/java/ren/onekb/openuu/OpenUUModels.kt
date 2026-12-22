@@ -293,12 +293,39 @@ sealed class ConnectionPhase {
     val isConnecting: Boolean get() = this is Connecting
 }
 
-data class ManagedNetworkEndpoints(val coordUrl: String, val relayUrl: String) {
+data class ManagedNetworkEndpoints(
+    val coordUrl: String,
+    val relayUrl: String,
+    val cloudUrl: String = "",
+    val relayConfigured: Boolean = false,
+    val directDomains: List<String> = emptyList(),
+    val stunHosts: List<String> = emptyList(),
+    val releasesPageUrl: String = "https://github.com/daQzi/tally/releases/",
+    val isCloudManaged: Boolean = false
+) {
     companion object {
         val current by lazy {
-            val obj = runCatching { JSONObject(OpenUUNativeBridge.nativeGetManagedWanConfigJson()) }
-                .getOrElse { JSONObject() }
-            ManagedNetworkEndpoints(obj.optString("coord_url"), obj.optString("relay_url"))
+            runCatching {
+                val obj = JSONObject(OpenUUNativeBridge.nativeGetManagedWanConfigJson())
+                val domains = obj.optJSONArray("direct_domains")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+                }.orEmpty()
+                val stuns = obj.optJSONArray("stun_hosts")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+                }.orEmpty()
+                ManagedNetworkEndpoints(
+                    coordUrl = obj.optString("coord_url"),
+                    relayUrl = obj.optString("relay_url"),
+                    cloudUrl = obj.optString("cloud_url"),
+                    relayConfigured = obj.optBoolean("relay_configured", obj.optString("relay_url").isNotBlank()),
+                    directDomains = domains,
+                    stunHosts = stuns,
+                    releasesPageUrl = obj.optString("releases_page_url").ifBlank { "https://github.com/daQzi/tally/releases/" },
+                    isCloudManaged = obj.optBoolean("is_cloud_managed", obj.optString("cloud_url").isNotBlank())
+                )
+            }.getOrElse {
+                ManagedNetworkEndpoints(coordUrl = "", relayUrl = "")
+            }
         }
     }
 }

@@ -20,15 +20,54 @@ struct DiscoveredPeer: Codable, Identifiable, Hashable, Sendable {
 }
 
 struct ManagedNetworkEndpoints: Decodable, Sendable {
+    let cloud_url: String
+    let cloud_entitlement_pubkey: String
     let coord_url: String
     let relay_url: String
+    let relay_configured: Bool
+    let direct_domains: [String]
+    let stun_hosts: [String]
+    let releases_page_url: String
+    let sparkle_feed_url: String
+    let is_cloud_managed: Bool
+
+    init(
+        cloud_url: String = "",
+        cloud_entitlement_pubkey: String = "",
+        coord_url: String = "",
+        relay_url: String = "",
+        relay_configured: Bool = false,
+        direct_domains: [String] = [],
+        stun_hosts: [String] = [],
+        releases_page_url: String = "https://github.com/daQzi/tally/releases/",
+        sparkle_feed_url: String = "https://github.com/daQzi/tally/releases/latest/download/appcast.xml",
+        is_cloud_managed: Bool = false
+    ) {
+        self.cloud_url = cloud_url
+        self.cloud_entitlement_pubkey = cloud_entitlement_pubkey
+        self.coord_url = coord_url
+        self.relay_url = relay_url
+        self.relay_configured = relay_configured
+        self.direct_domains = direct_domains
+        self.stun_hosts = stun_hosts
+        self.releases_page_url = releases_page_url
+        self.sparkle_feed_url = sparkle_feed_url
+        self.is_cloud_managed = is_cloud_managed
+    }
 
     static let current: Self = {
-        guard let raw = openuu_get_managed_wan_config_json() else { return Self(coord_url: "", relay_url: "") }
+        guard let raw = openuu_get_managed_wan_config_json() else { return Self() }
         defer { openuu_free_string(raw) }
-        return (try? JSONDecoder().decode(Self.self, from: Data(String(cString: raw).utf8)))
-            ?? Self(coord_url: "", relay_url: "")
+        return (try? JSONDecoder().decode(Self.self, from: Data(String(cString: raw).utf8))) ?? Self()
     }()
+}
+
+struct SelfHostedBootstrapResult: Decodable, Sendable {
+    let ok: Bool
+    let coord_url: String?
+    let relay_urls: [String]?
+    let direct_domains: [String]?
+    let error: String?
 }
 
 enum ManagedCloudConfigLoader {
@@ -123,6 +162,18 @@ struct NetworkOperationsSettings: Codable, Equatable, Sendable {
         await Task.detached(priority: .utility) {
             guard let json = try? JSONEncoder().encode(self) else { return Int32(-4) }
             return String(decoding: json, as: UTF8.self).withCString { openuu_check_network_endpoints($0) }
+        }.value
+    }
+
+    static func fetchBootstrap(coordURL: String) async -> SelfHostedBootstrapResult {
+        await Task.detached(priority: .userInitiated) {
+            let trimmed = coordURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let raw = trimmed.withCString({ openuu_fetch_selfhosted_bootstrap_json($0) }) else {
+                return SelfHostedBootstrapResult(ok: false, coord_url: nil, relay_urls: nil, direct_domains: nil, error: "null_response")
+            }
+            defer { openuu_free_string(raw) }
+            return (try? JSONDecoder().decode(SelfHostedBootstrapResult.self, from: Data(String(cString: raw).utf8)))
+                ?? SelfHostedBootstrapResult(ok: false, coord_url: nil, relay_urls: nil, direct_domains: nil, error: "decode_failed")
         }.value
     }
 }
@@ -380,24 +431,41 @@ final class OpenUUBridge: @unchecked Sendable {
     func applyRuntimeRelayAuth(
         _ token: RelayTokenResponse?,
         cloudURL: String = "",
-        cloudBearerToken: String = ""
+        cloudBearerToken: String = "",
+        clearRelay: Bool = false,
+        clearAll: Bool = false
     ) -> Int32 {
         struct Payload: Encodable {
-            let coord_url: String
-            let relay_url: String
-            let relay_auth_token: String
-            let relay_profile: String
-            let cloud_url: String
-            let cloud_bearer_token: String
+            let relay_url: String?
+            let relay_auth_token: String?
+            let relay_profile: String?
+            let cloud_url: String?
+            let cloud_bearer_token: String?
+            let clear_relay: Bool
+            let clear_all: Bool
         }
         let payload = Payload(
-            coord_url: token?.coordURL ?? "",
-            relay_url: token?.relayURL ?? "",
-            relay_auth_token: token?.relayAuthToken ?? "",
-            relay_profile: token?.relayProfile.rawValue ?? "",
-            cloud_url: cloudURL,
-            cloud_bearer_token: cloudBearerToken
+            relay_url: token?.relayURL,
+            relay_auth_token: token?.relayAuthToken,
+            relay_profile: token?.relayProfile.rawValue,
+            cloud_url: cloudURL.isEmpty ? nil : cloudURL,
+            cloud_bearer_token: clearAll ? "" : (cloudBearerToken.isEmpty ? nil : cloudBearerToken),
+            clear_relay: clearRelay,
+            clear_all: clearAll
         )
+        guard let json = try? JSONEncoder().encode(payload) else { return -4 }
+        return String(decoding: json, as: UTF8.self).withCString {
+            openuu_set_runtime_relay_auth_json(runtime, $0)
+        }
+    }
+
+    @discardableResult
+    func applyRuntimeNetworkConfig(_ net: CloudNetworkConfig) -> Int32 {
+        struct Payload: Encodable {
+            let coord_url: String
+            let direct_domains: [String]
+        }
+        let payload = Payload(coord_url: net.coordURL, direct_domains: net.directDomains)
         guard let json = try? JSONEncoder().encode(payload) else { return -4 }
         return String(decoding: json, as: UTF8.self).withCString {
             openuu_set_runtime_relay_auth_json(runtime, $0)

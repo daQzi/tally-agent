@@ -717,16 +717,26 @@ public enum LinkDiagnosisEvaluator {
     public static func collectDirectDomains(
         coordURL: String,
         relayURL: String,
-        enablePublicFallback: Bool
+        enablePublicFallback: Bool,
+        directDomains: [String] = [],
+        stunHosts: [String] = []
     ) -> (domainSuffixes: [String], exactDomains: [String], ipCidrs: [String]) {
-        var suffixes: [String] = ["1kb.ren"]
+        var suffixes: [String] = []
         var exact: [String] = []
         var ips: [String] = []
 
+        for raw in directDomains {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            if !clean.isEmpty && !suffixes.contains(clean) {
+                suffixes.append(clean)
+            }
+        }
         let rawList = [coordURL] + relayURL.components(separatedBy: CharacterSet(charactersIn: ",; \t\n"))
         for item in rawList {
             guard let host = extractHostFromURL(item) else { continue }
-            if host == "1kb.ren" || host.hasSuffix(".1kb.ren") {
+            if suffixes.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {
                 continue
             }
             if isIPv4Literal(host) {
@@ -739,8 +749,9 @@ public enum LinkDiagnosisEvaluator {
         if enablePublicFallback && !suffixes.contains("iroh.link") {
             suffixes.append("iroh.link")
         }
-        for stun in ["stun.miwifi.com", "stun.qq.com", "stun.chat.bilibili.com", "stun.douyucdn.cn", "stun.cloudflare.com"] {
-            if !exact.contains(stun) { exact.append(stun) }
+        for stun in stunHosts {
+            let clean = stun.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !clean.isEmpty && !exact.contains(clean) { exact.append(clean) }
         }
         return (suffixes, exact, ips)
     }
@@ -748,12 +759,16 @@ public enum LinkDiagnosisEvaluator {
     public static func buildProxyDirectRulesSnippet(
         coordURL: String,
         relayURL: String,
-        enablePublicFallback: Bool
+        enablePublicFallback: Bool,
+        directDomains: [String] = [],
+        stunHosts: [String] = []
     ) -> String {
         let collected = collectDirectDomains(
             coordURL: coordURL,
             relayURL: relayURL,
-            enablePublicFallback: enablePublicFallback
+            enablePublicFallback: enablePublicFallback,
+            directDomains: directDomains,
+            stunHosts: stunHosts
         )
         var lines: [String] = [
             "# Tally Direct Rules (Clash / Mihomo / Surge)",
@@ -791,12 +806,16 @@ public enum LinkDiagnosisEvaluator {
         evaluated: EvaluatedLinkDiagnosis,
         coordURL: String,
         relayURL: String,
-        enablePublicFallback: Bool
+        enablePublicFallback: Bool,
+        directDomains: [String] = [],
+        stunHosts: [String] = []
     ) -> String {
         let collected = collectDirectDomains(
             coordURL: coordURL,
             relayURL: relayURL,
-            enablePublicFallback: enablePublicFallback
+            enablePublicFallback: enablePublicFallback,
+            directDomains: directDomains,
+            stunHosts: stunHosts
         )
         let domainSummary = (collected.domainSuffixes.map { "*.\($0)" }
             + collected.exactDomains.filter { !$0.hasPrefix("stun.") }

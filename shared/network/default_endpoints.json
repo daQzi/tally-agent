@@ -1,8 +1,15 @@
 {
-  "coord_url": "https://61.184.23.186",
-  "relay_url": "https://61.184.23.186",
-  "relay_auth_token": "",
-  "cloud_url": "https://61.184.23.186",
+  "cloud_url": "",
   "cloud_entitlement_pubkey": "",
-  "direct_domains": []
+  "coord_url": "",
+  "relay_url": "",
+  "relay_auth_token": "",
+  "pinned_ca_origins": [],
+  "direct_domains": [],
+  "releases": {
+    "page_url": "https://github.com/daQzi/tally/releases/",
+    "list_api_url": "https://api.github.com/repos/daQzi/tally/releases",
+    "latest_api_url": "https://api.github.com/repos/daQzi/tally/releases/latest",
+    "sparkle_feed_url": "https://github.com/daQzi/tally/releases/latest/download/appcast.xml"
+  }
 }

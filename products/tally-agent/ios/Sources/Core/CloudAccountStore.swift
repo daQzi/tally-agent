@@ -401,7 +401,7 @@ private enum CloudKeychainStore {
     }
 }
 
-/// Native iOS client for live `tally-cloud:password-v3` on `https://61.184.23.186` via pinned Rust TLS.
+/// Native iOS client for Tally Cloud authentication and entitlements via pinned Rust TLS.
 @MainActor
 @Observable
 public final class CloudAccountStore {
@@ -424,7 +424,10 @@ public final class CloudAccountStore {
     public var effectiveMaxBoundHosts: Int { max(maxBoundHosts, entitlement.limits.maxSyncedHosts, 1) }
 
     @ObservationIgnored public var onDevicesSynced: (([MobileCloudDeviceItem]) -> Void)?
-    @ObservationIgnored public var onRelayTokenUpdated: ((MobileRelayTokenResponse) -> Void)?
+    @ObservationIgnored public var onRelayTokenUpdated: ((MobileRelayTokenResponse?) -> Void)?
+    @ObservationIgnored public var onNetworkConfigUpdated: ((_ coordURL: String, _ directDomains: [String]) -> Void)?
+    @ObservationIgnored public var onSessionCleared: (() -> Void)?
+    @ObservationIgnored public private(set) var latestNetworkConfig: (coordURL: String, directDomains: [String])?
     @ObservationIgnored public var deviceIdentityProvider: (() -> (deviceID: String, endpointID: String))?
 
     @ObservationIgnored private var accessToken: String?
@@ -781,13 +784,15 @@ public final class CloudAccountStore {
             body: LeaseReq(endpoint: mobileEp, host: hostEp, host_id: hostID, session_id: sessionID, ticket: renewTicket),
             authorized: true
         ) else { return }
-        let changed = (lease.ticket != activeRelayTicket)
+        let leasedRelay = lease.relay_url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !leasedRelay.isEmpty else { return }
+        let changed = (lease.ticket != activeRelayTicket) || (relayToken?.relayURL != leasedRelay)
         activeRelayTicket = lease.ticket
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let token = MobileRelayTokenResponse(
-            coordURL: config.cloudURL,
-            relayURL: lease.relay_url,
-            relayURLs: [lease.relay_url],
+            coordURL: "",
+            relayURL: leasedRelay,
+            relayURLs: [leasedRelay],
             relayAuthToken: lease.ticket,
             relayProfile: .pro,
             pushQuotaToken: "",
@@ -814,6 +819,11 @@ public final class CloudAccountStore {
         }
     }
 
+    private struct LiveNetworkDTO: Codable {
+        let coord_url: String?
+        let direct_domains: [String]?
+    }
+
     private struct LiveEntitlementSnapshot: Codable {
         let product_id: String
         let plan_id: String
@@ -821,6 +831,7 @@ public final class CloudAccountStore {
         let expires_at: String?
         let capabilities: [String: Bool]?
         let quotas: [String: Int]?
+        let network: LiveNetworkDTO?
     }
 
     private func fetchEntitlement() async {
@@ -878,6 +889,14 @@ public final class CloudAccountStore {
                 syncedDevicesCount: max(1, syncedDevices.count)
             )
         )
+        if let network = snap.network {
+            let resolved = (
+                coordURL: (network.coord_url ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                directDomains: network.direct_domains ?? []
+            )
+            latestNetworkConfig = resolved
+            onNetworkConfigUpdated?(resolved.coordURL, resolved.directDomains)
+        }
         if let data = try? JSONEncoder().encode(snap) {
             UserDefaults.standard.set(data, forKey: Self.cachedEntitlementKey)
         }
@@ -1011,12 +1030,15 @@ public final class CloudAccountStore {
         activeHostCount = 0
         planExpiresAtText = ""
         entitlement = .freeFallback()
+        latestNetworkConfig = nil
         errorMessage = nil
         statusBanner = nil
         UserDefaults.standard.removeObject(forKey: Self.cachedEntitlementKey)
         for key in ["access_token", "refresh_token", "user_profile", "entitlement_envelope"] {
             CloudKeychainStore.delete(account: key)
         }
+        onSessionCleared?()
+        onRelayTokenUpdated?(nil)
     }
 
     // MARK: - Pinned HTTPS via Rust openuu_cloud_http_request_json

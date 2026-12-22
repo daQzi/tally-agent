@@ -577,6 +577,12 @@ public final class AppState {
                 self.showStudioCapsuleCollapsed()
             }
         }
+        cloudAccount.onCloudNetworkConfigUpdated = { [weak self] net in
+            self?.companionController?.applyCloudNetworkConfig(net)
+        }
+        cloudAccount.onCloudSessionCleared = { [weak self] in
+            self?.companionController?.clearAllCloudRuntimeAuth()
+        }
         cloudAccount.onRelayTokenUpdated = { [weak self] token in
             guard let self else { return }
             self.companionController?.applyCloudRelayAuth(token)
@@ -586,6 +592,9 @@ public final class AppState {
                 cloudURL: cloudAccount.config.cloudURL,
                 accessToken: cloudAccount.currentAccessTokenSnapshot()
             )
+            if let cachedNet = cloudAccount.latestNetworkConfig {
+                companionController?.applyCloudNetworkConfig(cachedNet)
+            }
         }
         agentHooks.onSessionsChanged = { [weak self] in
             self?.companionController?.pushAgentHooksFeed()

@@ -6,18 +6,17 @@ use serde::{Deserialize, Serialize};
 use crate::error::{OpenUUError, Result};
 
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const RELEASES_PAGE: &str = match option_env!("TALLY_RELEASES_PAGE") {
-    Some(v) => v,
-    None => "https://github.com/daQzi/tally/releases/",
-};
-pub const RELEASES_LIST_API: &str = match option_env!("TALLY_RELEASES_LIST_API") {
-    Some(v) => v,
-    None => "https://api.github.com/repos/daQzi/tally/releases",
-};
-const LATEST_RELEASE_API: &str = match option_env!("TALLY_LATEST_RELEASE_API") {
-    Some(v) => v,
-    None => "https://api.github.com/repos/daQzi/tally/releases/latest",
-};
+pub fn releases_page() -> &'static str {
+    crate::identity::managed_endpoints().releases.page_url.as_str()
+}
+
+pub fn releases_list_api() -> &'static str {
+    crate::identity::managed_endpoints().releases.list_api_url.as_str()
+}
+
+pub fn latest_release_api() -> &'static str {
+    crate::identity::managed_endpoints().releases.latest_api_url.as_str()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -324,7 +323,7 @@ fn parse_release_payload(
     };
 
     let html_url = if payload.html_url.trim().is_empty() {
-        RELEASES_PAGE.to_string()
+        releases_page().to_string()
     } else {
         payload.html_url
     };
@@ -449,7 +448,7 @@ pub async fn check_latest_release_for_channel(
     };
 
     match channel {
-        UpdateChannel::Stable => match fetch_release_from_url(&client, LATEST_RELEASE_API).await {
+        UpdateChannel::Stable => match fetch_release_from_url(&client, latest_release_api()).await {
             Ok(payload) => {
                 match parse_release_payload(payload, channel, &cur_norm, platform, arch) {
                     Ok(res) => res,
@@ -459,7 +458,7 @@ pub async fn check_latest_release_for_channel(
             Err(e) => UpdateCheckResult::failure(&cur_norm, channel, format!("{e}")),
         },
         UpdateChannel::Beta => {
-            match fetch_releases_list_from_url(&client, RELEASES_LIST_API).await {
+            match fetch_releases_list_from_url(&client, releases_list_api()).await {
                 Ok(list) => match select_best_release_for_channel(list, UpdateChannel::Beta) {
                     Some(payload) => {
                         match parse_release_payload(payload, channel, &cur_norm, platform, arch) {
@@ -494,7 +493,7 @@ impl UpdateCheckResult {
             release_title: String::new(),
             release_notes: String::new(),
             published_at: String::new(),
-            html_url: RELEASES_PAGE.to_string(),
+            html_url: releases_page().to_string(),
             asset_name: String::new(),
             download_url: String::new(),
             asset_size_bytes: 0,

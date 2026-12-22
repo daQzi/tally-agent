@@ -68,9 +68,15 @@ public partial class App : System.Windows.Application
             TailscaleIp: DingPinTransportBridge.GetTailscaleAddress());
         _cloudAccount.CloudAuthContextUpdated += (cloudUrl, accessToken) =>
             _remoteHost?.ApplyCloudAuthContext(cloudUrl, accessToken);
+        _cloudAccount.CloudNetworkConfigUpdated += net => _remoteHost?.ApplyCloudNetworkConfig(net);
+        _cloudAccount.CloudSessionCleared += () => _remoteHost?.ClearAllCloudRuntimeAuth();
         _cloudAccount.RelayTokenUpdated += token => _remoteHost?.ApplyCloudRelayAuth(token);
         if (_cloudAccount.IsAuthenticated)
+        {
             _remoteHost?.ApplyCloudAuthContext(_cloudAccount.Config.NormalizedCloudUrl, _cloudAccount.CurrentAccessToken);
+            if (_cloudAccount.LatestNetworkConfig is { } cachedNet)
+                _remoteHost?.ApplyCloudNetworkConfig(cachedNet);
+        }
         _cloudAccount.StartBackgroundLifecycle();
 
         _agentHooks.RemotePresenceProvider = () => (_remoteHost?.IsClientConnected == true, _remoteHost?.DeviceCode ?? "");

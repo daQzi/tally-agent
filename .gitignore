@@ -45,6 +45,7 @@ __pycache__/
 
 shared/network/default_endpoints.local.json
 shared/network/*.pem
+shared/network/*.crt
 .env
 .env.*
 !.env.example

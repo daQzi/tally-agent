@@ -17,7 +17,7 @@
 | `products/tally-meeting/macos/` | Tally Meeting macOS 15.2+ 免费桌面端（独立 SwiftPM：`TallyMeetingCore`、`TallyMeeting`、`Tests/TallyMeetingCoreTests/`，零 `openuu`/Sparkle 依赖） |
 | `products/tally-meeting/windows/` | Tally Meeting Windows x64 免费桌面端（独立 `TallyMeeting.sln`、.NET 8 WPF + WASAPI/Sherpa、`scripts/build_meeting.ps1`、`installer/TallyMeeting.iss`） |
 | `third_party/openuu/` | Tally Agent 四端共用的 Rust QUIC / Iroh / WebRTC 传输核心（`openuu-core`）及 C FFI 头文件 `crates/openuu-core/include/openuu_core.h` |
-| `shared/` | 跨产品跨端唯一真源：`i18n/`（10 语种词库）、`brand/`（Brushed Reel 令牌与品牌资源）、`protocol/`（传输/扩展控制/云账号契约）、`network/`（默认端点与公开 CA `tally-origin.crt`）、`release/`（最低支持版本与发布页模板） |
+| `shared/` | 跨产品跨端唯一真源：`i18n/`（10 语种词库）、`brand/`（Brushed Reel 令牌与品牌资源）、`protocol/`（传输/扩展控制/云账号契约）、`network/`（开源空默认端点模板与本地 gitignored 覆盖示例）、`release/`（最低支持版本与发布页模板） |
 | `server/coord/` | 可选自托管协调服务与加密推送中继（FastAPI + SQLite + Docker） |
 | `scripts/` | 传输核心跨端编译、i18n / 版本 / 视觉令牌 / STUN 同步校验、发布整理及本地模拟服务脚本 |
 | `tests/` | Windows 听会回放测试（`WindowsListen`） |
@@ -43,7 +43,7 @@
 - 四端共用协议契约以 `shared/protocol/` 为准。修改 `dingpin_ext` 消息、配对 URI、Live Workspace、Phone Studio、云账号/权益协议或 `openuu_core.h` C FFI 时，必须同步检查 macOS、Windows、Android、iOS 四端接入与对应测试，不要只改一个端就宣称全端兼容。
 - 外发类动作坚持「结果的最后一米留给用户」，不越权自动发送消息或提交外部操作；`shared/pi` 运行时保持子进程隔离与只读工具白名单，不内置无授权 Shell、点击或文件写入工具。
 - 本仓库原创代码采用 Apache-2.0 协议开源，第三方组件许可保留于 `NOTICE` 与 `THIRD_PARTY_LICENSES/`。新增或升级第三方依赖（特别是升级 `shared/pi` 中的 Node 运行时时核对 `shared/pi/NODE-LICENSE.txt`）必须同步核对并更新许可声明。
-- **零硬编码秘密**：`shared/network/default_endpoints.json` 与 `shared/network/tally-origin.crt` 只存放公开默认地址与公开 CA 证书。严禁把私有中继令牌、AI API Key、Bearer/Refresh Token、兑换码明文、CA 私钥、Sparkle Ed25519 私钥、Android Keystore（`*.jks` / `*.keystore` / `keystore.properties`）、Apple 签名证书或私有内网地址写入源码、测试夹具、日志或提交记录。
+- **零硬编码秘密与生产端点**：`shared/network/default_endpoints.json` 必须保持空生产默认值，严禁向 Git 提交任何生产 IP/域名、`*.crt`/`*.pem` 证书、私有中继令牌、AI API Key、Bearer/Refresh Token、兑换码明文、CA 私钥、Sparkle Ed25519 私钥、Android Keystore（`*.jks` / `*.keystore` / `keystore.properties`）、Apple 签名证书或私有内网地址。
 - 私有或自托管发行版一律通过编译期环境变量注入（`TALLY_COORD_URL`、`TALLY_RELAY_URL`、`TALLY_RELAY_AUTH_TOKEN`、`TALLY_CLOUD_URL`、`TALLY_CLOUD_ENTITLEMENT_PUBKEY`、`TALLY_CUSTOM_CA_PEM`、`TALLY_RELEASES_*`、`TALLY_SPARKLE_*`、`TALLY_KEYSTORE_*` 等，见 `SECURITY.md` 与 `third_party/openuu/crates/openuu-core/build.rs`）；本机临时覆盖只写入 `.gitignore` 已忽略的本地文件。
 - 不写只返回成功的占位接口，不吞异常，不用关闭 TLS 校验、放宽全站权限或跳过来源/签名校验让测试通过。涉及账号、权益快照、配额或中继令牌的能力必须严格校验签名与服务端状态，不能通过客户端本地开关或篡改本地缓存取得权限。展示给用户的报错必须简洁可理解，不暴露内部堆栈、原始上游响应体或敏感凭据。
 

@@ -47,5 +47,5 @@ public sealed class MeetingSettings
     public string ListenModel { get; set; } = "qwen3";
     public string ListenHotwords { get; set; } = string.Empty;
     public string ListenMode { get; set; } = "meeting";
-    public bool UseTallyCloudManagedAi { get; set; } = true;
+    public bool UseTallyCloudManagedAi { get; set; } = false;
 }

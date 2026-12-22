@@ -40,19 +40,16 @@ public partial class MainWindow
         SidebarAccountPlanBadge.Text = planBadge;
 
         AccountProfileTitle.Text = $"{displayName}  [{planBadge}]";
-        var serverHost = _cloudAccount.Config.NormalizedCloudUrl
-            .Replace("https://", string.Empty, StringComparison.OrdinalIgnoreCase)
-            .Replace("http://", string.Empty, StringComparison.OrdinalIgnoreCase);
-        CloudLoginSubtitleText.Text = $"四端共享账号 · 已连接 Tally 服务器 {serverHost}";
+        CloudLoginSubtitleText.Text = "四端共享账号 · 已连接 Tally 云服务";
         AccountProfileSubtitle.Text = !string.IsNullOrWhiteSpace(_cloudAccount.PlanExpiresAtText)
-            ? $"Pro 有效期至 {_cloudAccount.PlanExpiresAtText} · 云端服务器 {serverHost}"
-            : $"{user?.Identifier ?? ""} · 云端服务器 {serverHost}";
+            ? $"Pro 有效期至 {_cloudAccount.PlanExpiresAtText}"
+            : $"{user?.Identifier ?? ""}";
 
         var features = ent.Features ?? new EntitlementFeatures();
         var frozenHint = _cloudAccount.IsCurrentHostFrozen ? "（本机超出配额已冻结，请在账号页激活或升级 Pro）" : string.Empty;
         AccountQuotaSummaryText.Text =
             $"已绑定电脑：{_cloudAccount.ActiveHostCount} / {_cloudAccount.EffectiveMaxBoundHosts} 台{frozenHint}\n" +
-            $"托管中继通道：{(features.ProRelay ? $"Pro 托管中继已开启（{serverHost}）" : "Free（自动直连：局域网 / Tailscale / P2P）")}\n" +
+            $"托管中继通道：{(features.ProRelay ? "Pro 托管中继已开启" : "Free（自动直连：局域网 / Tailscale / P2P）")}\n" +
             $"实时中继票据：{(_cloudAccount.RelayToken is not null ? "已签发并自动续租（55s TTL）" : "已自动同步账号 · 手机登录即可一键直连")}\n" +
             $"已同步设备：{_cloudAccount.SyncedDevices.Count} 台";
 

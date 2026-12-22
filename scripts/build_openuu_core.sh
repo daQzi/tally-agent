@@ -77,6 +77,7 @@ if [ "$BUILD_MACOS_UNIVERSAL" = true ]; then
   MAC_OUT_DIR="$ROOT_DIR/third_party/openuu/target/release"
   MAC_LIB="$MAC_OUT_DIR/libopenuu_core.a"
   mkdir -p "$MAC_OUT_DIR"
+  rm -f "$MAC_OUT_DIR/libopenuu_core.dylib" "$MAC_OUT_DIR/deps/libopenuu_core"*.dylib
   lipo -create "$ARM_LIB" "$X64_LIB" -output "$MAC_LIB"
   ls -lh "$MAC_LIB"
   lipo -info "$MAC_LIB"
@@ -90,6 +91,7 @@ elif [ "$BUILD_MACOS" = true ]; then
   export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
   cargo build --manifest-path "$MANIFEST" -p openuu-core --release --no-default-features
   MAC_LIB="$ROOT_DIR/third_party/openuu/target/release/libopenuu_core.a"
+  rm -f "$ROOT_DIR/third_party/openuu/target/release/libopenuu_core.dylib" "$ROOT_DIR/third_party/openuu/target/release/deps/libopenuu_core"*.dylib
   if [ ! -f "$MAC_LIB" ]; then
     echo "ERROR: Expected macOS staticlib not found: $MAC_LIB" >&2
     exit 1

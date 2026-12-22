@@ -20,6 +20,10 @@ use crate::error::{OpenUUError, Result};
 #[path = "../../../../../shared/network/endpoints.rs"]
 mod network;
 
+pub(crate) fn managed_endpoints() -> &'static network::Endpoints {
+    network::endpoints()
+}
+
 fn default_coord_url() -> String {
     network::endpoints().coord_url.clone()
 }
@@ -31,6 +35,10 @@ fn default_relay_url() -> String {
 pub(crate) fn cloud_config() -> (&'static str, &'static str) {
     let ep = network::endpoints();
     (ep.cloud_url.trim(), ep.cloud_entitlement_pubkey.trim())
+}
+
+pub(crate) fn is_cloud_managed_build() -> bool {
+    !network::endpoints().cloud_url.trim().is_empty()
 }
 
 fn deserialize_null_string<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
@@ -185,17 +193,32 @@ impl NetworkOverride {
     }
 }
 
-/// Cloud-issued short-lived relay credentials applied strictly in memory.
+/// Cloud-issued network routing & short-lived relay credentials applied strictly in memory.
 /// Never overwrites a user's manual self-hosted `network-override.json`.
+/// All fields are optional so callers can incrementally patch coord/direct_domains vs relay lease.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct RuntimeRelayAuth {
-    pub coord_url: String,
-    pub relay_url: String,
-    pub relay_auth_token: String,
-    pub relay_profile: String,
-    pub cloud_url: String,
-    pub cloud_bearer_token: String,
+    pub coord_url: Option<String>,
+    pub relay_url: Option<String>,
+    pub relay_auth_token: Option<String>,
+    pub relay_profile: Option<String>,
+    pub cloud_url: Option<String>,
+    pub cloud_bearer_token: Option<String>,
+    pub direct_domains: Option<Vec<String>>,
+    pub clear_relay: bool,
+    pub clear_all: bool,
+}
+
+fn sanitize_direct_domain(raw: &str) -> String {
+    let mut item = raw.trim().to_ascii_lowercase();
+    while item.ends_with('.') {
+        item.pop();
+    }
+    while let Some(stripped) = item.strip_prefix("*.") {
+        item = stripped.to_string();
+    }
+    item
 }
 
 impl RuntimeRelayAuth {
@@ -219,28 +242,78 @@ impl RuntimeRelayAuth {
             Some(url.as_str().trim_end_matches('/').to_owned())
         }
 
-        self.coord_url = https_base_or_empty(&self.coord_url)?;
-        self.relay_url = https_base_or_empty(&self.relay_url)?;
-        self.cloud_url = https_base_or_empty(&self.cloud_url)?;
-        self.relay_auth_token = self.relay_auth_token.trim().to_owned();
-        self.cloud_bearer_token = self.cloud_bearer_token.trim().to_owned();
-        self.relay_profile = self.relay_profile.trim().to_ascii_lowercase();
-        let profile_ok = matches!(self.relay_profile.as_str(), "" | "economy" | "pro");
-        let bearer_ok = self.cloud_bearer_token.len() <= 2048
-            && self.cloud_bearer_token.bytes().all(|byte| byte.is_ascii_graphic());
-        (profile_ok
-            && bearer_ok
-            && self.relay_auth_token.len() <= 1024
-            && self.relay_auth_token.bytes().all(|byte| byte.is_ascii_graphic()))
-        .then_some(self)
+        if let Some(ref c) = self.coord_url {
+            self.coord_url = Some(https_base_or_empty(c)?);
+        }
+        if let Some(ref r) = self.relay_url {
+            self.relay_url = Some(https_base_or_empty(r)?);
+        }
+        if let Some(ref u) = self.cloud_url {
+            self.cloud_url = Some(https_base_or_empty(u)?);
+        }
+        if let Some(ref t) = self.relay_auth_token {
+            let trimmed = t.trim().to_owned();
+            if trimmed.len() > 1024 || !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
+                return None;
+            }
+            self.relay_auth_token = Some(trimmed);
+        }
+        if let Some(ref b) = self.cloud_bearer_token {
+            let trimmed = b.trim().to_owned();
+            if trimmed.len() > 2048 || !trimmed.bytes().all(|byte| byte.is_ascii_graphic()) {
+                return None;
+            }
+            self.cloud_bearer_token = Some(trimmed);
+        }
+        if let Some(ref p) = self.relay_profile {
+            let trimmed = p.trim().to_ascii_lowercase();
+            if !matches!(trimmed.as_str(), "" | "free" | "economy" | "pro") {
+                return None;
+            }
+            self.relay_profile = Some(trimmed);
+        }
+        if let Some(domains) = self.direct_domains.take() {
+            let mut seen = Vec::new();
+            for raw in domains {
+                let d = sanitize_direct_domain(&raw);
+                if d.is_empty() {
+                    continue;
+                }
+                if d.len() > 253
+                    || !d.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'.')
+                {
+                    return None;
+                }
+                if !seen.contains(&d) {
+                    seen.push(d);
+                }
+            }
+            self.direct_domains = Some(seen);
+        }
+        Some(self)
     }
 
     pub fn apply_in_memory(&self, identity: &mut DeviceIdentity) -> bool {
-        if !self.cloud_url.is_empty() {
-            identity.cloud_url = self.cloud_url.clone();
+        if self.clear_all {
+            identity.cloud_bearer_token.clear();
+            identity.runtime_direct_domains = None;
+            if let Some(dir) = identity.config_path.parent() {
+                if let Ok(manual) = NetworkOverride::load(dir) {
+                    if manual.has_custom_override() {
+                        return false;
+                    }
+                }
+            }
+            identity.wan_config = WanConfig::managed(identity.wan_config.direct_only_no_relay);
+            return true;
         }
-        if !self.cloud_bearer_token.is_empty() {
-            identity.cloud_bearer_token = self.cloud_bearer_token.clone();
+        if let Some(ref cloud_url) = self.cloud_url {
+            if !cloud_url.is_empty() {
+                identity.cloud_url = cloud_url.clone();
+            }
+        }
+        if let Some(ref bearer) = self.cloud_bearer_token {
+            identity.cloud_bearer_token = bearer.clone();
         }
         if let Some(dir) = identity.config_path.parent() {
             if let Ok(manual) = NetworkOverride::load(dir) {
@@ -249,15 +322,23 @@ impl RuntimeRelayAuth {
                 }
             }
         }
-        let mut next = WanConfig::managed(identity.wan_config.direct_only_no_relay);
-        if !self.coord_url.is_empty() {
-            next.coord_url = self.coord_url.clone();
+        if let Some(ref domains) = self.direct_domains {
+            identity.runtime_direct_domains = Some(domains.clone());
         }
-        if !self.relay_url.is_empty() {
-            next.relay_url = self.relay_url.clone();
+        let mut next = identity.wan_config.clone();
+        if let Some(ref coord_url) = self.coord_url {
+            next.coord_url = coord_url.clone();
         }
-        if !self.relay_auth_token.is_empty() {
-            next.relay_auth_token = self.relay_auth_token.clone();
+        if self.clear_relay {
+            next.relay_url = default_relay_url();
+            next.relay_auth_token = network::endpoints().relay_auth_token.clone();
+        } else {
+            if let Some(ref relay_url) = self.relay_url {
+                next.relay_url = relay_url.clone();
+            }
+            if let Some(ref relay_auth_token) = self.relay_auth_token {
+                next.relay_auth_token = relay_auth_token.clone();
+            }
         }
         identity.wan_config = next;
         true
@@ -382,6 +463,7 @@ pub struct DeviceIdentity {
     pub trusted_peers: HashMap<String, TrustedPeer>,
     pub cloud_url: String,
     pub cloud_bearer_token: String,
+    pub runtime_direct_domains: Option<Vec<String>>,
 }
 
 static GLOBAL_CONFIG_DIR: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
@@ -415,6 +497,27 @@ pub fn default_cache_dir() -> PathBuf {
 }
 
 impl DeviceIdentity {
+    pub fn effective_direct_domains(&self) -> Vec<String> {
+        self.runtime_direct_domains
+            .clone()
+            .unwrap_or_else(|| network::endpoints().direct_domains.clone())
+    }
+
+    pub fn has_manual_relay_override(&self) -> bool {
+        let Some(dir) = self.config_path.parent() else {
+            return false;
+        };
+        if dir.as_os_str().is_empty() {
+            return false;
+        }
+        NetworkOverride::load(dir)
+            .map(|ov| {
+                let default_relay = default_relay_url();
+                ov.relay_url != default_relay || !ov.relay_auth_token.trim().is_empty()
+            })
+            .unwrap_or(false)
+    }
+
     pub fn default_config_dir() -> PathBuf {
         if let Some(lock) = GLOBAL_CONFIG_DIR.get() {
             if let Ok(guard) = lock.read() {
@@ -526,6 +629,7 @@ impl DeviceIdentity {
                 trusted_peers: cfg.trusted_peers,
                 cloud_url: String::new(),
                 cloud_bearer_token: String::new(),
+                runtime_direct_domains: None,
             });
         }
 
@@ -562,6 +666,7 @@ impl DeviceIdentity {
             trusted_peers: HashMap::new(),
             cloud_url: String::new(),
             cloud_bearer_token: String::new(),
+            runtime_direct_domains: None,
         })
     }
 
@@ -585,6 +690,7 @@ impl DeviceIdentity {
             trusted_peers: HashMap::new(),
             cloud_url: String::new(),
             cloud_bearer_token: String::new(),
+            runtime_direct_domains: None,
         })
     }
 
@@ -903,7 +1009,7 @@ mod tests {
 
         // Write the shape saved by older clients, then load it twice to exercise migration.
         let legacy = WanConfig {
-            coord_url: "https://openuu.1kb.ren".into(),
+            coord_url: "https://legacy-coord.example.test".into(),
             relay_url: "https://custom-relay.example.org".into(),
             relay_auth_token: "legacy".into(),
             enable_public_fallback: true,
@@ -967,30 +1073,64 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut id = DeviceIdentity::load_or_create(Some(dir.path()), Some("Mac Host".into())).unwrap();
 
-        let long_token = "t".repeat(768);
-        let cloud_pro = RuntimeRelayAuth {
-            coord_url: "https://coord.code1024.cc/".into(),
-            relay_url: "https://pro-relay.code1024.cc/".into(),
-            relay_auth_token: long_token.clone(),
-            relay_profile: "PRO".into(),
-            cloud_url: "https://61.184.23.186/".into(),
-            cloud_bearer_token: "test-bearer-token".into(),
+        // Incremental coord + direct_domains patch
+        let coord_patch = RuntimeRelayAuth {
+            coord_url: Some("https://coord.example.test/".into()),
+            direct_domains: Some(vec!["*.Example.Test.".into(), "example.test".into()]),
+            cloud_url: Some("https://cloud.example.test/".into()),
+            cloud_bearer_token: Some("test-bearer-token".into()),
+            ..RuntimeRelayAuth::default()
         }
         .normalized()
         .unwrap();
-        assert_eq!(cloud_pro.relay_profile, "pro");
-        assert!(cloud_pro.apply_in_memory(&mut id));
-        assert_eq!(id.wan_config.coord_url, "https://coord.code1024.cc");
-        assert_eq!(id.wan_config.relay_url, "https://pro-relay.code1024.cc");
-        assert_eq!(id.wan_config.relay_auth_token, long_token);
-        assert_eq!(id.cloud_url, "https://61.184.23.186");
+        assert!(coord_patch.apply_in_memory(&mut id));
+        assert_eq!(id.wan_config.coord_url, "https://coord.example.test");
+        assert_eq!(id.effective_direct_domains(), vec!["example.test".to_string()]);
+        assert_eq!(id.cloud_url, "https://cloud.example.test");
         assert_eq!(id.cloud_bearer_token, "test-bearer-token");
         assert!(!dir.path().join("network-override.json").exists());
 
-        // Resetting with empty auth returns to managed defaults
-        let empty = RuntimeRelayAuth::default().normalized().unwrap();
-        assert!(empty.apply_in_memory(&mut id));
+        // Incremental relay lease patch preserves coord_url and direct_domains
+        let long_token = "t".repeat(768);
+        let relay_patch = RuntimeRelayAuth {
+            relay_url: Some("https://pro-relay.example.test/".into()),
+            relay_auth_token: Some(long_token.clone()),
+            relay_profile: Some("PRO".into()),
+            ..RuntimeRelayAuth::default()
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(relay_patch.relay_profile.as_deref(), Some("pro"));
+        assert!(relay_patch.apply_in_memory(&mut id));
+        assert_eq!(id.wan_config.coord_url, "https://coord.example.test");
+        assert_eq!(id.wan_config.relay_url, "https://pro-relay.example.test");
+        assert_eq!(id.wan_config.relay_auth_token, long_token);
+        assert_eq!(id.effective_direct_domains(), vec!["example.test".to_string()]);
+
+        // clear_relay removes relay lease while preserving coord_url and direct_domains
+        let clear_relay = RuntimeRelayAuth {
+            clear_relay: true,
+            ..RuntimeRelayAuth::default()
+        }
+        .normalized()
+        .unwrap();
+        assert!(clear_relay.apply_in_memory(&mut id));
+        assert_eq!(id.wan_config.coord_url, "https://coord.example.test");
+        assert_eq!(id.wan_config.relay_url, default_relay_url());
+        assert_eq!(id.wan_config.relay_auth_token, network::endpoints().relay_auth_token);
+        assert_eq!(id.effective_direct_domains(), vec!["example.test".to_string()]);
+
+        // clear_all resets everything on logout
+        let clear_all = RuntimeRelayAuth {
+            clear_all: true,
+            ..RuntimeRelayAuth::default()
+        }
+        .normalized()
+        .unwrap();
+        assert!(clear_all.apply_in_memory(&mut id));
         assert_eq!(id.wan_config, WanConfig::managed(false));
+        assert!(id.cloud_bearer_token.is_empty());
+        assert!(id.runtime_direct_domains.is_none());
 
         // Self-hosted manual override strictly takes precedence over cloud-issued relay auth
         let manual = NetworkOverride {
@@ -1002,7 +1142,8 @@ mod tests {
         .unwrap();
         manual.save(dir.path()).unwrap();
         let mut self_hosted = DeviceIdentity::load_or_create(Some(dir.path()), None).unwrap();
-        assert!(!cloud_pro.apply_in_memory(&mut self_hosted));
+        assert!(self_hosted.has_manual_relay_override());
+        assert!(!relay_patch.apply_in_memory(&mut self_hosted));
         assert_eq!(self_hosted.wan_config.relay_url, "https://selfhosted-relay.example.org");
         assert_eq!(self_hosted.wan_config.relay_auth_token, "my-private-secret");
     }

@@ -40,9 +40,6 @@ public struct MobileLoginGateView: View {
                             .fill(metal.signal)
                             .frame(width: 6, height: 6)
                         Spacer()
-                        Text(cloudAccount.config.cloudURL.replacingOccurrences(of: "https://", with: ""))
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(metal.tertiary)
                     }
 
                     Text(activeMode == .login ? l10n.t("cloud.login.title", default: "欢迎回到 Tally") : "创建你的 Tally 账号")

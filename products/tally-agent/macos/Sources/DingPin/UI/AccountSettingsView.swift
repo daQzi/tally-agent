@@ -128,7 +128,7 @@ struct AccountSettingsView: View {
                             Spacer()
                             Text(
                                 payload.features.proRelay
-                                    ? "Pro 托管中继已解锁（\(cloud.config.cloudURL) · \(cloud.boundHostID.isEmpty ? "正在自动同步本机…" : (cloud.relayToken != nil ? "租约实时保活中" : "正在签发中继租约…"))）"
+                                    ? "Pro 托管中继已解锁（\(cloud.boundHostID.isEmpty ? "正在自动同步本机…" : (cloud.relayToken != nil ? "租约实时保活中" : "正在签发中继租约…"))）"
                                     : "Free 自动直连（局域网 / Tailscale / P2P 不限速；跨网需中继时可升级 Pro）"
                             )
                             .font(.system(size: 12, weight: .medium).monospacedDigit())

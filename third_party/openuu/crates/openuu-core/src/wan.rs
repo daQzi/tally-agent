@@ -44,6 +44,17 @@ pub(crate) const STUN_SERVERS: &[&str] = &[
     "stun.relay.metered.ca:80",
     "stun.sipgate.net:10000",
 ];
+
+pub fn default_stun_hosts() -> Vec<String> {
+    let mut hosts = Vec::new();
+    for entry in STUN_SERVERS {
+        let host = entry.rsplit_once(':').map(|(h, _)| h).unwrap_or(entry).to_string();
+        if !host.is_empty() && !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
 pub(crate) mod retry;
 pub(crate) mod stun;
 const STUN_MAGIC_COOKIE: u32 = 0x2112_A442;
@@ -1281,24 +1292,31 @@ pub(crate) fn rank_healthy_relay_probes(mut probed: Vec<(usize, u128, RelayConfi
     probed.into_iter().map(|(_, _, cfg)| cfg).collect()
 }
 
-const TALLY_ORIGIN: &str = "https://61.184.23.186";
-const TALLY_ORIGIN_CA: &[u8] = include_bytes!("../../../../../shared/network/tally-origin.crt");
+fn origin_matches_list(origin: &str, allowed: &[String]) -> bool {
+    allowed.iter().any(|entry| {
+        reqwest::Url::parse(entry)
+            .ok()
+            .is_some_and(|parsed| parsed.origin().ascii_serialization() == origin)
+    })
+}
 
-fn ip_ca_for(url: &str) -> Option<&'static [u8]> {
-    let url = reqwest::Url::parse(url).ok()?;
-    if url.scheme() != "https" || url.domain().is_some() || url.host().is_none() {
+fn ip_ca_for_with_config(
+    url: &str,
+    ca: Option<&'static [u8]>,
+    pinned_origins: &[String],
+) -> Option<&'static [u8]> {
+    let ca_bytes = ca?;
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if parsed.scheme() != "https" || parsed.host().is_none() {
         return None;
     }
-    if url.origin().ascii_serialization() == TALLY_ORIGIN {
-        return Some(TALLY_ORIGIN_CA);
-    }
-    let defaults = WanConfig::default();
-    [defaults.coord_url, defaults.relay_url]
-        .iter()
-        .filter_map(|configured| reqwest::Url::parse(configured).ok())
-        .any(|configured| configured.origin() == url.origin())
-        .then_some(CUSTOM_IP_CA)
-        .flatten()
+    let origin = parsed.origin().ascii_serialization();
+    origin_matches_list(&origin, pinned_origins).then_some(ca_bytes)
+}
+
+fn ip_ca_for(url: &str) -> Option<&'static [u8]> {
+    let ep = crate::identity::managed_endpoints();
+    ip_ca_for_with_config(url, CUSTOM_IP_CA, &ep.pinned_ca_origins)
 }
 
 fn relay_ca(relays: &[RelayUrl]) -> Option<&'static [u8]> {
@@ -1319,15 +1337,19 @@ fn custom_relay_tls(pem: &[u8]) -> CaTlsConfig {
 }
 
 pub(crate) fn redact_managed_server_addresses(text: &str) -> Cow<'_, str> {
+    let ep = crate::identity::managed_endpoints();
     let defaults = WanConfig::default();
     let mut redacted = Cow::Borrowed(text);
-    for endpoint in [&defaults.coord_url, &defaults.relay_url] {
-        if endpoint.trim().is_empty() {
-            continue;
-        }
-        let Ok(url) = reqwest::Url::parse(endpoint) else { continue };
-        if let Some(host) = url.host_str().filter(|host| redacted.contains(host)) {
-            redacted = Cow::Owned(redacted.replace(host, "[Tally]"));
+    for endpoint in [&ep.cloud_url, &ep.coord_url, &ep.relay_url, &defaults.coord_url, &defaults.relay_url] {
+        for part in endpoint.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(url) = reqwest::Url::parse(trimmed) else { continue };
+            if let Some(host) = url.host_str().filter(|host| !host.is_empty() && redacted.contains(host)) {
+                redacted = Cow::Owned(redacted.replace(host, "[Tally]"));
+            }
         }
     }
     redacted
@@ -1529,8 +1551,8 @@ pub(crate) async fn execute_cloud_http_request(req: CloudHttpRequest) -> CloudHt
     }
 }
 
-/// Verifies an inbound mobile `sgt_...` cloud session grant token against the host's live `tally-cloud` server.
-/// Uses the pinned `tally-origin.crt` TLS verifier for `https://61.184.23.186` and system roots elsewhere.
+/// Verifies an inbound mobile `sgt_...` cloud session grant token against the host's configured cloud server.
+/// Uses the optional pinned custom CA strictly for origins listed in `pinned_ca_origins`, and system roots elsewhere.
 pub(crate) async fn verify_cloud_session_grant(
     cloud_url: &str,
     bearer_token: &str,
@@ -1616,7 +1638,97 @@ pub(crate) async fn check_network_endpoints(settings: &WanConfig) -> i32 {
         check_coord(&settings.coord_url),
         check_relay(&settings.relay_url, &settings.relay_auth_token)
     );
-    i32::from(coord_ok) | (i32::from(relay_ok) << 1)
+    let coord_configured = !settings.coord_url.trim().is_empty();
+    let relay_configured = !settings.relay_url.trim().is_empty();
+    i32::from(coord_ok)
+        | (i32::from(relay_ok) << 1)
+        | (i32::from(coord_configured) << 2)
+        | (i32::from(relay_configured) << 3)
+}
+
+pub(crate) async fn fetch_selfhosted_bootstrap(coord_url: &str) -> serde_json::Value {
+    let trimmed = coord_url.trim().trim_end_matches('/');
+    let parsed = match reqwest::Url::parse(trimmed) {
+        Ok(u)
+            if u.scheme() == "https"
+                && u.host().is_some()
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.query().is_none()
+                && u.fragment().is_none()
+                && u.port() != Some(0) =>
+        {
+            u
+        }
+        _ => {
+            return serde_json::json!({ "ok": false, "error": "invalid_coord_url" });
+        }
+    };
+    init_crypto();
+    let base = parsed.as_str().trim_end_matches('/');
+    let builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(6))
+        .connect_timeout(Duration::from_secs(4));
+    let Ok(client) = add_custom_ip_ca(builder, ip_ca_for(base)).build() else {
+        return serde_json::json!({ "ok": false, "error": "tls_client_init_failed" });
+    };
+    let resp = match client.get(format!("{base}/v1/bootstrap")).send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            return serde_json::json!({ "ok": false, "error": format!("http_{}", r.status().as_u16()) });
+        }
+        Err(err) => {
+            return serde_json::json!({ "ok": false, "error": format_reqwest_error(&err) });
+        }
+    };
+    let Ok(body) = resp.json::<serde_json::Value>().await else {
+        return serde_json::json!({ "ok": false, "error": "invalid_bootstrap_json" });
+    };
+    let valid_https_origin = |raw: &str| -> Option<String> {
+        let u = reqwest::Url::parse(raw.trim()).ok()?;
+        (u.scheme() == "https"
+            && u.host().is_some()
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+            && u.port() != Some(0))
+        .then(|| u.as_str().trim_end_matches('/').to_string())
+    };
+    let discovered_coord = body
+        .get("coord_url")
+        .and_then(|v| v.as_str())
+        .and_then(valid_https_origin)
+        .unwrap_or_else(|| base.to_string());
+    let relay_urls: Vec<String> = body
+        .get("relay_urls")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .filter_map(valid_https_origin)
+                .collect()
+        })
+        .unwrap_or_default();
+    let direct_domains: Vec<String> = body
+        .get("direct_domains")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase().trim_end_matches('.').to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    serde_json::json!({
+        "ok": true,
+        "coord_url": discovered_coord,
+        "relay_urls": relay_urls,
+        "direct_domains": direct_domains,
+    })
 }
 
 /// Binds a WAN endpoint, preserving direct NAT mapping discovery with or without a relay.
@@ -2863,7 +2975,7 @@ mod tests {
             device_id: id.device_id.clone(),
             device_name: id.device_name.clone(),
             device_code: id.device_code.clone(),
-            relay_urls: vec!["https://openuu-relay.1kb.ren/".to_string()],
+            relay_urls: vec!["https://relay.example.test/".to_string()],
             direct_addrs: vec![
                 "113.108.55.66:51001".parse().unwrap(),
                 "113.108.55.66:51002".parse().unwrap(),
@@ -2906,15 +3018,37 @@ mod tests {
     }
 
     #[test]
-    fn tally_ca_is_limited_to_its_exact_https_origin() {
-        let ca = ip_ca_for(TALLY_ORIGIN).unwrap();
-        assert!(add_custom_ip_ca(reqwest::Client::builder(), Some(ca)).build().is_ok());
-        let _ = custom_relay_tls(ca);
-        for other in ["http://61.184.23.186", "https://61.184.23.186:8443", "https://relay.example.org", "https://203.0.113.10"] {
-            assert_ne!(ip_ca_for(other), Some(ca));
+    fn custom_ca_is_limited_to_its_exact_pinned_https_origins() {
+        const TEST_CA: &[u8] = b"test-ca-placeholder";
+        let pinned = vec!["https://203.0.113.10".to_string()];
+        assert_eq!(
+            ip_ca_for_with_config("https://203.0.113.10/healthz", Some(TEST_CA), &pinned),
+            Some(TEST_CA)
+        );
+        for other in [
+            "http://203.0.113.10",
+            "https://203.0.113.10:8443",
+            "https://relay.example.org",
+            "https://198.51.100.1",
+        ] {
+            assert_eq!(ip_ca_for_with_config(other, Some(TEST_CA), &pinned), None);
         }
-        let relays = parse_custom_relay_urls(&format!("{TALLY_ORIGIN},https://relay.example.org"));
-        assert!(relay_ca(&relays).is_none());
+        assert_eq!(
+            ip_ca_for_with_config("https://203.0.113.10", None, &pinned),
+            None
+        );
+        if let Some(ca) = CUSTOM_IP_CA {
+            assert!(add_custom_ip_ca(reqwest::Client::builder(), Some(ca)).build().is_ok());
+            let _ = custom_relay_tls(ca);
+            let ep = crate::identity::managed_endpoints();
+            if let Some(first) = ep.pinned_ca_origins.first() {
+                assert_eq!(ip_ca_for(first), Some(ca));
+                let relays = parse_custom_relay_urls(&format!("{first},https://relay.example.org"));
+                assert!(relay_ca(&relays).is_none());
+            }
+        } else {
+            assert!(ip_ca_for("https://203.0.113.10").is_none());
+        }
     }
 
     #[test]
@@ -3297,7 +3431,7 @@ mod tests {
         std::env::set_var("HTTPS_PROXY", "://not-a-valid-proxy-url");
         let c1 = build_http_client(false, None);
         let c2 = build_http_client_v4(false, None);
-        let c3 = build_coord_longpoll_client("https://61.184.23.186", false, Duration::from_secs(5));
+        let c3 = build_coord_longpoll_client("https://203.0.113.10", false, Duration::from_secs(5));
         match prev {
             Some(v) => std::env::set_var("HTTPS_PROXY", v),
             None => std::env::remove_var("HTTPS_PROXY"),

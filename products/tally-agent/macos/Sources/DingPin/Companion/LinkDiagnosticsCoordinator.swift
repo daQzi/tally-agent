@@ -91,10 +91,13 @@ public final class LinkDiagnosticsCoordinator {
     }
 
     func copyDirectRules(coordURL: String, relayURL: String, enablePublicFallback: Bool) {
+        let managed = ManagedNetworkEndpoints.current
         let text = LinkDiagnosisEvaluator.buildProxyDirectRulesSnippet(
             coordURL: coordURL,
             relayURL: relayURL,
-            enablePublicFallback: enablePublicFallback
+            enablePublicFallback: enablePublicFallback,
+            directDomains: managed.direct_domains,
+            stunHosts: managed.stun_hosts
         )
         copyToPasteboard(text, badge: L10n.tr("diag.copied_btn", default: "Copied"))
     }
@@ -107,12 +110,15 @@ public final class LinkDiagnosticsCoordinator {
 
     func copyProxyAIPrompt(coordURL: String, relayURL: String, enablePublicFallback: Bool) {
         guard let report = latestReport, let evaluated = latestEvaluation else { return }
+        let managed = ManagedNetworkEndpoints.current
         let text = LinkDiagnosisEvaluator.buildProxyAIPrompt(
             report: report,
             evaluated: evaluated,
             coordURL: coordURL,
             relayURL: relayURL,
-            enablePublicFallback: enablePublicFallback
+            enablePublicFallback: enablePublicFallback,
+            directDomains: managed.direct_domains,
+            stunHosts: managed.stun_hosts
         )
         copyToPasteboard(text, badge: L10n.tr("diag.copied_btn", default: "Copied"))
     }

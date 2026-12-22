@@ -724,30 +724,11 @@ def health() -> dict[str, bool]:
 
 
 def _load_public_endpoints() -> dict[str, Any]:
-    config: dict[str, Any] = {
-        "coord_url": "",
-        "relay_url": "",
-        "direct_domains": [],
-    }
-    path = Path(__file__).with_name("default_endpoints.json")
-    if not path.exists():
-        path = Path(__file__).resolve().parents[2] / "shared/network/default_endpoints.json"
-    if path.exists():
-        config.update(json.loads(path.read_text(encoding="utf-8")))
-
-    coord_url = os.environ.get("COORD_PUBLIC_URL", config.get("coord_url", "")).strip().rstrip("/")
+    coord_url = os.environ.get("COORD_PUBLIC_URL", "").strip().rstrip("/")
     relay_env = os.environ.get("RELAY_PUBLIC_URLS", "").strip()
-    if relay_env:
-        relay_urls = [r.strip().rstrip("/") for r in relay_env.split(",") if r.strip()]
-    else:
-        fallback_relay = str(config.get("relay_url", "")).strip().rstrip("/")
-        relay_urls = [fallback_relay] if fallback_relay else []
-
+    relay_urls = [r.strip().rstrip("/") for r in relay_env.split(",") if r.strip()] if relay_env else []
     domains_env = os.environ.get("COORD_DIRECT_DOMAINS", "").strip()
-    if domains_env:
-        direct_domains = [d.strip() for d in domains_env.split(",") if d.strip()]
-    else:
-        direct_domains = list(config.get("direct_domains") or [])
+    direct_domains = [d.strip() for d in domains_env.split(",") if d.strip()] if domains_env else []
 
     return {
         "coord_url": coord_url,

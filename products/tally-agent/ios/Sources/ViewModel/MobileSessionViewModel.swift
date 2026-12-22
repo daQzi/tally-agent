@@ -1206,8 +1206,17 @@ public final class MobileSessionViewModel {
             self.savedDevices = result.entries
             self.probeSavedDevicesOnline()
         }
+        cloudAccount.onNetworkConfigUpdated = { [weak self] coordURL, directDomains in
+            _ = self?.bridge?.setRuntimeNetworkConfig(coordURL: coordURL, directDomains: directDomains)
+        }
+        cloudAccount.onSessionCleared = { [weak self] in
+            _ = self?.bridge?.setRuntimeRelayAuth(nil, clearAll: true)
+        }
         cloudAccount.onRelayTokenUpdated = { [weak self] token in
-            _ = self?.bridge?.setRuntimeRelayAuth(token)
+            _ = self?.bridge?.setRuntimeRelayAuth(token, clearRelay: token == nil)
+        }
+        if let cachedNet = cloudAccount.latestNetworkConfig {
+            _ = bridge?.setRuntimeNetworkConfig(coordURL: cachedNet.coordURL, directDomains: cachedNet.directDomains)
         }
         if let cachedRelay = cloudAccount.relayToken {
             _ = bridge?.setRuntimeRelayAuth(cachedRelay)

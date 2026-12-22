@@ -1422,14 +1422,25 @@ fn format_progress_status(
     s
 }
 
-fn is_free_blocked_by_managed_relay(wan: &WanConfig, extra_relays: &[iroh::RelayUrl]) -> bool {
-    if wan.direct_only_no_relay || !wan.relay_auth_token.trim().is_empty() {
+fn is_free_blocked_by_managed_relay(
+    is_cloud_managed: bool,
+    wan: &WanConfig,
+    has_manual_relay_override: bool,
+    extra_relays: &[iroh::RelayUrl],
+) -> bool {
+    if !is_cloud_managed
+        || has_manual_relay_override
+        || wan.direct_only_no_relay
+        || !wan.relay_auth_token.trim().is_empty()
+    {
         return false;
     }
     let default_relay = WanConfig::default().relay_url;
     let default_trimmed = default_relay.trim().trim_end_matches('/');
     if default_trimmed.is_empty() {
-        return false;
+        // In cloud-managed builds with empty compiled relay_url, any Free user without
+        // a manual self-hosted override and without a Pro lease should see requires_pro.
+        return extra_relays.is_empty();
     }
     extra_relays
         .iter()
@@ -1929,9 +1940,22 @@ pub unsafe extern "C" fn openuu_get_identity_json(rt: *mut OpenUURuntime) -> *mu
 
 #[no_mangle]
 pub extern "C" fn openuu_get_managed_wan_config_json() -> *mut c_char {
-    // Applications use these addresses for diagnostics. The relay credential stays in the core.
+    // Applications use these public endpoints for diagnostics, settings, and updater links.
+    // The relay credential always stays inside the core.
+    let ep = crate::identity::managed_endpoints();
     let defaults = WanConfig::default();
-    let json = serde_json::json!({ "coord_url": defaults.coord_url, "relay_url": defaults.relay_url });
+    let json = serde_json::json!({
+        "cloud_url": ep.cloud_url,
+        "cloud_entitlement_pubkey": ep.cloud_entitlement_pubkey,
+        "coord_url": defaults.coord_url,
+        "relay_url": defaults.relay_url,
+        "relay_configured": !defaults.relay_url.trim().is_empty(),
+        "direct_domains": ep.direct_domains,
+        "stun_hosts": crate::wan::default_stun_hosts(),
+        "releases_page_url": ep.releases.page_url,
+        "sparkle_feed_url": ep.releases.sparkle_feed_url,
+        "is_cloud_managed": crate::identity::is_cloud_managed_build(),
+    });
     CString::new(json.to_string())
         .map(CString::into_raw)
         .unwrap_or(std::ptr::null_mut())
@@ -2012,17 +2036,23 @@ pub unsafe extern "C" fn openuu_set_runtime_relay_auth_json(
         return -3;
     };
 
-    let (applied, relay_changed) = if let Ok(mut guard) = rt.identity.lock() {
-        let before = RelayBindKey::from_wan(&guard.wan_config);
+    let (applied, relay_changed, coord_changed) = if let Ok(mut guard) = rt.identity.lock() {
+        let before_relay = RelayBindKey::from_wan(&guard.wan_config);
+        let before_coord = guard.wan_config.coord_url.clone();
         let applied = auth.apply_in_memory(&mut guard);
-        let after = RelayBindKey::from_wan(&guard.wan_config);
-        (applied, applied && before != after)
+        let after_relay = RelayBindKey::from_wan(&guard.wan_config);
+        let after_coord = guard.wan_config.coord_url.clone();
+        (applied, applied && before_relay != after_relay, applied && before_coord != after_coord)
     } else {
         return -4;
     };
 
     if !applied {
         return 1;
+    }
+    if coord_changed {
+        rt.shared_iroh.network_change.send_replace(Some(Instant::now()));
+        rt.shared_iroh.network_change_notify.notify_waiters();
     }
     if relay_changed {
         let shared = Arc::clone(&rt.shared_iroh);
@@ -2033,8 +2063,8 @@ pub unsafe extern "C" fn openuu_set_runtime_relay_auth_json(
     0
 }
 
-/// Executes a blocking Cloud HTTP/HTTPS request using openuu-core's pinned Tally Origin CA
-/// (e.g. `shared/network/tally-origin.crt` for `https://61.184.23.186`) or system roots.
+/// Executes a blocking Cloud HTTP/HTTPS request using optional pinned custom CA strictly
+/// for configured `pinned_ca_origins`, or system roots elsewhere.
 /// Caller must call off the UI thread and free the returned JSON string via `openuu_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn openuu_cloud_http_request_json(request_json: *const c_char) -> *mut c_char {
@@ -2108,6 +2138,29 @@ pub unsafe extern "C" fn openuu_check_network_endpoints(json: *const c_char) -> 
         return -4;
     };
     runtime.block_on(crate::wan::check_network_endpoints(&settings.apply(false)))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn openuu_fetch_selfhosted_bootstrap_json(coord_url: *const c_char) -> *mut c_char {
+    let error_json = |msg: &str| {
+        let payload = serde_json::json!({ "ok": false, "error": msg });
+        CString::new(payload.to_string())
+            .map(CString::into_raw)
+            .unwrap_or(std::ptr::null_mut())
+    };
+    if coord_url.is_null() {
+        return error_json("null_coord_url");
+    }
+    let Ok(raw) = CStr::from_ptr(coord_url).to_str() else {
+        return error_json("invalid_utf8");
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        return error_json("tokio_runtime_unavailable");
+    };
+    let result = runtime.block_on(crate::wan::fetch_selfhosted_bootstrap(raw));
+    CString::new(result.to_string())
+        .map(CString::into_raw)
+        .unwrap_or_else(|_| error_json("encode_error"))
 }
 
 #[no_mangle]
@@ -4546,7 +4599,12 @@ unsafe fn openuu_connect_smart_inner(
         // ====================================================================
         // Stage 4: Managed Relay Fallback (Pro) vs Clear Free Upgrade Gate
         // ====================================================================
-        let free_blocked_relay = is_free_blocked_by_managed_relay(&cur_id.wan_config, &extra_relays);
+        let free_blocked_relay = is_free_blocked_by_managed_relay(
+            crate::identity::is_cloud_managed_build(),
+            &cur_id.wan_config,
+            cur_id.has_manual_relay_override(),
+            &extra_relays,
+        );
         if winner.is_none() && free_blocked_relay {
             emit_step(&format_progress_status(
                 "relay",
@@ -5885,7 +5943,12 @@ unsafe fn diagnose_target(
                 }
             }
 
-            if is_free_blocked_by_managed_relay(&cur_id.wan_config, &extra_relays) {
+            if is_free_blocked_by_managed_relay(
+                crate::identity::is_cloud_managed_build(),
+                &cur_id.wan_config,
+                cur_id.has_manual_relay_override(),
+                &extra_relays,
+            ) {
                 if is_current() {
                     let local_env = crate::wan::detect_local_network_env();
                     let mut rep = LinkDiagReport {
@@ -9552,37 +9615,49 @@ mod tests {
         let rt = unsafe { openuu_runtime_create_with_dir(c_name.as_ptr(), c_dir.as_ptr()) };
         assert!(!rt.is_null());
         let auth_json = CString::new(
-            r#"{"coord_url":"https://coord.code1024.cc","relay_url":"https://pro-relay.code1024.cc","relay_auth_token":"rt1.abc.def","relay_profile":"pro"}"#,
+            r#"{"coord_url":"https://coord.example.test","relay_url":"https://pro-relay.example.test","relay_auth_token":"rt1.abc.def","relay_profile":"pro","direct_domains":["example.test"]}"#,
         )
         .unwrap();
         unsafe {
             assert_eq!(openuu_set_runtime_relay_auth_json(rt, auth_json.as_ptr()), 0);
+            let managed_ptr = openuu_get_managed_wan_config_json();
+            assert!(!managed_ptr.is_null());
+            let managed_str = CStr::from_ptr(managed_ptr).to_str().unwrap();
+            let managed_val: serde_json::Value = serde_json::from_str(managed_str).unwrap();
+            openuu_free_string(managed_ptr);
+            assert!(managed_val.get("is_cloud_managed").is_some());
+            assert!(managed_val.get("stun_hosts").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty()));
+            assert!(managed_val.get("releases_page_url").and_then(|v| v.as_str()).is_some_and(|s| s.starts_with("https://")));
             openuu_runtime_destroy(rt);
         }
     }
 
     #[test]
     fn free_managed_relay_gate_and_progress_protocol() {
-        let managed = WanConfig::default();
-        let managed_relays = parse_custom_relay_urls(&managed.relay_url);
-        if !managed_relays.is_empty() {
-            let free_cfg = WanConfig {
-                relay_auth_token: String::new(),
-                direct_only_no_relay: false,
-                ..managed.clone()
-            };
-            assert!(is_free_blocked_by_managed_relay(&free_cfg, &managed_relays));
+        let free_cfg = WanConfig {
+            coord_url: String::new(),
+            relay_url: String::new(),
+            relay_auth_token: String::new(),
+            direct_only_no_relay: false,
+            enable_public_fallback: false,
+            allow_insecure_tls: false,
+        };
+        let custom_relays = parse_custom_relay_urls("https://selfhosted.example.com");
 
-            let pro_cfg = WanConfig {
-                relay_auth_token: "rlt_pro_lease_token".to_string(),
-                direct_only_no_relay: false,
-                ..managed.clone()
-            };
-            assert!(!is_free_blocked_by_managed_relay(&pro_cfg, &managed_relays));
+        // Open-source build (is_cloud_managed = false): NEVER blocked
+        assert!(!is_free_blocked_by_managed_relay(false, &free_cfg, false, &[]));
+        assert!(!is_free_blocked_by_managed_relay(false, &free_cfg, false, &custom_relays));
 
-            let custom_relays = parse_custom_relay_urls("https://selfhosted.example.com");
-            assert!(!is_free_blocked_by_managed_relay(&free_cfg, &custom_relays));
-        }
+        // Cloud-managed build: Free user without override/lease is blocked when no relay exists
+        assert!(is_free_blocked_by_managed_relay(true, &free_cfg, false, &[]));
+        // Manual self-hosted override unlocks relay
+        assert!(!is_free_blocked_by_managed_relay(true, &free_cfg, true, &custom_relays));
+        // Pro lease token unlocks relay
+        let pro_cfg = WanConfig {
+            relay_auth_token: "rlt_pro_lease_token".to_string(),
+            ..free_cfg.clone()
+        };
+        assert!(!is_free_blocked_by_managed_relay(true, &pro_cfg, false, &[]));
 
         let line = format_progress_status(
             "relay",

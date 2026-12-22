@@ -30,8 +30,8 @@ import org.json.JSONObject
 import ren.onekb.openuu.OpenUUNativeBridge
 
 /**
- * Native Android client for live `tally-cloud:password-v3` on `https://61.184.23.186`
- * routed through `OpenUUNativeBridge.cloudHttpRequestJsonSafe` (pinned Rust TLS with `tally-origin.crt`).
+ * Native Android client for Tally Cloud authentication and entitlements
+ * routed through `OpenUUNativeBridge.cloudHttpRequestJsonSafe` (strict pinned TLS).
  */
 class CloudAccountRepository(
     private val context: Context,
@@ -74,7 +74,11 @@ class CloudAccountRepository(
 
     var deviceIdentityProvider: (() -> Pair<String, String>)? = null
     var onDevicesSynced: ((List<CloudDeviceItem>) -> Unit)? = null
-    var onRelayTokenUpdated: ((RelayTokenResponse) -> Unit)? = null
+    var onRelayTokenUpdated: ((RelayTokenResponse?) -> Unit)? = null
+    var onNetworkConfigUpdated: ((coordUrl: String, directDomains: List<String>) -> Unit)? = null
+    var onSessionCleared: (() -> Unit)? = null
+    @Volatile var latestNetworkConfig: Pair<String, List<String>>? = null
+        private set
 
     init {
         restoreCachedSession()
@@ -598,9 +602,9 @@ class CloudAccountRepository(
         return runCatching {
             val obj = JSONObject(resp)
             val ticket = obj.optString("ticket", "")
-            val relayUrl = obj.optString("relay_url", _state.value.config.normalizedUrl)
+            val relayUrl = obj.optString("relay_url", "").trim()
             val ttlSec = obj.optInt("ttl_seconds", 55)
-            if (ticket.isBlank()) return@runCatching false
+            if (ticket.isBlank() || relayUrl.isBlank()) return@runCatching false
             activeRelayTicket = ticket
             val token = RelayTokenResponse(
                 coordUrl = "",
@@ -676,6 +680,14 @@ class CloudAccountRepository(
                     planExpiresAtText = expiresDisplay
                 )
             }
+            obj.optJSONObject("network")?.let { netObj ->
+                val coordUrl = netObj.optString("coord_url", "").trim().trimEnd('/')
+                val domains = netObj.optJSONArray("direct_domains")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { i -> arr.optString(i).trim().takeIf(String::isNotEmpty) }
+                }.orEmpty()
+                latestNetworkConfig = coordUrl to domains
+                onNetworkConfigUpdated?.invoke(coordUrl, domains)
+            }
         }
     }
 
@@ -706,6 +718,7 @@ class CloudAccountRepository(
         accessToken = null
         cloudDeviceId = ""
         boundHosts = emptyList()
+        latestNetworkConfig = null
         prefs.edit()
             .remove("sec_access_token")
             .remove("sec_cloud_device_id")
@@ -726,6 +739,8 @@ class CloudAccountRepository(
                 statusMessage = null
             )
         }
+        onSessionCleared?.invoke()
+        onRelayTokenUpdated?.invoke(null)
     }
 
     // --- Pinned Rust HTTP Transport (`openuu_cloud_http_request_json`) ---

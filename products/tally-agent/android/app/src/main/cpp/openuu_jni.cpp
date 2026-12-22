@@ -679,6 +679,16 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeCheckNetworkEndpoints(JNIEnv *env
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeFetchSelfHostedBootstrapJson(JNIEnv *env, jclass /*clazz*/, jstring coord_url) {
+    std::string url = jstring_to_utf8(env, coord_url);
+    char *raw = openuu_fetch_selfhosted_bootstrap_json(url.c_str());
+    if (!raw) return utf8_to_jstring(env, "{\"ok\":false,\"error\":\"native_call_failed\"}");
+    jstring result = utf8_to_jstring(env, raw);
+    openuu_free_string(raw);
+    return result;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_ren_onekb_openuu_OpenUUNativeBridge_nativeCheckAppUpdateJson(JNIEnv *env, jclass /*clazz*/, jstring request) {
     std::string payload = jstring_to_utf8(env, request);
     char *raw = openuu_check_app_update_json(payload.c_str());

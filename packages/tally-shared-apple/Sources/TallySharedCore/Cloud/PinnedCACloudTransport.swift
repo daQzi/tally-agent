@@ -21,17 +21,26 @@ public typealias CloudHTTPRequestHandler = @Sendable (
     _ timeoutMs: Int
 ) async -> CloudHTTPWireResult
 
-/// Pure-Swift HTTPS transport that loads public Tally Cloud defaults and verifies
-/// TLS certificates strictly against system roots plus the public bundled `tally-origin.crt` CA.
+/// Pure-Swift HTTPS transport that loads public Tally Cloud configuration from
+/// `cloud_endpoints.json` and verifies TLS certificates strictly against system roots,
+/// adding optional bundled `custom-ca.pem` strictly for origins listed in `pinned_ca_origins`.
 /// Used by standalone apps (such as `Tally Meeting`) without linking `libopenuu_core.a`.
 public final class PinnedCACloudTransport: Sendable {
     public static let shared = PinnedCACloudTransport()
 
+    private struct BundledEndpoints: Decodable {
+        let cloud_url: String?
+        let cloud_entitlement_pubkey: String?
+        let pinned_ca_origins: [String]?
+    }
+
     private final class TrustDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
         let anchorCertificates: [SecCertificate]
+        let pinnedOrigins: Set<String>
 
-        init(anchorCertificates: [SecCertificate]) {
+        init(anchorCertificates: [SecCertificate], pinnedOrigins: Set<String>) {
             self.anchorCertificates = anchorCertificates
+            self.pinnedOrigins = pinnedOrigins
         }
 
         func urlSession(
@@ -54,10 +63,19 @@ public final class PinnedCACloudTransport: Sendable {
                 completionHandler(.performDefaultHandling, nil)
                 return
             }
-            if !anchorCertificates.isEmpty {
-                SecTrustSetAnchorCertificates(trust, anchorCertificates as CFArray)
-                SecTrustSetAnchorCertificatesOnly(trust, false)
+            let space = challenge.protectionSpace
+            let origin = PinnedCACloudTransport.normalizeOrigin(
+                scheme: space.protocol ?? "",
+                host: space.host,
+                port: space.port
+            )
+            // Strictly scope custom CA anchors to explicitly configured pinned_ca_origins.
+            guard !anchorCertificates.isEmpty, let origin, pinnedOrigins.contains(origin) else {
+                completionHandler(.performDefaultHandling, nil)
+                return
             }
+            SecTrustSetAnchorCertificates(trust, anchorCertificates as CFArray)
+            SecTrustSetAnchorCertificatesOnly(trust, false)
             var cfError: CFError?
             if SecTrustEvaluateWithError(trust, &cfError) {
                 completionHandler(.useCredential, URLCredential(trust: trust))
@@ -71,8 +89,33 @@ public final class PinnedCACloudTransport: Sendable {
     private let session: URLSession
 
     public init() {
+        let endpoints = Self.loadBundledEndpoints()
         let anchors = Self.loadAnchorCertificates()
-        let delegate = TrustDelegate(anchorCertificates: anchors)
+        var pinned = Set<String>()
+        if let envPinned = ProcessInfo.processInfo.environment["TALLY_PINNED_CA_ORIGINS"],
+           !envPinned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            for item in envPinned.split(whereSeparator: { $0 == "," || $0 == ";" || $0.isWhitespace }) {
+                if let norm = Self.normalizeOrigin(raw: String(item)) {
+                    pinned.insert(norm)
+                }
+            }
+        } else {
+            for item in endpoints?.pinned_ca_origins ?? [] {
+                if let norm = Self.normalizeOrigin(raw: item) {
+                    pinned.insert(norm)
+                }
+            }
+        }
+        if !anchors.isEmpty && pinned.isEmpty {
+            let envCloud = ProcessInfo.processInfo.environment["TALLY_CLOUD_URL"] ?? ""
+            let fallbackCloud = envCloud.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (endpoints?.cloud_url ?? "")
+                : envCloud
+            if let norm = Self.normalizeOrigin(raw: fallbackCloud) {
+                pinned.insert(norm)
+            }
+        }
+        let delegate = TrustDelegate(anchorCertificates: anchors, pinnedOrigins: pinned)
         self.trustDelegate = delegate
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 20
@@ -88,11 +131,14 @@ public final class PinnedCACloudTransport: Sendable {
         if !envURL.isEmpty {
             return CloudConfig(cloudURL: envURL, entitlementPubkeyB64: envPub)
         }
-        if let url = Self.locateResource(named: "default_endpoints", ext: "json"),
-           let data = try? Data(contentsOf: url),
-           let parsed = try? JSONDecoder().decode(CloudConfig.self, from: data),
-           parsed.isEnabled {
-            return parsed
+        if let endpoints = Self.loadBundledEndpoints() {
+            let cfg = CloudConfig(
+                cloudURL: endpoints.cloud_url ?? "",
+                entitlementPubkeyB64: endpoints.cloud_entitlement_pubkey ?? ""
+            )
+            if cfg.isEnabled {
+                return cfg
+            }
         }
         return CloudConfig()
     }
@@ -126,13 +172,55 @@ public final class PinnedCACloudTransport: Sendable {
         }
     }
 
+    private static func loadBundledEndpoints() -> BundledEndpoints? {
+        for name in ["cloud_endpoints", "default_endpoints"] {
+            if let url = locateResource(named: name, ext: "json"),
+               let data = try? Data(contentsOf: url),
+               let parsed = try? JSONDecoder().decode(BundledEndpoints.self, from: data) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    private static func normalizeOrigin(raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(), scheme == "https",
+              let host = comps.host?.lowercased(), !host.isEmpty else {
+            return nil
+        }
+        let port = comps.port ?? 443
+        return normalizeOrigin(scheme: scheme, host: host, port: port)
+    }
+
+    private static func normalizeOrigin(scheme: String, host: String, port: Int) -> String? {
+        let s = scheme.lowercased()
+        let h = host.lowercased()
+        guard s == "https", !h.isEmpty else { return nil }
+        let formattedHost = h.contains(":") && !h.hasPrefix("[") ? "[\(h)]" : h
+        if port <= 0 || port == 443 {
+            return "https://\(formattedHost)"
+        }
+        return "https://\(formattedHost):\(port)"
+    }
+
     private static func loadAnchorCertificates() -> [SecCertificate] {
         var pemTexts: [String] = []
-        if let envPEM = ProcessInfo.processInfo.environment["TALLY_CUSTOM_CA_PEM"],
-           !envPEM.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            pemTexts.append(envPEM)
+        if let envCA = ProcessInfo.processInfo.environment["TALLY_CUSTOM_CA_PEM"] {
+            let trimmed = envCA.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                // File-path-first resolution; fall back to inline PEM only if it contains a PEM header.
+                let fm = FileManager.default
+                if fm.fileExists(atPath: trimmed),
+                   let fileText = try? String(contentsOfFile: trimmed, encoding: .utf8) {
+                    pemTexts.append(fileText)
+                } else if trimmed.contains("-----BEGIN CERTIFICATE-----") {
+                    pemTexts.append(trimmed)
+                }
+            }
         }
-        if let crtURL = locateResource(named: "tally-origin", ext: "crt"),
+        if let crtURL = locateResource(named: "custom-ca", ext: "pem"),
            let pem = try? String(contentsOf: crtURL, encoding: .utf8) {
             pemTexts.append(pem)
         }

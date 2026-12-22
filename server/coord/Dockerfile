@@ -8,7 +8,7 @@ WORKDIR /app
 COPY server/coord/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY server/coord/app.py server/coord/push.py shared/network/default_endpoints.json ./
+COPY server/coord/app.py server/coord/push.py ./
 RUN mkdir -p /data && chown -R tally:tally /app /data
 
 USER tally

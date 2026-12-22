@@ -146,7 +146,7 @@ struct MeetingSettingsView: View {
                         Text("Base URL")
                             .font(.system(size: 12.5, weight: .medium))
                             .frame(width: 84, alignment: .leading)
-                        TextField(AIProviderPreset.code1024.baseURL, text: Binding(
+                        TextField("https://api.openai.com/v1", text: Binding(
                             get: { appState.persisted.listenConfig.openAIBaseURL },
                             set: {
                                 appState.persisted.listenConfig.openAIBaseURL = $0

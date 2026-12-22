@@ -6,7 +6,7 @@ use reqwest::{Client, Url};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-use crate::updater::{UpdateChannel, RELEASES_LIST_API, RELEASES_PAGE};
+use crate::updater::{releases_list_api, releases_page, UpdateChannel};
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,7 +125,7 @@ async fn check_releases(request: &Request) -> Result<Option<Release>, String> {
         .build()
         .map_err(|e| e.to_string())?;
     let releases: Vec<PublishedRelease> = client
-        .get(RELEASES_LIST_API)
+        .get(releases_list_api())
         .header("Cache-Control", "no-cache")
         .send()
         .await
@@ -208,10 +208,10 @@ async fn check_releases(request: &Request) -> Result<Option<Release>, String> {
                 .clone()
                 .unwrap_or_else(|| format!("Tally {}", release.tag_name)),
             notes: release.body.clone().unwrap_or_default(),
-            html_url: if RELEASES_PAGE.contains("github.com/") {
-                format!("{RELEASES_PAGE}tag/{}", release.tag_name)
+            html_url: if releases_page().contains("github.com/") {
+                format!("{}tag/{}", releases_page(), release.tag_name)
             } else {
-                format!("{RELEASES_PAGE}#{}", release.tag_name)
+                format!("{}#{}", releases_page(), release.tag_name)
             },
             download_url,
             asset_name: asset.name.clone(),
@@ -305,8 +305,9 @@ fn official_asset(release: &PublishedRelease, asset: &Asset) -> bool {
     if !valid_name {
         return false;
     }
-    let direct_url = format!("{RELEASES_PAGE}{}/{}", release.tag_name, asset.name);
-    let github_url = format!("{RELEASES_PAGE}download/{}/{}", release.tag_name, asset.name);
+    let page = releases_page();
+    let direct_url = format!("{page}{}/{}", release.tag_name, asset.name);
+    let github_url = format!("{page}download/{}/{}", release.tag_name, asset.name);
     asset.browser_download_url == direct_url || asset.browser_download_url == github_url
 }
 
@@ -483,7 +484,7 @@ mod tests {
                 .iter()
                 .map(|name| Asset {
                     name: (*name).into(),
-                    browser_download_url: format!("{RELEASES_PAGE}{tag}/{name}"),
+                    browser_download_url: format!("{}{tag}/{name}", releases_page()),
                     size: 100,
                     digest: None,
                     android: None,
@@ -567,7 +568,7 @@ mod tests {
         let android = request(Platform::Android);
         assert!(select_asset(&entry, &android).is_some());
         entry.assets[0].browser_download_url =
-            format!("{RELEASES_PAGE}download/v1.1.0/Tally-v1.1.0-Android-arm64.apk");
+            format!("{}download/v1.1.0/Tally-v1.1.0-Android-arm64.apk", releases_page());
         assert!(select_asset(&entry, &android).is_some());
         entry.assets[0].browser_download_url = "https://example.org/update.apk".into();
         assert!(select_asset(&entry, &android).is_none());

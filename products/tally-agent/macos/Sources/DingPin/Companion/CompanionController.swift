@@ -946,14 +946,34 @@ public final class CompanionController {
             _ = bridge.applyRuntimeRelayAuth(
                 pendingCloudRelayToken,
                 cloudURL: cloudURL,
-                cloudBearerToken: accessToken
+                cloudBearerToken: accessToken,
+                clearAll: accessToken.isEmpty && cloudURL.isEmpty
             )
+            if let net = appState?.cloudAccount.latestNetworkConfig {
+                _ = bridge.applyRuntimeNetworkConfig(net)
+            }
         }
         if !accessToken.isEmpty && currentHostEndpointID.count == 64 {
             Task { @MainActor [weak self] in
                 await self?.appState?.cloudAccount.ensureHostSelfRegistered()
             }
         }
+    }
+
+    public func applyCloudNetworkConfig(_ net: CloudNetworkConfig) {
+        if let bridge = openuuBridge {
+            _ = bridge.applyRuntimeNetworkConfig(net)
+        }
+    }
+
+    public func clearAllCloudRuntimeAuth() {
+        pendingCloudRelayToken = nil
+        pendingCloudURL = ""
+        pendingCloudBearerToken = ""
+        if let bridge = openuuBridge {
+            _ = bridge.applyRuntimeRelayAuth(nil, clearAll: true)
+        }
+        openuuCaptureManager?.setEntitlementRelayCap(nil)
     }
 
     public func applyCloudRelayAuth(_ token: RelayTokenResponse?) {
@@ -968,7 +988,8 @@ public final class CompanionController {
             _ = bridge.applyRuntimeRelayAuth(
                 token,
                 cloudURL: pendingCloudURL,
-                cloudBearerToken: pendingCloudBearerToken
+                cloudBearerToken: pendingCloudBearerToken,
+                clearRelay: token == nil
             )
             if prevTicket != nextTicket && !openuuClientConnected {
                 restartOpenUUHostForRelayUpdate()

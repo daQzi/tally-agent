@@ -4,6 +4,10 @@ using System.Text.Json.Serialization;
 
 namespace DingPin.Windows.Models;
 
+public sealed record CloudNetworkConfig(
+    [property: JsonPropertyName("coord_url")] string CoordUrl = "",
+    [property: JsonPropertyName("direct_domains")] List<string>? DirectDomains = null);
+
 public sealed record CloudConfig(
     [property: JsonPropertyName("cloud_url")] string CloudUrl = "",
     [property: JsonPropertyName("cloud_entitlement_pubkey")] string EntitlementPubkeyB64 = "")

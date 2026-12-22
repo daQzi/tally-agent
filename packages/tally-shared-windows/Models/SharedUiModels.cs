@@ -32,9 +32,9 @@ public enum ThemePalettePreset
 
 public sealed class AiProviderConfig
 {
-    public const string DefaultBaseUrl = "https://api.openai.com/v1";
+    public const string DefaultBaseUrl = "";
 
     public string ChannelName { get; set; } = "OpenAI-Compatible";
     public string BaseUrl { get; set; } = DefaultBaseUrl;
-    public string ModelName { get; set; } = "gpt-4o-mini";
+    public string ModelName { get; set; } = string.Empty;
 }

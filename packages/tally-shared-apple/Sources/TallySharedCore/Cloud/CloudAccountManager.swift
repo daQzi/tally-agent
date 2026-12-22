@@ -23,8 +23,9 @@ public enum CloudAccountError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Manages native Tally Cloud authentication (`tally-cloud:password-v3` on `https://61.184.23.186`),
-/// live Free/Pro entitlements, V1 Pro redemption code activation, device/host sync, and 55s Pro relay leases.
+/// Manages native Tally Cloud authentication (`tally-cloud` password API),
+/// live Free/Pro entitlements, dynamic coordinator/direct-domain routing, V1 Pro redemption codes,
+/// device/host sync, and 55s Pro relay leases.
 @Observable
 @MainActor
 public final class CloudAccountManager {
@@ -57,7 +58,10 @@ public final class CloudAccountManager {
     public var otpChallengeID: String = ""
 
     public var onRelayTokenUpdated: (@MainActor (RelayTokenResponse?) -> Void)?
+    public var onCloudNetworkConfigUpdated: (@MainActor (CloudNetworkConfig) -> Void)?
+    public var onCloudSessionCleared: (@MainActor () -> Void)?
     public var onCloudAuthContextUpdated: (@MainActor (_ cloudURL: String, _ accessToken: String) -> Void)?
+    public private(set) var latestNetworkConfig: CloudNetworkConfig?
     public var deviceRegistrationProvider: (@MainActor () -> CloudDeviceRegistration)?
 
     private let secretStore: KeychainSecretStore
@@ -767,13 +771,15 @@ public final class CloudAccountManager {
             )
         }
         guard let lease = resp else { return }
-        let changed = (lease.ticket != currentRelayTicket)
+        let leasedRelay = lease.relay_url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !leasedRelay.isEmpty else { return }
+        let changed = (lease.ticket != currentRelayTicket) || (relayToken?.relayURL != leasedRelay)
         currentRelayTicket = lease.ticket
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let token = RelayTokenResponse(
-            coordURL: config.cloudURL,
-            relayURL: lease.relay_url,
-            relayURLs: [lease.relay_url],
+            coordURL: "",
+            relayURL: leasedRelay,
+            relayURLs: [leasedRelay],
             relayAuthToken: lease.ticket,
             relayProfile: .pro,
             pushQuotaToken: "",
@@ -816,6 +822,7 @@ public final class CloudAccountManager {
         let expires_at: String?
         let capabilities: [String: Bool]?
         let quotas: [String: Int]?
+        let network: CloudNetworkConfig?
     }
 
     private func applyLiveEntitlementSnapshot(_ snap: LiveTallyEntitlementSnapshot) {
@@ -866,6 +873,10 @@ public final class CloudAccountManager {
             )
         )
         evaluation = .active(payload)
+        if let network = snap.network {
+            latestNetworkConfig = network
+            onCloudNetworkConfigUpdated?(network)
+        }
         if let data = try? JSONEncoder().encode(snap) {
             UserDefaults.standard.set(data, forKey: cachedEntitlementKey)
         }
@@ -906,6 +917,7 @@ public final class CloudAccountManager {
         signedEnvelope = nil
         evaluation = nil
         relayToken = nil
+        latestNetworkConfig = nil
         syncedDevices = []
         maxBoundHosts = 1
         activeHostCount = 0
@@ -922,6 +934,7 @@ public final class CloudAccountManager {
         _ = secretStore.deleteSecret(account: KeychainSecretStore.cloudEntitlementEnvelopeAccount)
         _ = secretStore.deleteSecret(account: KeychainSecretStore.cloudUserProfileAccount)
         onCloudAuthContextUpdated?("", "")
+        onCloudSessionCleared?()
         onRelayTokenUpdated?(nil)
     }
 

@@ -418,6 +418,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     internal suspend fun checkNetworkOperations(settings: NetworkOperationsSettings): Int =
         withContext(Dispatchers.IO) { OpenUUNativeBridge.nativeCheckNetworkEndpoints(settings.toJson()) }
 
+    internal suspend fun fetchSelfHostedBootstrap(coordUrl: String): JSONObject =
+        withContext(Dispatchers.IO) {
+            runCatching { JSONObject(OpenUUNativeBridge.nativeFetchSelfHostedBootstrapJson(coordUrl.trim())) }
+                .getOrElse { JSONObject().put("ok", false).put("error", "decode_failed") }
+        }
+
     internal fun diagnosticLog(): String = connectionDebugLog.exportText()
 
     private var runtimeHandle: Long = 0L
@@ -1019,15 +1025,37 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 probeSavedDevices(merged)
             }
         }
+        cloudAccount.onNetworkConfigUpdated = { coordUrl, directDomains ->
+            if (runtimeHandle != 0L) {
+                val arr = org.json.JSONArray()
+                directDomains.forEach { arr.put(it) }
+                val payload = JSONObject()
+                    .put("coord_url", coordUrl)
+                    .put("direct_domains", arr)
+                    .toString()
+                OpenUUNativeBridge.setRuntimeRelayAuthJsonSafe(runtimeHandle, payload)
+            }
+        }
+        cloudAccount.onSessionCleared = {
+            if (runtimeHandle != 0L) {
+                OpenUUNativeBridge.setRuntimeRelayAuthJsonSafe(runtimeHandle, """{"clear_all":true}""")
+            }
+        }
         cloudAccount.onRelayTokenUpdated = { token ->
-            val payload = JSONObject()
-                .put("coord_url", token.coordUrl)
-                .put("relay_url", token.relayUrl)
-                .put("relay_auth_token", token.relayAuthToken)
-                .put("relay_profile", token.relayProfile)
-                .put("expires_at_ms", token.expiresAtMs)
-                .toString()
+            val payload = if (token != null) {
+                JSONObject()
+                    .put("relay_url", token.relayUrl)
+                    .put("relay_auth_token", token.relayAuthToken)
+                    .put("relay_profile", token.relayProfile)
+                    .put("clear_relay", false)
+                    .toString()
+            } else {
+                """{"clear_relay":true}"""
+            }
             OpenUUNativeBridge.setRuntimeRelayAuthJsonSafe(runtimeHandle, payload)
+        }
+        cloudAccount.latestNetworkConfig?.let { (coordUrl, domains) ->
+            cloudAccount.onNetworkConfigUpdated?.invoke(coordUrl, domains)
         }
         cloudAccount.state.value.relayToken?.let { cached ->
             cloudAccount.onRelayTokenUpdated?.invoke(cached)

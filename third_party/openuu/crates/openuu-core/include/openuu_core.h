@@ -137,15 +137,17 @@ int32_t openuu_verify_ed25519_b64(const char *pubkey_b64, const char *payload_b6
 /// Hot-updates cloud-issued short-lived relay credentials in memory (never overwrites manual self-hosted override).
 /// Returns 0 applied, 1 skipped due to manual override, <0 error.
 int32_t openuu_set_runtime_relay_auth_json(OpenUURuntime *rt, const char *json);
-/// Blocking Cloud HTTP/HTTPS request pinned with Tally's Origin CA for `https://61.184.23.186`.
+/// Blocking Cloud HTTP/HTTPS request using optional pinned custom CA strictly for configured origins.
 /// Call off the UI thread and free returned JSON (`{"status":int,"body":str,"error":str}`) with `openuu_free_string`.
 char *openuu_cloud_http_request_json(const char *request_json);
 /// Saved operations settings. NULL uses the application config directory. Caller frees the JSON.
 char *openuu_get_network_override_json(const char *config_dir);
 /// 0 saved; -3 invalid settings; -4 I/O error. Settings apply on the next runtime start.
 int32_t openuu_set_network_override_json(const char *config_dir, const char *json);
-/// Blocking HTTPS health checks. Bits 0/1 represent coord/relay; negative values report an error.
+/// Blocking HTTPS health checks. Bits 0/1: coord/relay reachable; bits 2/3: coord/relay configured. Negative on error.
 int32_t openuu_check_network_endpoints(const char *json);
+/// Discover self-hosted coordinator & relay endpoints via GET <coord_url>/v1/bootstrap. Caller frees JSON.
+char *openuu_fetch_selfhosted_bootstrap_json(const char *coord_url);
 /// IP addresses on a local Tailscale tunnel. Caller must free with `openuu_free_string`.
 char *openuu_get_tailscale_addresses_json(void);
 

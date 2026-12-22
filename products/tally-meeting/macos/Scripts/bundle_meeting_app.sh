@@ -39,10 +39,10 @@ if [[ "$CONFIG" == "release" ]]; then
   EXTRA_LINK_FLAGS=(-Xlinker -dead_strip)
 fi
 if [[ "$UNIVERSAL" -eq 1 ]]; then
-  swift build -c "$CONFIG" --arch arm64 --arch x86_64 "${EXTRA_LINK_FLAGS[@]}" --product TallyMeeting
+  swift build -c "$CONFIG" --arch arm64 --arch x86_64 ${EXTRA_LINK_FLAGS[@]+"${EXTRA_LINK_FLAGS[@]}"} --product TallyMeeting
   BIN_DIR="$(swift build -c "$CONFIG" --arch arm64 --arch x86_64 --show-bin-path)"
 else
-  swift build -c "$CONFIG" "${EXTRA_LINK_FLAGS[@]}" --product TallyMeeting
+  swift build -c "$CONFIG" ${EXTRA_LINK_FLAGS[@]+"${EXTRA_LINK_FLAGS[@]}"} --product TallyMeeting
   BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 fi
 
@@ -91,9 +91,9 @@ for lproj_dir in "$PROJECT_DIR/Resources/"*.lproj; do
     cp "$lproj_dir/Localizable.strings" "$RESOURCES_DIR/$lproj_name/Localizable.strings"
   fi
 done
-# Bundle public Tally Cloud endpoint defaults and public CA certificate for strict pinned TLS
-cp "$PROJECT_DIR/../../../shared/network/default_endpoints.json" "$RESOURCES_DIR/default_endpoints.json"
-cp "$PROJECT_DIR/../../../shared/network/tally-origin.crt" "$RESOURCES_DIR/tally-origin.crt"
+# Emit minimal Tally Cloud endpoint bundle (cloud_url + pinned_ca_origins + optional custom-ca.pem)
+python3 "$PROJECT_DIR/../../../scripts/sync_endpoints.py" --emit-meeting-bundle "$RESOURCES_DIR"
+[[ -f "$RESOURCES_DIR/cloud_endpoints.json" ]] || { echo "ERROR: Missing cloud_endpoints.json in Meeting bundle" >&2; exit 1; }
 
 plutil -lint "$CONTENTS_DIR/Info.plist"
 

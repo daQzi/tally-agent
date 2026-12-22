@@ -1,5 +1,28 @@
 import Foundation
 
+public struct CloudNetworkConfig: Codable, Sendable, Equatable {
+    public let coordURL: String
+    public let directDomains: [String]
+
+    public init(coordURL: String = "", directDomains: [String] = []) {
+        self.coordURL = coordURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        self.directDomains = directDomains
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case coordURL = "coord_url"
+        case directDomains = "direct_domains"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        coordURL = (try c.decodeIfPresent(String.self, forKey: .coordURL) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        directDomains = try c.decodeIfPresent([String].self, forKey: .directDomains) ?? []
+    }
+}
+
 public struct CloudConfig: Codable, Sendable, Equatable {
     public let cloudURL: String
     public let entitlementPubkeyB64: String

@@ -102,7 +102,7 @@ Tally/
 
 ## 自托管配置与编译期注入钩子
 
-四端默认使用 `https://61.184.23.186` 进行设备码查找、账号同步和必要的加密中继，仅对此 HTTPS 地址严格信任随应用提供的 `shared/network/tally-origin.crt` 公共 CA 证书。仓库不含任何中继令牌、签名私钥或 API Key。可在关于或更新页面连续点击当前版本号 10 次，进入「运维与调试」修改或清空协调/中继地址后保存重启。局域网、手动 IP 和 Tailscale 直连无需这些服务。
+开源仓库的 `shared/network/default_endpoints.json` 默认为空，**不包含任何生产服务器地址、域名或 CA 证书**。局域网、手动 IP 和 Tailscale 直连无需任何服务器；如需跨网设备码查找或自建中继，可直接在「设置 → 自建网络服务」填写协调节点地址并一键自动发现（`/v1/bootstrap`）。官方商业发行包仅在编译期注入 `TALLY_CLOUD_URL`（以及可选的 `TALLY_PINNED_CA_ORIGINS`、`TALLY_CUSTOM_CA_PEM`），登录后由云端动态下发协调节点、直连域名与短期 Pro 中继租约。仓库不含任何中继令牌、签名私钥或 API Key。
 
 检查更新默认使用 GitHub Releases。如需打包私有或自托管发行版，请使用编译期环境变量注入，切勿将真实密钥或私网地址写入 Git：
 

@@ -432,6 +432,20 @@ private struct AboutUpdateSettingsView: View {
                     .frame(width: 220)
                 }
 
+                if !ManagedNetworkEndpoints.current.is_cloud_managed {
+                    SettingsRowDivider(palette: palette)
+                    SettingsIconRow(
+                        symbol: "server.rack",
+                        title: L10n.tr("ops.network.selfhost_section", default: "Self-Hosted Network Service"),
+                        palette: palette
+                    ) {
+                        Button(L10n.tr("ops.network.title", default: "Operations & Diagnostics")) {
+                            showOperations = true
+                        }
+                        .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+                    }
+                }
+
                 if let outcome = appState.updateCheckOutcome {
                     SettingsRowDivider(palette: palette)
                     HStack(spacing: 10) {
@@ -494,12 +508,20 @@ private struct NetworkOperationsSheet: View {
     @State private var draft = NetworkOperationsSettings.load()
     @State private var result: Int32?
     @State private var checking = false
+    @State private var discovering = false
     @State private var message: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text(L10n.tr("ops.network.title", default: "Operations & Diagnostics"))
-                .font(.title3.weight(.semibold))
+            Text(
+                ManagedNetworkEndpoints.current.is_cloud_managed
+                    ? L10n.tr("ops.network.title", default: "Operations & Diagnostics")
+                    : L10n.tr("ops.network.selfhost_section", default: "Self-Hosted Network Service")
+            )
+            .font(.title3.weight(.semibold))
+            Text(L10n.tr("ops.network.selfhost_desc", default: "LAN, direct IP, and Tailscale work without a server."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
             Form {
                 TextField(L10n.tr("ops.network.coord", default: "Device lookup URL"), text: $draft.coord_url)
@@ -509,14 +531,26 @@ private struct NetworkOperationsSheet: View {
 
             HStack {
                 Button(L10n.tr("ops.network.restore", default: "Restore defaults")) { draft = .defaults }
+                Button(
+                    discovering
+                        ? L10n.tr("ops.network.discovering", default: "Discovering…")
+                        : L10n.tr("ops.network.discover", default: "Auto-discover")
+                ) { discoverBootstrap() }
+                .disabled(discovering || checking || draft.coord_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Spacer()
                 Button(L10n.tr("ops.network.test", default: "Check connectivity")) { checkConnectivity() }
-                    .disabled(checking)
-                if checking { ProgressView().controlSize(.small) }
+                    .disabled(checking || discovering)
+                if checking || discovering { ProgressView().controlSize(.small) }
             }
             if let result {
-                LabeledContent(L10n.tr("ops.network.coord", default: "Device lookup URL"), value: status(result & 1 != 0))
-                LabeledContent(L10n.tr("ops.network.relay", default: "Relay URL"), value: status(result & 2 != 0))
+                LabeledContent(
+                    L10n.tr("ops.network.coord", default: "Device lookup URL"),
+                    value: status(configured: (result & 4) != 0 || !draft.coord_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, reachable: (result & 1) != 0)
+                )
+                LabeledContent(
+                    L10n.tr("ops.network.relay", default: "Relay URL"),
+                    value: status(configured: (result & 8) != 0 || !draft.relay_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, reachable: (result & 2) != 0)
+                )
             }
             if let message {
                 Text(message).font(.callout).foregroundStyle(.secondary)
@@ -553,10 +587,34 @@ private struct NetworkOperationsSheet: View {
         L10n.tr("ops.network.invalid", default: "Enter valid HTTPS URLs and check the token.")
     }
 
-    private func status(_ reachable: Bool) -> String {
-        reachable
+    private func status(configured: Bool, reachable: Bool) -> String {
+        if !configured {
+            return L10n.tr("ops.network.unconfigured", default: "Not configured")
+        }
+        return reachable
             ? L10n.tr("ops.network.reachable", default: "Reachable")
             : L10n.tr("ops.network.unreachable", default: "Unreachable")
+    }
+
+    private func discoverBootstrap() {
+        let coordURL = draft.coord_url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !coordURL.isEmpty else { return }
+        discovering = true
+        message = nil
+        result = nil
+        Task {
+            let resp = await NetworkOperationsSettings.fetchBootstrap(coordURL: coordURL)
+            discovering = false
+            if resp.ok {
+                if let c = resp.coord_url, !c.isEmpty { draft.coord_url = c }
+                if let relays = resp.relay_urls, !relays.isEmpty {
+                    draft.relay_url = relays.joined(separator: ",")
+                }
+                message = L10n.tr("ops.network.discover_ok", default: "Coordinator & relay endpoints loaded.")
+            } else {
+                message = L10n.tr("ops.network.discover_failed", default: "Auto-discover failed. Enter a valid HTTPS coordinator URL.")
+            }
+        }
     }
 
     private func checkConnectivity() {

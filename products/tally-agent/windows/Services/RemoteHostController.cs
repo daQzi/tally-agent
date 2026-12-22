@@ -713,7 +713,20 @@ public sealed partial class RemoteHostController : IDisposable
     {
         _pendingCloudUrl = cloudUrl ?? string.Empty;
         _pendingCloudBearerToken = accessToken ?? string.Empty;
-        _bridge?.ApplyRuntimeRelayAuth(_pendingCloudRelayToken, _pendingCloudUrl, _pendingCloudBearerToken);
+        _bridge?.ApplyRuntimeRelayAuth(_pendingCloudRelayToken, _pendingCloudUrl, _pendingCloudBearerToken, clearAll: string.IsNullOrEmpty(cloudUrl) && string.IsNullOrEmpty(accessToken));
+    }
+
+    public void ApplyCloudNetworkConfig(CloudNetworkConfig net)
+    {
+        _bridge?.ApplyRuntimeNetworkConfig(net);
+    }
+
+    public void ClearAllCloudRuntimeAuth()
+    {
+        _pendingCloudRelayToken = null;
+        _pendingCloudUrl = string.Empty;
+        _pendingCloudBearerToken = string.Empty;
+        _bridge?.ApplyRuntimeRelayAuth(null, clearAll: true);
     }
 
     public void ApplyCloudRelayAuth(RelayTokenResponse? token)
@@ -721,7 +734,7 @@ public sealed partial class RemoteHostController : IDisposable
         var previousTicket = _pendingCloudRelayToken?.RelayAuthToken ?? string.Empty;
         var nextTicket = token?.RelayAuthToken ?? string.Empty;
         _pendingCloudRelayToken = token;
-        _bridge?.ApplyRuntimeRelayAuth(token, _pendingCloudUrl, _pendingCloudBearerToken);
+        _bridge?.ApplyRuntimeRelayAuth(token, _pendingCloudUrl, _pendingCloudBearerToken, clearRelay: token is null);
         if (IsRunning && !IsClientConnected && !string.Equals(previousTicket, nextTicket, StringComparison.Ordinal))
         {
             StopHost();

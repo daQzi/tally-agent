@@ -255,8 +255,24 @@ public final class DingPinTransportBridge: @unchecked Sendable {
             }
         }
         #endif
-        return ManagedNetworkEndpoints(coord_url: "", relay_url: "")
+        return ManagedNetworkEndpoints()
     }()
+
+    public static func fetchSelfHostedBootstrap(coordURL: String) async -> SelfHostedBootstrapResult {
+        #if canImport(CDingPinTransport)
+        return await Task.detached(priority: .userInitiated) {
+            let trimmed = coordURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let raw = trimmed.withCString({ openuu_fetch_selfhosted_bootstrap_json($0) }) else {
+                return SelfHostedBootstrapResult(ok: false, coord_url: nil, relay_urls: nil, direct_domains: nil, error: "null_response")
+            }
+            defer { openuu_free_string(raw) }
+            return (try? JSONDecoder().decode(SelfHostedBootstrapResult.self, from: Data(String(cString: raw).utf8)))
+                ?? SelfHostedBootstrapResult(ok: false, coord_url: nil, relay_urls: nil, direct_domains: nil, error: "decode_failed")
+        }.value
+        #else
+        return SelfHostedBootstrapResult(ok: false, coord_url: nil, relay_urls: nil, direct_domains: nil, error: "transport_unavailable")
+        #endif
+    }
 
     public static let cloudConfig: MobileCloudConfig = {
         #if canImport(CDingPinTransport)
@@ -329,22 +345,41 @@ public final class DingPinTransportBridge: @unchecked Sendable {
     }
 
     @discardableResult
-    public func setRuntimeRelayAuth(_ token: MobileRelayTokenResponse) -> Bool {
+    public func setRuntimeRelayAuth(_ token: MobileRelayTokenResponse?, clearRelay: Bool = false, clearAll: Bool = false) -> Bool {
+        #if canImport(CDingPinTransport)
+        struct WirePayload: Encodable {
+            let relay_url: String?
+            let relay_auth_token: String?
+            let relay_profile: String?
+            let clear_relay: Bool
+            let clear_all: Bool
+        }
+        let wire = WirePayload(
+            relay_url: token?.relayURL,
+            relay_auth_token: token?.relayAuthToken,
+            relay_profile: token?.relayProfile.rawValue,
+            clear_relay: clearRelay,
+            clear_all: clearAll
+        )
+        guard let data = try? JSONEncoder().encode(wire),
+              let json = String(data: data, encoding: .utf8)
+        else { return false }
+        return json.withCString { ptr in
+            openuu_set_runtime_relay_auth_json(runtime, ptr) == 0
+        }
+        #else
+        return false
+        #endif
+    }
+
+    @discardableResult
+    public func setRuntimeNetworkConfig(coordURL: String, directDomains: [String]) -> Bool {
         #if canImport(CDingPinTransport)
         struct WirePayload: Encodable {
             let coord_url: String
-            let relay_url: String
-            let relay_auth_token: String
-            let relay_profile: String
-            let expires_at_ms: Int64
+            let direct_domains: [String]
         }
-        let wire = WirePayload(
-            coord_url: token.coordURL,
-            relay_url: token.relayURL,
-            relay_auth_token: token.relayAuthToken,
-            relay_profile: token.relayProfile.rawValue,
-            expires_at_ms: token.expiresAtMs
-        )
+        let wire = WirePayload(coord_url: coordURL, direct_domains: directDomains)
         guard let data = try? JSONEncoder().encode(wire),
               let json = String(data: data, encoding: .utf8)
         else { return false }

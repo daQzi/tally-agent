@@ -16,6 +16,8 @@
 
         <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel>
+                <TextBlock Text="{Binding [ops.network.selfhost_desc], Source={x:Static svc:L10nService.Instance}}"
+                           Foreground="{DynamicResource DpMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,10" FontSize="12" />
                 <Label Content="{Binding [ops.network.coord], Source={x:Static svc:L10nService.Instance}}"
                        Foreground="{DynamicResource DpInkBrush}" Target="{Binding ElementName=CoordBox}" />
                 <TextBox x:Name="CoordBox" Padding="8,6" Margin="0,0,0,10" TextChanged="OnDraftEdited" />
@@ -26,6 +28,8 @@
                        Foreground="{DynamicResource DpInkBrush}" Target="{Binding ElementName=TokenBox}" />
                 <PasswordBox x:Name="TokenBox" Padding="8,6" PasswordChanged="OnDraftEdited" />
                 <WrapPanel Margin="0,14,0,8">
+                    <Button x:Name="DiscoverButton" Content="{Binding [ops.network.discover], Source={x:Static svc:L10nService.Instance}}"
+                            Style="{DynamicResource FluidGhostButtonStyle}" Click="OnDiscoverClicked" Padding="12,6" Margin="0,0,6,4" />
                     <Button x:Name="CheckButton" Content="{Binding [ops.network.test], Source={x:Static svc:L10nService.Instance}}"
                             Style="{DynamicResource FluidGhostButtonStyle}" Click="OnCheckClicked" Padding="12,6" Margin="0,0,6,4" />
                     <Button Content="{Binding [ops.network.restore], Source={x:Static svc:L10nService.Instance}}"

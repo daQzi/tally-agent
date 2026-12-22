@@ -17,8 +17,25 @@ public sealed class TransportIdentitySnapshot
 
 public sealed class ManagedNetworkEndpoints
 {
+    [JsonPropertyName("cloud_url")] public string CloudUrl { get; set; } = string.Empty;
+    [JsonPropertyName("cloud_entitlement_pubkey")] public string CloudEntitlementPubkey { get; set; } = string.Empty;
     [JsonPropertyName("coord_url")] public string CoordUrl { get; set; } = string.Empty;
     [JsonPropertyName("relay_url")] public string RelayUrl { get; set; } = string.Empty;
+    [JsonPropertyName("relay_configured")] public bool RelayConfigured { get; set; }
+    [JsonPropertyName("direct_domains")] public List<string> DirectDomains { get; set; } = new();
+    [JsonPropertyName("stun_hosts")] public List<string> StunHosts { get; set; } = new();
+    [JsonPropertyName("releases_page_url")] public string ReleasesPageUrl { get; set; } = "https://github.com/daQzi/tally/releases/";
+    [JsonPropertyName("sparkle_feed_url")] public string SparkleFeedUrl { get; set; } = string.Empty;
+    [JsonPropertyName("is_cloud_managed")] public bool IsCloudManaged { get; set; }
+}
+
+public sealed class SelfHostedBootstrapResult
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("coord_url")] public string CoordUrl { get; set; } = string.Empty;
+    [JsonPropertyName("relay_urls")] public List<string> RelayUrls { get; set; } = new();
+    [JsonPropertyName("direct_domains")] public List<string> DirectDomains { get; set; } = new();
+    [JsonPropertyName("error")] public string Error { get; set; } = string.Empty;
 }
 
 internal sealed record NetworkOperationsSettings(

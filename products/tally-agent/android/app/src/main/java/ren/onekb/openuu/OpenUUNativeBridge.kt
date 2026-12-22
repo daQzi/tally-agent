@@ -118,6 +118,8 @@ object OpenUUNativeBridge {
     external fun nativeSetNetworkOverrideJson(directory: String, settings: String): Int
     external fun nativeCheckNetworkEndpoints(settings: String): Int
     @JvmStatic
+    external fun nativeFetchSelfHostedBootstrapJson(coordUrl: String): String
+    @JvmStatic
     external fun nativeCheckAppUpdateJson(request: String): String
 
     @JvmStatic

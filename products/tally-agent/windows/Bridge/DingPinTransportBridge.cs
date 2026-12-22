@@ -90,6 +90,9 @@ public sealed class DingPinTransportBridge : IDisposable
         internal static extern int openuu_check_network_endpoints(IntPtr json);
 
         [DllImport(NativeDll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr openuu_fetch_selfhosted_bootstrap_json(IntPtr coordUrl);
+
+        [DllImport(NativeDll, CallingConvention = CallingConvention.Cdecl)]
         internal static extern IntPtr openuu_get_tailscale_addresses_json();
 
         [DllImport(NativeDll, CallingConvention = CallingConvention.Cdecl)]
@@ -397,6 +400,28 @@ public sealed class DingPinTransportBridge : IDisposable
         catch (Exception ex) when (IsOperationsInteropError(ex)) { return -4; }
     }
 
+    internal static Models.SelfHostedBootstrapResult FetchSelfHostedBootstrap(string coordUrl)
+    {
+        try
+        {
+            var ptr = WithUtf8((coordUrl ?? string.Empty).Trim(), Native.openuu_fetch_selfhosted_bootstrap_json);
+            if (ptr == IntPtr.Zero) return new Models.SelfHostedBootstrapResult { Ok = false, Error = "null_response" };
+            try
+            {
+                var json = Marshal.PtrToStringUTF8(ptr);
+                return json is null
+                    ? new Models.SelfHostedBootstrapResult { Ok = false, Error = "empty_response" }
+                    : (System.Text.Json.JsonSerializer.Deserialize<Models.SelfHostedBootstrapResult>(json)
+                        ?? new Models.SelfHostedBootstrapResult { Ok = false, Error = "decode_failed" });
+            }
+            finally { Native.openuu_free_string(ptr); }
+        }
+        catch (Exception ex) when (IsOperationsInteropError(ex))
+        {
+            return new Models.SelfHostedBootstrapResult { Ok = false, Error = ex.Message };
+        }
+    }
+
     internal static Models.CloudConfig GetCloudConfig()
     {
         try
@@ -472,20 +497,37 @@ public sealed class DingPinTransportBridge : IDisposable
     public int ApplyRuntimeRelayAuth(
         Models.RelayTokenResponse? token,
         string cloudUrl = "",
-        string cloudBearerToken = "")
+        string cloudBearerToken = "",
+        bool clearRelay = false,
+        bool clearAll = false)
     {
         if (_runtime == IntPtr.Zero) return -1;
         try
         {
             var payload = System.Text.Json.JsonSerializer.Serialize(new
             {
-                coord_url = token?.CoordUrl ?? string.Empty,
-                relay_url = token?.RelayUrl ?? string.Empty,
-                relay_auth_token = token?.RelayAuthToken ?? string.Empty,
-                relay_profile = token?.RelayProfile ?? string.Empty,
-                cloud_url = cloudUrl ?? string.Empty,
-                cloud_bearer_token = cloudBearerToken ?? string.Empty,
-                expires_at_ms = token?.ExpiresAtMs ?? 0
+                relay_url = token?.RelayUrl,
+                relay_auth_token = token?.RelayAuthToken,
+                relay_profile = token?.RelayProfile,
+                cloud_url = string.IsNullOrEmpty(cloudUrl) ? null : cloudUrl,
+                cloud_bearer_token = clearAll ? string.Empty : (string.IsNullOrEmpty(cloudBearerToken) ? null : cloudBearerToken),
+                clear_relay = clearRelay,
+                clear_all = clearAll
+            });
+            return WithUtf8(payload, json => Native.openuu_set_runtime_relay_auth_json(_runtime, json));
+        }
+        catch (Exception ex) when (IsOperationsInteropError(ex)) { return -4; }
+    }
+
+    public int ApplyRuntimeNetworkConfig(Models.CloudNetworkConfig net)
+    {
+        if (_runtime == IntPtr.Zero) return -1;
+        try
+        {
+            var payload = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                coord_url = net.CoordUrl ?? string.Empty,
+                direct_domains = net.DirectDomains ?? new List<string>()
             });
             return WithUtf8(payload, json => Native.openuu_set_runtime_relay_auth_json(_runtime, json));
         }

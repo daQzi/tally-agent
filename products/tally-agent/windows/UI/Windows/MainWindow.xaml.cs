@@ -176,6 +176,7 @@ public partial class MainWindow : Window
             SelectComboTag(LanguageCombo, _settings.Current.LanguageCode);
             SelectComboTag(UpdateChannelCombo, _settings.Current.UpdateChannel);
             SidebarVersionText.Text = $"v{UpdateService.GetCurrentVersion()}";
+            SelfHostNetworkRow.Visibility = _cloudAccount.IsFeatureEnabled ? Visibility.Collapsed : Visibility.Visible;
             CurrentVersionLabel.Text = L10nService.Instance.Format("update.current_version", UpdateService.GetCurrentVersion());
 
             HideNotificationDetailsCheck.IsChecked = _settings.Current.HideNotificationDetails;
@@ -500,6 +501,12 @@ public partial class MainWindow : Window
         }
         if (payload.Length > 0 && allowDingPin && allowTailscale && tailscale.Length > 0)
             QrHintLabel.Text = l10n["connection.qr_both"];
+    }
+
+    private void OnOpenNetworkSettingsClicked(object sender, RoutedEventArgs e)
+    {
+        var dialog = new NetworkOperationsWindow(BuildDiagnosticLogAsync) { Owner = this };
+        if (dialog.ShowDialog() == true) SwitchSection("remote");
     }
 
     private void OnVersionClicked(object sender, RoutedEventArgs e)

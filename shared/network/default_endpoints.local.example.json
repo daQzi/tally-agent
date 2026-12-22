@@ -1,0 +1,10 @@
+{
+  "cloud_url": "https://cloud.example.com",
+  "cloud_entitlement_pubkey": "",
+  "coord_url": "",
+  "relay_url": "",
+  "relay_auth_token": "",
+  "pinned_ca_origins": [],
+  "custom_ca_pem_path": "",
+  "direct_domains": []
+}

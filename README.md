@@ -102,7 +102,7 @@ Tally/
 
 ## Quick Start & Self-Hosted Configuration
 
-All four clients use `https://61.184.23.186` by default for device lookup, account sync, and encrypted relay when needed. The bundled public CA certificate in `shared/network/tally-origin.crt` applies strictly to that HTTPS origin. No relay token, entitlement private key, or API key is included. Click the current version ten times in About or Updates to edit or clear coordination/relay addresses, then save and restart. LAN, direct IP, and Tailscale connections do not require these services.
+The open-source repository ships empty defaults in `shared/network/default_endpoints.json` with **no production server addresses or CA certificates**. LAN, direct IP, and Tailscale connections work without any server, and users can configure a self-hosted coordinator/relay (with `/v1/bootstrap` auto-discovery) directly in Settings. Official commercial builds inject `TALLY_CLOUD_URL` (plus optional `TALLY_PINNED_CA_ORIGINS` and `TALLY_CUSTOM_CA_PEM`) at compile time and receive `coord_url`, `direct_domains`, and short-lived Pro `relay_url + ticket` dynamically after sign-in. No relay token, entitlement private key, or API key is included.
 
 Updates use GitHub Releases. When building custom distributions or self-hosted deployments, set compile-time environment hooks instead of editing tracked source files:
 
