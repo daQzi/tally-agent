@@ -172,3 +172,50 @@ public enum RemoteStreamPolicy {
         return max(640, min(2560, fallback))
     }
 }
+
+/// Progressive post-motion P-frame refiner (up to 6 rounds, stopping early once the encoded residual
+/// drops below 512 bytes) so static text sharpens quickly without periodic forced-IDR bitrate spikes.
+public struct StillFrameRefiner: Sendable {
+    public static let maxRounds = 6
+    public static let initialDelayMs = 200
+    public static let convergedByteThreshold = 512
+    public static let minRoundIntervalMs = 33
+    public static let maxRoundIntervalMs = 80
+
+    public private(set) var generation: UInt64 = 0
+    public private(set) var roundsSent: Int = 0
+    public private(set) var isActive: Bool = false
+
+    public init() {}
+
+    public mutating func onMotionFrame() -> UInt64 {
+        generation &+= 1
+        roundsSent = 0
+        isActive = false
+        return generation
+    }
+
+    public mutating func cancel() {
+        generation &+= 1
+        roundsSent = 0
+        isActive = false
+    }
+
+    public mutating func beginRound(generation token: UInt64, congested: Bool, paused: Bool) -> Bool {
+        guard token == generation, !congested, !paused, roundsSent < Self.maxRounds else {
+            return false
+        }
+        isActive = true
+        roundsSent += 1
+        return true
+    }
+
+    public mutating func nextDelayAfterEncoded(generation token: UInt64, payloadBytes: Int, fps: Int) -> Int? {
+        guard token == generation, isActive else { return nil }
+        if payloadBytes < Self.convergedByteThreshold || roundsSent >= Self.maxRounds {
+            isActive = false
+            return nil
+        }
+        return min(Self.maxRoundIntervalMs, max(Self.minRoundIntervalMs, 1000 / max(1, fps)))
+    }
+}

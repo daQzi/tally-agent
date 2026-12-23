@@ -164,7 +164,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var expectedCaptureWidth: Int = 0
     private var expectedCaptureHeight: Int = 0
     private var idleRefineWorkItem: DispatchWorkItem?
-    private var lastIdleRefineAt: CFAbsoluteTime = 0
+    private var stillRefiner = StillFrameRefiner()
 
     var onEncodedFrame: EncodedFrameHandler?
     var onContentInsetDetected: (@Sendable (_ windowID: UInt32, _ insetOrigin: CGPoint, _ croppedLogicalSize: CGSize) -> Void)?
@@ -633,8 +633,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let resized = encW != expectedCaptureWidth || encH != expectedCaptureHeight
         if resized {
             lastEncodedPixelBuffer = nil
-            idleRefineWorkItem?.cancel()
-            idleRefineWorkItem = nil
+            cancelStillRefinement()
         }
         if isFloatingPopover {
             self.pixelCropRect = nil
@@ -662,7 +661,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.remoteEncodingPaused = paused
             self.lifecycleLock.withLock { self.pausedMirror = paused }
             if paused {
-                self.idleRefineWorkItem?.cancel()
+                self.cancelStillRefinement()
                 self.latestPausedSample = self.takeDeferredSample()
                 return
             }
@@ -915,12 +914,49 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         invalidateAllEncoders()
     }
 
+    private func cancelStillRefinement() {
+        idleRefineWorkItem?.cancel()
+        idleRefineWorkItem = nil
+        stillRefiner.cancel()
+    }
+
+    private func scheduleStillRefinementRound(generation: UInt64, delayMs: Int) {
+        idleRefineWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.idleRefineWorkItem = nil
+            guard self.canPublish,
+                  self.stillRefiner.beginRound(
+                      generation: generation,
+                      congested: self.congestionLevel > 0,
+                      paused: self.remoteEncodingPaused
+                  ),
+                  let session = self.compressionSession,
+                  let buf = self.lastEncodedPixelBuffer else { return }
+            let baseSec = (self.lastEncodedPTS.isValid && self.lastEncodedPTS.timescale > 0)
+                ? self.lastEncodedPTS.seconds
+                : CFAbsoluteTimeGetCurrent()
+            let stepSec = max(0.016, Double(delayMs) / 1000.0)
+            let nextPTS = CMTime(seconds: baseSec + stepSec, preferredTimescale: 1_000_000)
+            self.lastEncodedPTS = nextPTS
+            self.encodeFrame(
+                session: session,
+                imageBuffer: buf,
+                presentationTimeStamp: nextPTS,
+                frameProperties: nil,
+                stillRefineGeneration: generation
+            )
+        }
+        idleRefineWorkItem = item
+        captureQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: item)
+    }
+
     private func invalidateAllEncoders() {
         encoderGeneration &+= 1
         let nextGen = encoderGeneration
         lifecycleLock.withLock { activeEncoderGenerationMirror = nextGen }
         _ = takeDeferredSample()
-        idleRefineWorkItem?.cancel()
+        cancelStillRefinement()
         for session in encoderCache.values {
             VTCompressionSessionInvalidate(session)
         }
@@ -935,7 +971,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         session: VTCompressionSession,
         imageBuffer: CVPixelBuffer,
         presentationTimeStamp: CMTime,
-        frameProperties: CFDictionary?
+        frameProperties: CFDictionary?,
+        stillRefineGeneration: UInt64? = nil
     ) -> OSStatus {
         let generation = encoderGeneration
         let winID = targetWindowID
@@ -955,7 +992,13 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
             guard allowed else { return }
             // Emit directly from VideoToolbox's high-priority callback thread (zero extra captureQueue hop).
-            self.handleEncodedSampleBuffer(sampleBuffer, windowID: winID, width: outW, height: outH)
+            self.handleEncodedSampleBuffer(
+                sampleBuffer,
+                windowID: winID,
+                width: outW,
+                height: outH,
+                stillRefineGeneration: stillRefineGeneration
+            )
         }
         if status == noErr, frameProperties != nil, coalesceKeyframes {
             keyframePolicy.submitted(at: ProcessInfo.processInfo.systemUptime)
@@ -1062,8 +1105,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.motion = MotionStats()
             self.directRTT = nil
             self.relayProfile = RelayRTTProfile.resolve(0)
-            self.idleRefineWorkItem?.cancel()
-            self.idleRefineWorkItem = nil
+            self.cancelStillRefinement()
             self.lastEncodedPixelBuffer = nil
             self.latestPausedSample = nil
             self.croppedPixelBuffer = nil
@@ -1242,7 +1284,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 motion.deferred += 1
                 // ScreenCaptureKit may stop after the last change. Keep just that sample,
                 // and flush it even if no further non-idle callback arrives.
-                idleRefineWorkItem?.cancel()
+                cancelStillRefinement()
                 deferredSample = sampleBuffer
                 let flush = DispatchWorkItem { [weak self] in
                     guard let self, self.canPublish, let latest = self.takeDeferredSample() else { return }
@@ -1339,38 +1381,14 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
         }
 
-        // Schedule a post-motion refinement IDR only on WAN/Relay (disabled on LAN where base bitrate is already crisp)
-        // with a wider 700ms settle delay so rapid interactions never trigger forced-IDR stutter.
-        if !isFloatingPopover && networkTier != .lan {
+        // Progressive post-motion P-frame refinement (up to 6 rounds, stopping early once residual < 512 B)
+        // sharpens text after scrolling/dragging without triggering forced-IDR spikes.
+        if !isFloatingPopover {
             idleRefineWorkItem?.cancel()
-            let item = DispatchWorkItem { [weak self] in
-                guard let self,
-                      self.congestionLevel == 0,
-                      let session = self.compressionSession,
-                      let buf = self.lastEncodedPixelBuffer else { return }
-                let now = CFAbsoluteTimeGetCurrent()
-                guard now - self.lastIdleRefineAt >= 1.5 else { return }
-                self.lastIdleRefineAt = now
-                let baseSec = (self.lastEncodedPTS.isValid && self.lastEncodedPTS.timescale > 0)
-                    ? self.lastEncodedPTS.seconds
-                    : now
-                let nextPTS = CMTime(seconds: baseSec + 0.016, preferredTimescale: 1_000_000)
-                self.lastEncodedPTS = nextPTS
-                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: 0.88 as CFNumber)
-                let props = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
-                self.encodeFrame(
-                    session: session,
-                    imageBuffer: buf,
-                    presentationTimeStamp: nextPTS,
-                    frameProperties: props
-                )
-                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: 0.78 as CFNumber)
-            }
-            idleRefineWorkItem = item
-            captureQueue.asyncAfter(deadline: .now() + .milliseconds(700), execute: item)
+            let refineGen = stillRefiner.onMotionFrame()
+            scheduleStillRefinementRound(generation: refineGen, delayMs: StillFrameRefiner.initialDelayMs)
         } else {
-            idleRefineWorkItem?.cancel()
-            idleRefineWorkItem = nil
+            cancelStillRefinement()
         }
     }
 
@@ -1602,7 +1620,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         _ sampleBuffer: CMSampleBuffer,
         windowID: UInt32,
         width: UInt16,
-        height: UInt16
+        height: UInt16,
+        stillRefineGeneration: UInt64? = nil
     ) {
         guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
 
@@ -1710,13 +1729,26 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let ptsUS = pts.isValid && pts.timescale > 0 ? UInt64(max(0, pts.seconds * 1_000_000)) : 0
         let flags: UInt8 = isKeyframe ? 0x01 : 0x00
         let wireCodec: UInt8 = isHEVC ? 2 : 1
-        let first = lifecycleLock.withLock {
+        let (first, accepted) = lifecycleLock.withLock {
             guard lifecycle.canPublish,
                   onEncodedFrame?(wireCodec, flags, windowID, ptsUS, width, height, payload) == true
-            else { return false }
+            else { return (false, false) }
             motion.accepted += 1
-            return lifecycle.markSent()
+            return (lifecycle.markSent(), true)
         }
         if first { onFirstFrame?() }
+        if accepted, let refineGen = stillRefineGeneration {
+            let encodedBytes = payload.count
+            captureQueue.async { [weak self] in
+                guard let self, self.canPublish, !self.remoteEncodingPaused else { return }
+                if let delayMs = self.stillRefiner.nextDelayAfterEncoded(
+                    generation: refineGen,
+                    payloadBytes: encodedBytes,
+                    fps: self.currentFPS
+                ) {
+                    self.scheduleStillRefinementRound(generation: refineGen, delayMs: delayMs)
+                }
+            }
+        }
     }
 }

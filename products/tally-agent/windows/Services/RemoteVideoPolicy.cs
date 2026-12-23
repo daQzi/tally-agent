@@ -23,6 +23,50 @@ internal static class RemoteVideoPolicy
             : 0.5f;
 }
 
+/// Progressive post-motion P-frame refiner (up to 6 rounds, stopping early once the residual drops
+/// below 512 bytes) so static text sharpens without periodic idle re-encodes.
+internal struct StillFrameRefiner
+{
+    public const int MaxRounds = 6;
+    public const int InitialDelayMs = 200;
+    public const int ConvergedByteThreshold = 512;
+    public const int MinRoundIntervalMs = 33;
+    public const int MaxRoundIntervalMs = 80;
+
+    private int _roundsSent;
+    private long _nextDueTickMs;
+    private bool _pending;
+
+    public void OnMotionFrame(long nowMs)
+    {
+        _roundsSent = 0;
+        _pending = true;
+        _nextDueTickMs = nowMs + InitialDelayMs;
+    }
+
+    public void Reset()
+    {
+        _roundsSent = 0;
+        _pending = false;
+        _nextDueTickMs = 0;
+    }
+
+    public bool IsRoundDue(long nowMs, bool congested) =>
+        _pending && !congested && _roundsSent < MaxRounds && nowMs >= _nextDueTickMs;
+
+    public void OnRefinementEncoded(long nowMs, int payloadBytes, int fps)
+    {
+        _roundsSent++;
+        if (payloadBytes < ConvergedByteThreshold || _roundsSent >= MaxRounds)
+        {
+            _pending = false;
+            return;
+        }
+        var interval = Math.Clamp(1000 / Math.Max(1, fps), MinRoundIntervalMs, MaxRoundIntervalMs);
+        _nextDueTickMs = nowMs + interval;
+    }
+}
+
 // Downscale into a separate packed BGRA surface: the capture backend may reuse
 // the previous unscaled frame on DP_CAPTURE_UNCHANGED. Cache the horizontal map.
 internal sealed class RemoteFrameScaler

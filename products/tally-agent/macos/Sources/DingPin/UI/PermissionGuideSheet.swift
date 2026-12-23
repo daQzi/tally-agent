@@ -140,6 +140,7 @@ public struct PermissionGuideModalView: View {
     @State private var waitingAXToggle = false
     @State private var startupFocus: StartupCoreFocus = .screenRecording
     @State private var toggleDemoOn = true
+    @State private var tccResetNotice: String?
 
     private var palette: PrismPalette {
         ThemeManager.shared.resolvedPalette(for: colorScheme)
@@ -525,7 +526,46 @@ public struct PermissionGuideModalView: View {
                         .overlay(Capsule().strokeBorder(palette.homeBorder, lineWidth: 0.8))
                 }
                 .buttonStyle(.plain)
-                .padding(.bottom, 12)
+                .padding(.bottom, isScenarioSatisfied ? 12 : 4)
+
+                if !isScenarioSatisfied {
+                    Button {
+                        let ok = permissionManager.resetTCCPermissions(
+                            services: resettableServices,
+                            openPreferencesAfter: true
+                        )
+                        switch scenario {
+                        case .startupCore:
+                            if !screenGranted { waitingScreenToggle = true }
+                            if !axStatus.isFullyVerified { waitingAXToggle = true }
+                        case .pin, .accessibility:
+                            isWaitingSettingsToggle = true
+                        }
+                        refreshStatuses()
+                        tccResetNotice = ok
+                            ? "已清除旧授权记录，请在系统设置中重新勾选并重启 Tally"
+                            : "未能自动重置，请尝试在系统设置中先删掉旧条目再重新添加"
+                    } label: {
+                        Label("重置授权记录并重新勾选", systemImage: "arrow.counterclockwise")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.homeAccent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(palette.homeSurface.opacity(0.85), in: Capsule())
+                            .overlay(Capsule().strokeBorder(palette.homeAccent.opacity(0.35), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, tccResetNotice == nil ? 12 : 2)
+
+                    if let tccResetNotice {
+                        Text(tccResetNotice)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(palette.homeMuted)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 10)
+                    }
+                }
             }
             .frame(maxWidth: .infinity)
 
@@ -576,6 +616,14 @@ public struct PermissionGuideModalView: View {
         }
     }
 
+    private var resettableServices: [TCCPermissionService] {
+        switch scenario {
+        case .startupCore: return [.screenCapture, .accessibility]
+        case .pin: return [.screenCapture]
+        case .accessibility: return [.accessibility]
+        }
+    }
+
     private var needsRelaunchForCurrentScenario: Bool {
         switch scenario {
         case .startupCore:
@@ -584,8 +632,6 @@ public struct PermissionGuideModalView: View {
             return axStatus.needsRelaunchForPostEventCache
         case .pin:
             return isWaitingSettingsToggle && !screenGranted
-        default:
-            return false
         }
     }
 

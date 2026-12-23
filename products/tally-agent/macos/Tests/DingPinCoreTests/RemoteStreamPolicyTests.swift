@@ -1,4 +1,6 @@
 import DingPinCore
+import Dispatch
+import Foundation
 import Testing
 
 @Suite("Remote Stream Policy & Hysteresis")
@@ -160,5 +162,105 @@ struct RemoteStreamPolicyTests {
         #expect(RemoteStreamPolicy.stableMaxLongEdge(requestedLongEdge: 320) == 640)
         #expect(RemoteStreamPolicy.stableMaxLongEdge(requestedLongEdge: 1920) == 1920)
         #expect(RemoteStreamPolicy.stableMaxLongEdge(requestedLongEdge: 4096) == 2560)
+    }
+
+    @Test("StillFrameRefiner caps at 6 rounds, converges early under 512 bytes, and rejects stale tokens")
+    func stillFrameRefiner() {
+        var refiner = StillFrameRefiner()
+        let gen1 = refiner.onMotionFrame()
+
+        // 6 full rounds when payload remains >= 512 bytes
+        for round in 1...6 {
+            let started = refiner.beginRound(generation: gen1, congested: false, paused: false)
+            #expect(started)
+            let next = refiner.nextDelayAfterEncoded(generation: gen1, payloadBytes: 1024, fps: 30)
+            if round < 6 {
+                #expect(next == 33)
+            } else {
+                #expect(next == nil)
+            }
+        }
+        let extraRound = refiner.beginRound(generation: gen1, congested: false, paused: false)
+        #expect(!extraRound)
+
+        // Early convergence below 512 bytes
+        let gen2 = refiner.onMotionFrame()
+        let started2 = refiner.beginRound(generation: gen2, congested: false, paused: false)
+        #expect(started2)
+        let converged = refiner.nextDelayAfterEncoded(generation: gen2, payloadBytes: 511, fps: 30)
+        #expect(converged == nil)
+        #expect(!refiner.isActive)
+
+        // New motion / cancel invalidates previous tokens; congestion/pause skips round
+        let gen3 = refiner.onMotionFrame()
+        let stale = refiner.beginRound(generation: gen2, congested: false, paused: false)
+        let congested = refiner.beginRound(generation: gen3, congested: true, paused: false)
+        let paused = refiner.beginRound(generation: gen3, congested: false, paused: true)
+        #expect(!stale)
+        #expect(!congested)
+        #expect(!paused)
+        refiner.cancel()
+        let afterCancel = refiner.beginRound(generation: gen3, congested: false, paused: false)
+        #expect(!afterCancel)
+    }
+
+    @Test("RemoteInputModifierPolicy strips Fn/NumPad/Help from letters while keeping nav/arrow/F/keypad flags")
+    func modifierSanitization() {
+        // Letters d (2), e (14), f (3) with Shift (1) + Command (8)
+        for keyCode: UInt16 in [2, 3, 14] {
+            let flags = RemoteInputModifierPolicy.sanitizedEventFlagsRaw(keyCode: keyCode, modifierMask: 1 | 8)
+            #expect((flags & RemoteInputModifierPolicy.maskShift) != 0)
+            #expect((flags & RemoteInputModifierPolicy.maskCommand) != 0)
+            #expect((flags & RemoteInputModifierPolicy.maskControl) == 0)
+            #expect((flags & RemoteInputModifierPolicy.maskAlternate) == 0)
+            #expect((flags & RemoteInputModifierPolicy.maskSecondaryFn) == 0)
+            #expect((flags & RemoteInputModifierPolicy.maskNumericPad) == 0)
+            #expect((flags & RemoteInputModifierPolicy.maskHelp) == 0)
+        }
+
+        // Arrow keys preserve Fn + NumericPad
+        for arrow: UInt16 in [123, 124, 125, 126] {
+            let flags = RemoteInputModifierPolicy.sanitizedEventFlagsRaw(keyCode: arrow, modifierMask: 0)
+            #expect(flags == (RemoteInputModifierPolicy.maskSecondaryFn | RemoteInputModifierPolicy.maskNumericPad))
+        }
+
+        // Function key F1 (122) & Home (115) preserve Fn only
+        for fnKey: UInt16 in [115, 122] {
+            let flags = RemoteInputModifierPolicy.sanitizedEventFlagsRaw(keyCode: fnKey, modifierMask: 0)
+            #expect(flags == RemoteInputModifierPolicy.maskSecondaryFn)
+        }
+
+        // Keypad digit 0 (82) preserves NumericPad only
+        let kpFlags = RemoteInputModifierPolicy.sanitizedEventFlagsRaw(keyCode: 82, modifierMask: 0)
+        #expect(kpFlags == RemoteInputModifierPolicy.maskNumericPad)
+    }
+
+    @Test("ClipboardSyncBarrier returns immediately when idle, waits for overlapping tokens, and times out cleanly")
+    func clipboardBarrier() {
+        let barrier = ClipboardSyncBarrier()
+        #expect(barrier.waitForPending(timeoutMs: 10))
+
+        let t1 = barrier.beginSync()
+        let t2 = barrier.beginSync()
+        let done = DispatchSemaphore(value: 0)
+        final class ResultBox: @unchecked Sendable { var value = false }
+        let box = ResultBox()
+
+        DispatchQueue.global().async {
+            box.value = barrier.waitForPending(timeoutMs: 500)
+            done.signal()
+        }
+
+        Thread.sleep(forTimeInterval: 0.03)
+        barrier.endSync(t1)
+        #expect(done.wait(timeout: .now() + .milliseconds(30)) == .timedOut)
+        barrier.endSync(t2)
+        #expect(done.wait(timeout: .now() + .milliseconds(400)) == .success)
+        #expect(box.value)
+
+        let leaked = barrier.beginSync()
+        #expect(!barrier.waitForPending(timeoutMs: 30))
+        barrier.endSync(leaked)
+        #expect(barrier.waitForPending(timeoutMs: 10))
     }
 }

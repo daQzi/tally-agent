@@ -40,6 +40,7 @@ final class InputInjector: @unchecked Sendable {
     private var scrollRemainderY: Double = 0
     private var snappedMouseDownPoint: CGPoint?
     private var enhancedUIBootstrappedPIDs: Set<pid_t> = []
+    private let clipboardBarrier = ClipboardSyncBarrier()
     var silentMode: Bool = true
     var hoverCursorSync: Bool = true
     var magneticSnapEnabled: Bool = true
@@ -232,6 +233,14 @@ final class InputInjector: @unchecked Sendable {
         if destination == 0 { event.post(tap: .cghidEventTap) } else { event.postToPid(destination) }
     }
 
+    func beginPendingClipboardSync() -> UInt64 {
+        clipboardBarrier.beginSync()
+    }
+
+    func endPendingClipboardSync(_ token: UInt64) {
+        clipboardBarrier.endSync(token)
+    }
+
     func handleControlEvent(_ msg: ControlEventMessage) {
         let generation = inputLock.withLock { inputGeneration }
         injectQueue.async { [weak self] in
@@ -367,8 +376,14 @@ final class InputInjector: @unchecked Sendable {
 
         case "key":
             let rawModifiers = msg.modifiers ?? 0
-            let flags = cgFlags(from: rawModifiers)
-            let keyCode = Self.normalizedInjectedKeyCode(CGKeyCode(msg.key_code ?? 0), flags: flags)
+            let rawFlags = cgFlags(from: rawModifiers)
+            let keyCode = Self.normalizedInjectedKeyCode(CGKeyCode(msg.key_code ?? 0), flags: rawFlags)
+            let flags = CGEventFlags(
+                rawValue: RemoteInputModifierPolicy.sanitizedEventFlagsRaw(
+                    keyCode: keyCode,
+                    modifierMask: rawModifiers
+                )
+            )
             let isDown = msg.is_down ?? true
             let isRepeat = msg.is_repeat ?? false
 
@@ -438,9 +453,9 @@ final class InputInjector: @unchecked Sendable {
                 return
             }
 
-            // Give a just-arrived pre-paste ClipboardSync 15ms to commit to NSPasteboard on main thread.
+            // Wait deterministically for any in-flight ClipboardSync to commit to NSPasteboard on main thread.
             if isDown && keyCode == 9 /* V */ && flags.contains(.maskCommand) {
-                usleep(15_000)
+                _ = clipboardBarrier.waitForPending(timeoutMs: 500)
             }
             if let ev = CGEvent(keyboardEventSource: keyboardSource, virtualKey: keyCode, keyDown: isDown) {
                 ev.flags = flags
@@ -623,14 +638,21 @@ final class InputInjector: @unchecked Sendable {
             postPhasedScrollEvent(at: point, msg: msg)
 
         case "key":
+            let rawModifiers = msg.modifiers ?? 0
             let keyCode = Self.normalizedInjectedKeyCode(CGKeyCode(msg.key_code ?? 0), flags: flags)
+            let keyFlags = CGEventFlags(
+                rawValue: RemoteInputModifierPolicy.sanitizedEventFlagsRaw(
+                    keyCode: keyCode,
+                    modifierMask: rawModifiers
+                )
+            )
             let isDown = msg.is_down ?? true
             let isRepeat = msg.is_repeat ?? false
-            if isDown && keyCode == 9 && flags.contains(.maskCommand) {
-                usleep(15_000)
+            if isDown && keyCode == 9 && keyFlags.contains(.maskCommand) {
+                _ = clipboardBarrier.waitForPending(timeoutMs: 500)
             }
             if let ev = CGEvent(keyboardEventSource: keyboardSource, virtualKey: keyCode, keyDown: isDown) {
-                ev.flags = flags
+                ev.flags = keyFlags
                 if isRepeat {
                     ev.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
                 }
@@ -646,6 +668,8 @@ final class InputInjector: @unchecked Sendable {
                 var slice = Array(utf16[idx..<end])
                 if let down = CGEvent(keyboardEventSource: keyboardSource, virtualKey: 0, keyDown: true),
                    let up = CGEvent(keyboardEventSource: keyboardSource, virtualKey: 0, keyDown: false) {
+                    down.flags = []
+                    up.flags = []
                     down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                     up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                     down.post(tap: .cghidEventTap)
@@ -1645,6 +1669,8 @@ final class InputInjector: @unchecked Sendable {
             var slice = Array(utf16[idx..<end])
             if let down = CGEvent(keyboardEventSource: keyboardSource, virtualKey: 0, keyDown: true),
                let up = CGEvent(keyboardEventSource: keyboardSource, virtualKey: 0, keyDown: false) {
+                down.flags = []
+                up.flags = []
                 down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                 up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                 if silentMode {

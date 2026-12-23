@@ -801,7 +801,15 @@ public final class CompanionController {
 
         bridge.onControlEvent = { [weak self, weak bridge] evt in
             let eventGeneration = bridge?.captureGeneration.current ?? 0
+            let clipToken: UInt64? = (evt.type == "clipboard_sync")
+                ? self?.openuuInjector.beginPendingClipboardSync()
+                : nil
             Task { @MainActor [weak self, weak bridge] in
+                defer {
+                    if let clipToken {
+                        self?.openuuInjector.endPendingClipboardSync(clipToken)
+                    }
+                }
                 guard let self, let bridge, self.openuuBridge === bridge,
                       eventGeneration == bridge.captureGeneration.current,
                       self.openuuClientConnected, !self.accessPaused else { return }

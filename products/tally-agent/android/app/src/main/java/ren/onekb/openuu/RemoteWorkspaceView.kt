@@ -9,7 +9,6 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
-import android.graphics.Outline
 import android.graphics.SurfaceTexture
 import android.os.Build
 import android.os.SystemClock
@@ -19,11 +18,8 @@ import android.text.TextWatcher
 import android.util.Base64
 import android.view.KeyEvent
 import android.view.Surface
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
-import android.view.ViewOutlineProvider
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -831,7 +827,7 @@ fun RemoteWorkspaceView(
             }
 
             if (roundedBezel) {
-                // Opaque corner mask punches rounded corners over hardware SurfaceView across all Android API levels
+                // Opaque corner mask punches rounded corners cleanly over the remote video viewport across all Android API levels
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val radiusPx = 24.dp.toPx()
                     val outer = Path().apply { addRect(Rect(0f, 0f, size.width, size.height)) }
@@ -2391,42 +2387,57 @@ private fun RemoteVideoCanvas(
                     translationY = effectivePan.y
                 }
         ) {
-            val cornerRadiusPx = with(density) { cornerRadiusDp.dp.toPx() }
             key(activeWindowId) {
+                val mainSurfaceRef = remember(activeWindowId) { arrayOfNulls<Surface>(1) }
+                DisposableEffect(activeWindowId) {
+                    onDispose {
+                        val s = mainSurfaceRef[0]
+                        mainSurfaceRef[0] = null
+                        if (s != null) {
+                            viewModel.detachVideoSurface(s) { s.release() }
+                        }
+                    }
+                }
                 AndroidView(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .let { base ->
+                            if (cornerRadiusDp > 0f) base.clip(RoundedCornerShape(cornerRadiusDp.dp)) else base
+                        },
                     factory = { ctx ->
-                        SurfaceView(ctx).apply {
-                            holder.addCallback(object : SurfaceHolder.Callback {
-                                override fun surfaceCreated(holder: SurfaceHolder) = viewModel.attachVideoSurface(holder.surface)
-                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
-                                    viewModel.attachVideoSurface(holder.surface)
-                                override fun surfaceDestroyed(holder: SurfaceHolder) = viewModel.detachVideoSurface(holder.surface)
-                            })
+                        TextureView(ctx).apply {
+                            isOpaque = true
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                    mainSurfaceRef[0]?.let { prev ->
+                                        mainSurfaceRef[0] = null
+                                        viewModel.detachVideoSurface(prev) { prev.release() }
+                                    }
+                                    val s = Surface(st)
+                                    mainSurfaceRef[0] = s
+                                    viewModel.attachVideoSurface(s)
+                                }
+
+                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+
+                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                    val s = mainSurfaceRef[0]
+                                    mainSurfaceRef[0] = null
+                                    if (s != null) {
+                                        viewModel.detachVideoSurface(s) { s.release() }
+                                    }
+                                    return true
+                                }
+
+                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                            }
                         }
                     },
-                    update = { surfaceView ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            val outlineKey: Any = if (cornerRadiusPx > 0f) {
-                                "$cornerRadiusPx:${surfaceView.width}x${surfaceView.height}"
-                            } else {
-                                cornerRadiusPx
-                            }
-                            if (surfaceView.tag != outlineKey) {
-                                surfaceView.tag = outlineKey
-                                if (cornerRadiusPx > 0f) {
-                                    surfaceView.clipToOutline = true
-                                    surfaceView.outlineProvider = object : ViewOutlineProvider() {
-                                        override fun getOutline(view: View, outline: Outline) {
-                                            outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
-                                        }
-                                    }
-                                } else {
-                                    surfaceView.clipToOutline = false
-                                    surfaceView.outlineProvider = ViewOutlineProvider.BACKGROUND
-                                }
-                                surfaceView.invalidateOutline()
-                            }
+                    onRelease = {
+                        val s = mainSurfaceRef[0]
+                        mainSurfaceRef[0] = null
+                        if (s != null) {
+                            viewModel.detachVideoSurface(s) { s.release() }
                         }
                     }
                 )
@@ -2616,6 +2627,7 @@ private fun RemoteVideoCanvas(
                         hasSplitPane = false,
                         getBaseRect = { currentBaseRect },
                         getZoom = { currentZoom },
+                        getEffectiveScale = { currentZoom * currentFillScale },
                         getZoomLocked = { currentZoomLocked },
                         getZoomSingleFingerMode = { currentZoomSingleFingerMode },
                         getPan = { currentPan },
@@ -2827,6 +2839,22 @@ private fun RemoteVideoCanvas(
     }
 }
 
+internal fun computeTrackpadCursor(
+    current: Offset,
+    delta: Offset,
+    baseWidth: Float,
+    baseHeight: Float,
+    effectiveScale: Float,
+): Offset {
+    val scale = effectiveScale.coerceAtLeast(1f)
+    val denomW = (baseWidth * scale).coerceAtLeast(1f)
+    val denomH = (baseHeight * scale).coerceAtLeast(1f)
+    return Offset(
+        (current.x + (delta.x * 1.35f) / denomW).coerceIn(0f, 1f),
+        (current.y + (delta.y * 1.35f) / denomH).coerceIn(0f, 1f),
+    )
+}
+
 private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
     touchMode: TouchMode,
     canControl: Boolean,
@@ -2834,6 +2862,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
     hasSplitPane: Boolean,
     getBaseRect: () -> Rect,
     getZoom: () -> Float,
+    getEffectiveScale: () -> Float,
     getZoomLocked: () -> Boolean,
     getZoomSingleFingerMode: () -> ZoomSingleFingerMode,
     getPan: () -> Offset,
@@ -2871,11 +2900,12 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
 
     fun trackpadNextCursor(delta: Offset): Offset {
         val rect = getBaseRect()
-        val sens = 1.35f / (1f + (getZoom() - 1f).coerceAtLeast(0f) * 0.45f)
-        val cur = getCursor()
-        return Offset(
-            (cur.x + (delta.x * sens) / rect.width.coerceAtLeast(1f)).coerceIn(0f, 1f),
-            (cur.y + (delta.y * sens) / rect.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        return computeTrackpadCursor(
+            current = getCursor(),
+            delta = delta,
+            baseWidth = rect.width,
+            baseHeight = rect.height,
+            effectiveScale = getEffectiveScale(),
         )
     }
 

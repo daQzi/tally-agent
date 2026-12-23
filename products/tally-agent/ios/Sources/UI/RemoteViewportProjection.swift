@@ -94,3 +94,53 @@ enum WorkspaceTouchIntent {
         return panSingle ? .pan : .scroll
     }
 }
+
+enum RemoteCursorShape: Equatable {
+    case arrow
+    case ibeam
+    case pointingHand
+    case crosshair
+    case resizeLR
+    case resizeUD
+
+    static func resolve(_ kind: String) -> Self {
+        switch kind.lowercased() {
+        case "ibeam", "text":
+            return .ibeam
+        case "pointing_hand", "hand", "pointer":
+            return .pointingHand
+        case "crosshair":
+            return .crosshair
+        case "resize_lr", "resize_left", "resize_right":
+            return .resizeLR
+        case "resize_ud", "resize_up", "resize_down":
+            return .resizeUD
+        default:
+            return .arrow
+        }
+    }
+}
+
+/// Constant screen-space geometry so zoomed viewports keep crisp cursor size and exact hotspot alignment.
+struct RemoteCursorGeometry {
+    let shape: RemoteCursorShape
+    let canvasSize = CGSize(width: 24, height: 24)
+
+    var hotspotInCanvas: CGPoint {
+        switch shape {
+        case .arrow:
+            // Keep a 2pt margin so the white stroke around the arrow tip is never clipped.
+            return CGPoint(x: 2, y: 2)
+        case .ibeam, .pointingHand, .crosshair, .resizeLR, .resizeUD:
+            return CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+        }
+    }
+
+    func centerPosition(for hotspot: CGPoint) -> CGPoint {
+        let local = hotspotInCanvas
+        return CGPoint(
+            x: hotspot.x + (canvasSize.width * 0.5 - local.x),
+            y: hotspot.y + (canvasSize.height * 0.5 - local.y)
+        )
+    }
+}

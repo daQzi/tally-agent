@@ -85,7 +85,51 @@ public final class PermissionManager {
         return status.canAttemptPassthrough
     }
 
-    // MARK: - App Reveal & Relaunch
+    // MARK: - App Reveal, TCC Reset & Relaunch
+
+    /// Clears stale macOS TCC permission rows (for example after a signing-identity change)
+    /// strictly scoped to this app's bundle identifier.
+    @discardableResult
+    public func resetTCCPermissions(
+        services: [TCCPermissionService],
+        openPreferencesAfter: Bool = true
+    ) -> Bool {
+        let bundleID = Bundle.main.bundleIdentifier ?? ""
+        let argLists = TCCResetPlan.arguments(for: services, bundleIdentifier: bundleID)
+        guard !argLists.isEmpty else {
+            DiagnosticLogger.app.warning("Refusing TCC reset with invalid bundleIdentifier=\(bundleID)")
+            return false
+        }
+
+        var allOK = true
+        for args in argLists {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            proc.arguments = args
+            proc.standardOutput = Pipe()
+            proc.standardError = Pipe()
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                allOK = allOK && (proc.terminationStatus == 0)
+            } catch {
+                allOK = false
+                DiagnosticLogger.app.warning("Failed to run tccutil \(args.joined(separator: " ")): \(error.localizedDescription)")
+            }
+        }
+
+        let names = services.map(\.rawValue).joined(separator: ",")
+        DiagnosticLogger.app.info("TCC reset bundle=\(bundleID) services=\(names) ok=\(allOK)")
+
+        if openPreferencesAfter {
+            if services.contains(.screenCapture) {
+                openScreenRecordingPreferences()
+            } else if services.contains(.accessibility) {
+                openAccessibilityPreferences()
+            }
+        }
+        return allOK
+    }
 
     public func revealAppInFinder() {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])

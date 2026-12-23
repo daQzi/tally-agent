@@ -73,6 +73,43 @@ enum RemoteViewportReplay {
             video: CGSize(width: 1920, height: 1080)
         )
         assert(smartLandscape == 1.0)
+
+        assert(RemoteCursorShape.resolve("arrow") == .arrow)
+        assert(RemoteCursorShape.resolve("ibeam") == .ibeam)
+        assert(RemoteCursorShape.resolve("text") == .ibeam)
+        assert(RemoteCursorShape.resolve("pointing_hand") == .pointingHand)
+        assert(RemoteCursorShape.resolve("crosshair") == .crosshair)
+        assert(RemoteCursorShape.resolve("resize_lr") == .resizeLR)
+        assert(RemoteCursorShape.resolve("resize_up") == .resizeUD)
+        assert(RemoteCursorShape.resolve("custom_unknown") == .arrow)
+
+        let arrowGeo = RemoteCursorGeometry(shape: .arrow)
+        for zoom in [CGFloat(1.0), 2.5, 5.0] {
+            let zoomed = RemoteViewportProjection(
+                container: portraitCanvas,
+                video: landscape,
+                fill: false,
+                scale: zoom,
+                offset: CGSize(width: 18, height: -24)
+            )
+            let hotspot = zoomed.screenPoint(normalized: CGPoint(x: 0.35, y: 0.62))
+            let center = arrowGeo.centerPosition(for: hotspot)
+            let frameOrigin = CGPoint(
+                x: center.x - arrowGeo.canvasSize.width * 0.5,
+                y: center.y - arrowGeo.canvasSize.height * 0.5
+            )
+            let mappedTip = CGPoint(
+                x: frameOrigin.x + arrowGeo.hotspotInCanvas.x,
+                y: frameOrigin.y + arrowGeo.hotspotInCanvas.y
+            )
+            assert(abs(mappedTip.x - hotspot.x) < 0.0001 && abs(mappedTip.y - hotspot.y) < 0.0001)
+            assert(arrowGeo.canvasSize == CGSize(width: 24, height: 24))
+        }
+        for shape in [RemoteCursorShape.ibeam, .pointingHand, .crosshair, .resizeLR, .resizeUD] {
+            let geo = RemoteCursorGeometry(shape: shape)
+            let pt = CGPoint(x: 123, y: 456)
+            assert(geo.centerPosition(for: pt) == pt)
+        }
         print("Remote viewport: gestures, hit testing, rotation, cursor and keyboard checks passed")
     }
 }

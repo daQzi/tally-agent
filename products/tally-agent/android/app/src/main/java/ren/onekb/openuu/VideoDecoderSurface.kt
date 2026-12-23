@@ -209,9 +209,17 @@ class VideoDecoderSurface(
         }
     }
 
-    fun detachSurface(oldSurface: Surface) {
+    fun detachSurface(oldSurface: Surface, onDetached: (() -> Unit)? = null) {
+        if (released.get()) {
+            onDetached?.invoke()
+            return
+        }
         handler.post {
-            if (surface === oldSurface) detachSurfaceOnThread()
+            try {
+                if (surface === oldSurface) detachSurfaceOnThread()
+            } finally {
+                onDetached?.invoke()
+            }
         }
     }
 

@@ -44,6 +44,16 @@ impl DiscoveryService {
     pub fn new() -> Result<Self> {
         let daemon = ServiceDaemon::new()
             .map_err(|e| OpenUUError::Discovery(format!("mdns daemon init failed: {e}")))?;
+        if let Ok(ifaces) = if_addrs::get_if_addrs() {
+            let disabled = select_mdns_disabled_interfaces(
+                ifaces.iter().map(|iface| (iface.name.as_str(), iface.is_loopback())),
+            );
+            for name in disabled {
+                if let Err(e) = daemon.disable_interface(name.as_str()) {
+                    debug!("mdns disable_interface({name}) ignored: {e}");
+                }
+            }
+        }
         Ok(Self {
             daemon,
             browser: Arc::default(),
@@ -259,6 +269,45 @@ impl Drop for DiscoveryService {
     }
 }
 
+fn is_mdns_excluded_interface(name: &str, is_loopback: bool) -> bool {
+    if is_loopback || is_virtual_interface_name(name) {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("anpi")
+        || lower.starts_with("tailscale")
+        || lower.starts_with("zt")
+        || lower.starts_with("wintun")
+        || lower.starts_with("singtun")
+        || lower.starts_with("lo")
+        || lower.contains("clash")
+        || lower.contains("mihomo")
+        || lower.contains("sing-box")
+        || lower.contains("surge")
+        || lower.contains("wireguard")
+}
+
+fn select_mdns_disabled_interfaces<'a>(
+    ifaces: impl IntoIterator<Item = (&'a str, bool)>,
+) -> Vec<String> {
+    let mut has_physical = false;
+    let mut excluded = Vec::new();
+    for (name, is_loopback) in ifaces {
+        if is_mdns_excluded_interface(name, is_loopback) {
+            if !excluded.iter().any(|existing: &String| existing == name) {
+                excluded.push(name.to_string());
+            }
+        } else {
+            has_physical = true;
+        }
+    }
+    if has_physical {
+        excluded
+    } else {
+        Vec::new()
+    }
+}
+
 // OpenUU #33 prefers usable local addresses over proxy/overlay entries in mDNS.
 fn prioritize_lan_addresses(
     addresses: impl IntoIterator<Item = IpAddr>,
@@ -342,5 +391,32 @@ mod tests {
             &[(Ipv4Addr::new(10, 3, 1, 9), Ipv4Addr::new(255, 255, 0, 0))],
         );
         assert_eq!(sorted, [ips[6], ips[5], ips[4], ips[2], ips[7], ips[1], ips[0]]);
+    }
+
+    #[test]
+    fn disables_virtual_mdns_interfaces_only_when_physical_exists() {
+        let disabled = select_mdns_disabled_interfaces([
+            ("lo0", true),
+            ("en0", false),
+            ("utun3", false),
+            ("utun3", false),
+            ("awdl0", false),
+            ("llw0", false),
+            ("anpi0", false),
+            ("tailscale0", false),
+            ("docker0", false),
+            ("wg0", false),
+        ]);
+        assert_eq!(
+            disabled,
+            vec!["lo0", "utun3", "awdl0", "llw0", "anpi0", "tailscale0", "docker0", "wg0"]
+        );
+
+        let fallback = select_mdns_disabled_interfaces([
+            ("lo0", true),
+            ("utun0", false),
+            ("docker0", false),
+        ]);
+        assert!(fallback.is_empty());
     }
 }

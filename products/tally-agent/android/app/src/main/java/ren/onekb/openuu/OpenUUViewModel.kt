@@ -2576,8 +2576,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         mainVideoDecoder.attachSurface(surface)
     }
 
-    fun detachVideoSurface(surface: Surface) {
-        mainVideoDecoder.detachSurface(surface)
+    fun detachVideoSurface(surface: Surface, onDetached: (() -> Unit)? = null) {
+        mainVideoDecoder.detachSurface(surface, onDetached)
     }
 
     fun getOrCreatePopoverDecoder(windowId: Int): VideoDecoderSurface {

@@ -26,6 +26,7 @@
 		59B99E8E59AD43515D32EE25 /* Sources/UI/HomeMonitorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FA6346FAC3F5CA3B426D792 /* Sources/UI/HomeMonitorView.swift */; };
 		E079AC4A9265F4F09E9DD129 /* Sources/UI/LaunchIntroOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6646AF064433365D55B1E95F /* Sources/UI/LaunchIntroOverlayView.swift */; };
 		3DDF7F35EBC82C0DDFA3B858 /* Sources/UI/LinkDiagnosticsSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02EFBB5672B423D2B1A3631 /* Sources/UI/LinkDiagnosticsSheetView.swift */; };
+		31F4126C17759A9F59E2508D /* Sources/UI/MacCursorOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F1C78BA5009717CF698C2EB /* Sources/UI/MacCursorOverlayView.swift */; };
 		4B1BE390E144E93687313403 /* Sources/UI/MobileAgentFeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29776B92B6127A77CD015357 /* Sources/UI/MobileAgentFeedView.swift */; };
 		660C44FE37D39FE6ABB9C08E /* Sources/UI/MobileLoginGateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 909B1D7BF26B8F78D9C00012 /* Sources/UI/MobileLoginGateView.swift */; };
 		247725A66C3D5AE6E386BF83 /* Sources/UI/MobileSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0097ADBD44D434E83CC1E60A /* Sources/UI/MobileSettingsView.swift */; };
@@ -88,6 +89,7 @@
 		5FA6346FAC3F5CA3B426D792 /* HomeMonitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HomeMonitorView.swift"; path = "Sources/UI/HomeMonitorView.swift"; sourceTree = "<group>"; };
 		6646AF064433365D55B1E95F /* LaunchIntroOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LaunchIntroOverlayView.swift"; path = "Sources/UI/LaunchIntroOverlayView.swift"; sourceTree = "<group>"; };
 		A02EFBB5672B423D2B1A3631 /* LinkDiagnosticsSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LinkDiagnosticsSheetView.swift"; path = "Sources/UI/LinkDiagnosticsSheetView.swift"; sourceTree = "<group>"; };
+		8F1C78BA5009717CF698C2EB /* MacCursorOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacCursorOverlayView.swift"; path = "Sources/UI/MacCursorOverlayView.swift"; sourceTree = "<group>"; };
 		29776B92B6127A77CD015357 /* MobileAgentFeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MobileAgentFeedView.swift"; path = "Sources/UI/MobileAgentFeedView.swift"; sourceTree = "<group>"; };
 		909B1D7BF26B8F78D9C00012 /* MobileLoginGateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MobileLoginGateView.swift"; path = "Sources/UI/MobileLoginGateView.swift"; sourceTree = "<group>"; };
 		0097ADBD44D434E83CC1E60A /* MobileSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MobileSettingsView.swift"; path = "Sources/UI/MobileSettingsView.swift"; sourceTree = "<group>"; };
@@ -188,6 +190,7 @@
 				5FA6346FAC3F5CA3B426D792 /* Sources/UI/HomeMonitorView.swift */,
 				6646AF064433365D55B1E95F /* Sources/UI/LaunchIntroOverlayView.swift */,
 				A02EFBB5672B423D2B1A3631 /* Sources/UI/LinkDiagnosticsSheetView.swift */,
+				8F1C78BA5009717CF698C2EB /* Sources/UI/MacCursorOverlayView.swift */,
 				29776B92B6127A77CD015357 /* Sources/UI/MobileAgentFeedView.swift */,
 				909B1D7BF26B8F78D9C00012 /* Sources/UI/MobileLoginGateView.swift */,
 				0097ADBD44D434E83CC1E60A /* Sources/UI/MobileSettingsView.swift */,
@@ -336,6 +339,7 @@
 				59B99E8E59AD43515D32EE25 /* Sources/UI/HomeMonitorView.swift in Sources */,
 				E079AC4A9265F4F09E9DD129 /* Sources/UI/LaunchIntroOverlayView.swift in Sources */,
 				3DDF7F35EBC82C0DDFA3B858 /* Sources/UI/LinkDiagnosticsSheetView.swift in Sources */,
+				31F4126C17759A9F59E2508D /* Sources/UI/MacCursorOverlayView.swift in Sources */,
 				4B1BE390E144E93687313403 /* Sources/UI/MobileAgentFeedView.swift in Sources */,
 				660C44FE37D39FE6ABB9C08E /* Sources/UI/MobileLoginGateView.swift in Sources */,
 				247725A66C3D5AE6E386BF83 /* Sources/UI/MobileSettingsView.swift in Sources */,

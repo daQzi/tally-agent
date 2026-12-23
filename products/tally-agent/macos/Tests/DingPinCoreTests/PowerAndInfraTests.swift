@@ -110,4 +110,22 @@ struct PowerAndInfraTests {
         #expect(copiedKB == "legacy-kb")
         #expect(fm.fileExists(atPath: currentDir.appendingPathComponent("LocalONNX/marker.bin").path))
     }
+
+    @Test("TCCResetPlan builds deduplicated bundle-scoped arguments and fails closed on invalid bundle IDs")
+    func tccResetPlanValidation() {
+        let valid = TCCResetPlan.arguments(
+            for: [.screenCapture, .accessibility, .screenCapture],
+            bundleIdentifier: "app.tally.desktop"
+        )
+        #expect(valid == [
+            ["reset", "ScreenCapture", "app.tally.desktop"],
+            ["reset", "Accessibility", "app.tally.desktop"],
+        ])
+
+        #expect(TCCResetPlan.arguments(for: [.screenCapture], bundleIdentifier: "").isEmpty)
+        #expect(TCCResetPlan.arguments(for: [.screenCapture], bundleIdentifier: "   ").isEmpty)
+        #expect(TCCResetPlan.arguments(for: [.screenCapture], bundleIdentifier: "invalid").isEmpty)
+        #expect(TCCResetPlan.arguments(for: [.screenCapture], bundleIdentifier: "app.tally.desktop; rm -rf /").isEmpty)
+        #expect(TCCResetPlan.arguments(for: [.screenCapture], bundleIdentifier: "app tally.desktop").isEmpty)
+    }
 }

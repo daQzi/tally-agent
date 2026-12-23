@@ -1803,8 +1803,13 @@ pub async fn bind_iroh_endpoint_with_port(
         RelayMode::Custom(RelayMap::from_iter(configs))
     };
     let make_base_builder = |quic_cfg: QuicTransportConfig| -> iroh::endpoint::Builder {
+        let mut net_report_cfg = iroh::endpoint::NetReportConfig::default();
+        // Custom/proxied HTTPS relays do not guarantee `/generate_204`; disabling captive portal
+        // detection prevents false-positive high-frequency HTTPS probe loops during standby.
+        net_report_cfg.captive_portal_check = false;
         let mut builder = Endpoint::builder(presets::Minimal)
             .clear_address_lookup()
+            .net_report_config(net_report_cfg)
             .relay_mode(relay_mode.clone());
 
         if identity.wan_config.allow_insecure_tls {

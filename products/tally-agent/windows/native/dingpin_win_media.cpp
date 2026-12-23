@@ -9,6 +9,12 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <dxgi1_2.h>
+#if defined(__has_include) && __has_include(<dxgi1_6.h>)
+  #include <dxgi1_6.h>
+  #define DP_HAS_DXGI_1_6 1
+#else
+  #define DP_HAS_DXGI_1_6 0
+#endif
 #include <d3d11.h>
 #if defined(__has_include)
   #if __has_include(<d3d11_4.h>)
@@ -258,12 +264,236 @@ struct GdiScratchPool {
 
 GdiScratchPool g_gdiPool;
 
+float QueryDisplaySdrWhiteNits(const WCHAR* gdiDeviceName) {
+#ifdef DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL
+    if (!gdiDeviceName || gdiDeviceName[0] == L'\0') {
+        return 240.0f;
+    }
+    UINT32 pathCount = 0;
+    UINT32 modeCount = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS ||
+        pathCount == 0) {
+        return 240.0f;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(), nullptr) != ERROR_SUCCESS) {
+        return 240.0f;
+    }
+    for (UINT32 i = 0; i < pathCount; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME srcName{};
+        srcName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        srcName.header.size = sizeof(srcName);
+        srcName.header.adapterId = paths[i].sourceInfo.adapterId;
+        srcName.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&srcName.header) != ERROR_SUCCESS) {
+            continue;
+        }
+        if (std::wcscmp(srcName.viewGdiDeviceName, gdiDeviceName) != 0) {
+            continue;
+        }
+        DISPLAYCONFIG_SDR_WHITE_LEVEL level{};
+        level.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+        level.header.size = sizeof(level);
+        level.header.adapterId = paths[i].targetInfo.adapterId;
+        level.header.id = paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&level.header) == ERROR_SUCCESS && level.SDRWhiteLevel > 0) {
+            const float nits = (static_cast<float>(level.SDRWhiteLevel) * 80.0f) / 1000.0f;
+            return std::clamp(nits, 80.0f, 480.0f);
+        }
+        break;
+    }
+#else
+    (void)gdiDeviceName;
+#endif
+    return 240.0f;
+}
+
+inline float HalfToFloat(uint16_t h) {
+    const uint32_t sign = static_cast<uint32_t>(h & 0x8000u) << 16;
+    uint32_t exp = (h >> 10) & 0x1Fu;
+    uint32_t mant = h & 0x03FFu;
+    uint32_t bits = 0;
+    if (exp == 0) {
+        if (mant == 0) {
+            bits = sign;
+        } else {
+            exp = 1;
+            while ((mant & 0x0400u) == 0) {
+                mant <<= 1;
+                --exp;
+            }
+            mant &= 0x03FFu;
+            bits = sign | ((exp + 112u) << 23) | (mant << 13);
+        }
+    } else if (exp == 31u) {
+        // Clamp Inf/NaN to 0 so HDR conversion never propagates invalid values.
+        return 0.0f;
+    } else {
+        bits = sign | ((exp + 112u) << 23) | (mant << 13);
+    }
+    float out = 0.0f;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+inline uint8_t LinearToSrgbByte(float linear) {
+    static const uint8_t* kLut = []() -> const uint8_t* {
+        static uint8_t table[4096];
+        for (int i = 0; i < 4096; ++i) {
+            float x = static_cast<float>(i) / 4095.0f;
+            // Preserve SDR [0, 0.85] faithfully while gently rolling off HDR highlights.
+            if (x > 0.85f) {
+                const float excess = x - 0.85f;
+                x = 0.85f + (0.15f * excess) / (excess + 0.15f);
+            }
+            const float srgb = (x <= 0.0031308f)
+                ? (12.92f * x)
+                : (1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f);
+            table[i] = static_cast<uint8_t>(std::clamp(std::lround(srgb * 255.0f), 0L, 255L));
+        }
+        return table;
+    }();
+    if (!std::isfinite(linear) || linear <= 0.0f) {
+        return 0;
+    }
+    if (linear > 0.85f) {
+        const float excess = linear - 0.85f;
+        const float mapped = 0.85f + (0.15f * excess) / (excess + 0.15f);
+        const float srgb = (mapped <= 0.0031308f)
+            ? (12.92f * mapped)
+            : (1.055f * std::pow(mapped, 1.0f / 2.4f) - 0.055f);
+        return static_cast<uint8_t>(std::clamp(std::lround(srgb * 255.0f), 0L, 255L));
+    }
+    const int idx = std::clamp(static_cast<int>(linear * 4095.0f + 0.5f), 0, 4095);
+    return kLut[idx];
+}
+
+inline float Pq10BitToLinearNits(uint32_t code10) {
+    static const float* kLut = []() -> const float* {
+        static float table[1024];
+        constexpr float m1 = 2610.0f / 16384.0f;
+        constexpr float m2 = (2523.0f / 4096.0f) * 128.0f;
+        constexpr float c1 = 3424.0f / 4096.0f;
+        constexpr float c2 = (2413.0f / 4096.0f) * 32.0f;
+        constexpr float c3 = (2392.0f / 4096.0f) * 32.0f;
+        for (uint32_t i = 0; i < 1024; ++i) {
+            const float n = static_cast<float>(i) / 1023.0f;
+            const float p = std::pow(n, 1.0f / m2);
+            const float num = std::max(p - c1, 0.0f);
+            const float den = std::max(c2 - c3 * p, 1e-6f);
+            table[i] = 10000.0f * std::pow(num / den, 1.0f / m1);
+        }
+        return table;
+    }();
+    return kLut[code10 & 0x3FFu];
+}
+
+inline bool IsSupportedCaptureFormat(DXGI_FORMAT fmt) {
+    switch (fmt) {
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R10G10B10A2_UNORM:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void ConvertMappedFrameToBgra(
+    const uint8_t* src,
+    UINT rowPitch,
+    int width,
+    int height,
+    DXGI_FORMAT fmt,
+    bool isPqHdr10,
+    float sdrWhiteNits,
+    uint8_t* dstBgra
+) {
+    const size_t dstRowBytes = static_cast<size_t>(width) * 4;
+    if (fmt == DXGI_FORMAT_B8G8R8A8_UNORM || fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) {
+        if (rowPitch == dstRowBytes) {
+            std::memcpy(dstBgra, src, dstRowBytes * static_cast<size_t>(height));
+        } else {
+            for (int y = 0; y < height; ++y) {
+                std::memcpy(dstBgra + static_cast<size_t>(y) * dstRowBytes, src + static_cast<size_t>(y) * rowPitch, dstRowBytes);
+            }
+        }
+        return;
+    }
+
+    if (fmt == DXGI_FORMAT_R8G8B8A8_UNORM || fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) {
+        for (int y = 0; y < height; ++y) {
+            const uint8_t* sr = src + static_cast<size_t>(y) * rowPitch;
+            uint8_t* dr = dstBgra + static_cast<size_t>(y) * dstRowBytes;
+            for (int x = 0; x < width; ++x) {
+                dr[x * 4 + 0] = sr[x * 4 + 2];
+                dr[x * 4 + 1] = sr[x * 4 + 1];
+                dr[x * 4 + 2] = sr[x * 4 + 0];
+                dr[x * 4 + 3] = 255;
+            }
+        }
+        return;
+    }
+
+    const float safeWhite = std::clamp(sdrWhiteNits, 80.0f, 480.0f);
+    if (fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+        // scRGB linear: 1.0 corresponds to 80 nits.
+        const float invSdrScale = 80.0f / safeWhite;
+        for (int y = 0; y < height; ++y) {
+            const uint16_t* sr = reinterpret_cast<const uint16_t*>(src + static_cast<size_t>(y) * rowPitch);
+            uint8_t* dr = dstBgra + static_cast<size_t>(y) * dstRowBytes;
+            for (int x = 0; x < width; ++x) {
+                const float r = HalfToFloat(sr[x * 4 + 0]) * invSdrScale;
+                const float g = HalfToFloat(sr[x * 4 + 1]) * invSdrScale;
+                const float b = HalfToFloat(sr[x * 4 + 2]) * invSdrScale;
+                dr[x * 4 + 0] = LinearToSrgbByte(b);
+                dr[x * 4 + 1] = LinearToSrgbByte(g);
+                dr[x * 4 + 2] = LinearToSrgbByte(r);
+                dr[x * 4 + 3] = 255;
+            }
+        }
+        return;
+    }
+
+    if (fmt == DXGI_FORMAT_R10G10B10A2_UNORM) {
+        const float invWhiteNits = 1.0f / safeWhite;
+        for (int y = 0; y < height; ++y) {
+            const uint32_t* sr = reinterpret_cast<const uint32_t*>(src + static_cast<size_t>(y) * rowPitch);
+            uint8_t* dr = dstBgra + static_cast<size_t>(y) * dstRowBytes;
+            for (int x = 0; x < width; ++x) {
+                const uint32_t px = sr[x];
+                const uint32_t r10 = px & 0x3FFu;
+                const uint32_t g10 = (px >> 10) & 0x3FFu;
+                const uint32_t b10 = (px >> 20) & 0x3FFu;
+                if (isPqHdr10) {
+                    dr[x * 4 + 0] = LinearToSrgbByte(Pq10BitToLinearNits(b10) * invWhiteNits);
+                    dr[x * 4 + 1] = LinearToSrgbByte(Pq10BitToLinearNits(g10) * invWhiteNits);
+                    dr[x * 4 + 2] = LinearToSrgbByte(Pq10BitToLinearNits(r10) * invWhiteNits);
+                } else {
+                    dr[x * 4 + 0] = static_cast<uint8_t>(b10 >> 2);
+                    dr[x * 4 + 1] = static_cast<uint8_t>(g10 >> 2);
+                    dr[x * 4 + 2] = static_cast<uint8_t>(r10 >> 2);
+                }
+                dr[x * 4 + 3] = 255;
+            }
+        }
+    }
+}
+
 struct DxgiDesktopDuplicator {
     std::mutex mutex;
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* context = nullptr;
     IDXGIOutputDuplication* duplication = nullptr;
     ID3D11Texture2D* stagingTex = nullptr;
+    DXGI_FORMAT stagingFormat = DXGI_FORMAT_UNKNOWN;
+    bool isHdrOutput = false;
+    bool isPqHdr10 = false;
+    float sdrWhiteNits = 240.0f;
     int width = 0;
     int height = 0;
     ULONGLONG lastUseMs = 0;
@@ -289,11 +519,44 @@ struct DxgiDesktopDuplicator {
             device->Release();
             device = nullptr;
         }
+        stagingFormat = DXGI_FORMAT_UNKNOWN;
+        isHdrOutput = false;
+        isPqHdr10 = false;
+        sdrWhiteNits = 240.0f;
         width = 0;
         height = 0;
         hasCachedFrame = false;
         cachedHash = 0;
         cachedBgra.clear();
+    }
+
+    bool EnsureStagingTextureUnlocked(UINT w, UINT h, DXGI_FORMAT fmt) {
+        if (stagingTex && stagingFormat == fmt && width == static_cast<int>(w) && height == static_cast<int>(h)) {
+            return true;
+        }
+        if (stagingTex) {
+            stagingTex->Release();
+            stagingTex = nullptr;
+            stagingFormat = DXGI_FORMAT_UNKNOWN;
+        }
+        if (!device || w == 0 || h == 0 || !IsSupportedCaptureFormat(fmt)) {
+            return false;
+        }
+        D3D11_TEXTURE2D_DESC texDesc{};
+        texDesc.Width = w;
+        texDesc.Height = h;
+        texDesc.MipLevels = 1;
+        texDesc.ArraySize = 1;
+        texDesc.Format = fmt;
+        texDesc.SampleDesc.Count = 1;
+        texDesc.Usage = D3D11_USAGE_STAGING;
+        texDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(device->CreateTexture2D(&texDesc, nullptr, &stagingTex)) || !stagingTex) {
+            stagingTex = nullptr;
+            return false;
+        }
+        stagingFormat = fmt;
+        return true;
     }
 
     ~DxgiDesktopDuplicator() {
@@ -325,16 +588,82 @@ struct DxgiDesktopDuplicator {
                     DXGI_OUTPUT_DESC desc{};
                     const bool matched = SUCCEEDED(output->GetDesc(&desc)) &&
                         desc.AttachedToDesktop && desc.Monitor == primary;
+                    if (!matched) {
+                        output->Release();
+                        continue;
+                    }
+                    bool localPqHdr10 = false;
+                    bool localHdr = false;
+                    float localSdrWhite = 240.0f;
+#if DP_HAS_DXGI_1_6
+                    IDXGIOutput6* output6 = nullptr;
+                    if (SUCCEEDED(output->QueryInterface(IID_PPV_ARGS(&output6))) && output6) {
+                        DXGI_OUTPUT_DESC1 desc1{};
+                        if (SUCCEEDED(output6->GetDesc1(&desc1))) {
+                            localPqHdr10 = (desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+                            localHdr = localPqHdr10 || (desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709);
+                            if (localHdr) {
+                                localSdrWhite = QueryDisplaySdrWhiteNits(desc.DeviceName);
+                            }
+                        }
+                        output6->Release();
+                    }
+                    IDXGIOutput5* output5 = nullptr;
+                    if (FAILED(output->QueryInterface(IID_PPV_ARGS(&output5)))) {
+                        output5 = nullptr;
+                    }
+#endif
                     IDXGIOutput1* output1 = nullptr;
-                    if (matched) hr = output->QueryInterface(IID_PPV_ARGS(&output1));
+                    hr = output->QueryInterface(IID_PPV_ARGS(&output1));
                     output->Release();
-                    if (!output1) continue;
+                    if (!output1) {
+#if DP_HAS_DXGI_1_6
+                        if (output5) output5->Release();
+#endif
+                        break;
+                    }
                     hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                         D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                         &device, nullptr, &context);
-                    if (SUCCEEDED(hr)) hr = output1->DuplicateOutput(device, &duplication);
+                    if (SUCCEEDED(hr)) {
+#if DP_HAS_DXGI_1_6
+                        if (output5) {
+                            static const DXGI_FORMAT kHdrFormats[] = {
+                                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                DXGI_FORMAT_R10G10B10A2_UNORM,
+                                DXGI_FORMAT_B8G8R8A8_UNORM,
+                            };
+                            static const DXGI_FORMAT kSdrFormats[] = {
+                                DXGI_FORMAT_B8G8R8A8_UNORM,
+                            };
+                            const DXGI_FORMAT* fmts = localHdr ? kHdrFormats : kSdrFormats;
+                            const UINT fmtCount = localHdr ? 3u : 1u;
+                            hr = output5->DuplicateOutput1(device, 0, fmtCount, fmts, &duplication);
+                        } else {
+                            hr = E_NOINTERFACE;
+                        }
+                        if (FAILED(hr) || !duplication) {
+                            if (duplication) {
+                                duplication->Release();
+                                duplication = nullptr;
+                            }
+                            hr = output1->DuplicateOutput(device, &duplication);
+                        }
+#else
+                        hr = output1->DuplicateOutput(device, &duplication);
+#endif
+                    }
+#if DP_HAS_DXGI_1_6
+                    if (output5) output5->Release();
+#endif
                     output1->Release();
-                    if (FAILED(hr)) ResetUnlocked();
+                    if (SUCCEEDED(hr) && duplication) {
+                        isPqHdr10 = localPqHdr10;
+                        isHdrOutput = localHdr;
+                        sdrWhiteNits = localSdrWhite;
+                    } else {
+                        ResetUnlocked();
+                    }
                     break;
                 }
                 adapter->Release();
@@ -366,18 +695,10 @@ struct DxgiDesktopDuplicator {
             return false;
         }
 
-        D3D11_TEXTURE2D_DESC texDesc{};
-        texDesc.Width = static_cast<UINT>(w);
-        texDesc.Height = static_cast<UINT>(h);
-        texDesc.MipLevels = 1;
-        texDesc.ArraySize = 1;
-        texDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        texDesc.SampleDesc.Count = 1;
-        texDesc.Usage = D3D11_USAGE_STAGING;
-        texDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-
-        hr = device->CreateTexture2D(&texDesc, nullptr, &stagingTex);
-        if (FAILED(hr) || !stagingTex) {
+        const DXGI_FORMAT initialFmt = IsSupportedCaptureFormat(duplDesc.ModeDesc.Format)
+            ? duplDesc.ModeDesc.Format
+            : DXGI_FORMAT_B8G8R8A8_UNORM;
+        if (!EnsureStagingTextureUnlocked(static_cast<UINT>(w), static_cast<UINT>(h), initialFmt)) {
             lastInitFailureTickMs = now;
             ResetUnlocked();
             return false;
@@ -448,16 +769,36 @@ struct DxgiDesktopDuplicator {
 
         ID3D11Texture2D* frameTex = nullptr;
         HRESULT qiHr = desktopRes->QueryInterface(IID_PPV_ARGS(&frameTex));
-        if (SUCCEEDED(qiHr) && frameTex) {
-            context->CopyResource(stagingTex, frameTex);
-            frameTex->Release();
-        }
-        duplication->ReleaseFrame();
-        desktopRes->Release();
-
-        if (FAILED(qiHr)) {
+        if (FAILED(qiHr) || !frameTex) {
+            if (frameTex) frameTex->Release();
+            duplication->ReleaseFrame();
+            desktopRes->Release();
             return -14;
         }
+
+        D3D11_TEXTURE2D_DESC frameDesc{};
+        frameTex->GetDesc(&frameDesc);
+        if (!IsSupportedCaptureFormat(frameDesc.Format) ||
+            static_cast<int>(frameDesc.Width) != width ||
+            static_cast<int>(frameDesc.Height) != height) {
+            frameTex->Release();
+            duplication->ReleaseFrame();
+            desktopRes->Release();
+            ResetUnlocked();
+            return -14;
+        }
+
+        if (!EnsureStagingTextureUnlocked(frameDesc.Width, frameDesc.Height, frameDesc.Format)) {
+            frameTex->Release();
+            duplication->ReleaseFrame();
+            desktopRes->Release();
+            return -14;
+        }
+
+        context->CopyResource(stagingTex, frameTex);
+        frameTex->Release();
+        duplication->ReleaseFrame();
+        desktopRes->Release();
 
         D3D11_MAPPED_SUBRESOURCE mapped{};
         hr = context->Map(stagingTex, 0, D3D11_MAP_READ, 0, &mapped);
@@ -465,18 +806,16 @@ struct DxgiDesktopDuplicator {
             return -15;
         }
 
-        const size_t rowBytes = static_cast<size_t>(width) * 4;
-        if (mapped.RowPitch == rowBytes) {
-            std::memcpy(cachedBgra.data(), mapped.pData, static_cast<size_t>(needed));
-        } else {
-            const uint8_t* srcRow = static_cast<const uint8_t*>(mapped.pData);
-            uint8_t* dstRow = cachedBgra.data();
-            for (int y = 0; y < height; ++y) {
-                std::memcpy(dstRow, srcRow, rowBytes);
-                srcRow += mapped.RowPitch;
-                dstRow += rowBytes;
-            }
-        }
+        ConvertMappedFrameToBgra(
+            static_cast<const uint8_t*>(mapped.pData),
+            mapped.RowPitch,
+            width,
+            height,
+            stagingFormat,
+            isPqHdr10,
+            sdrWhiteNits,
+            cachedBgra.data()
+        );
         context->Unmap(stagingTex, 0);
 
         cachedHash = ComputeFnv1aSampled(cachedBgra.data(), width, height);

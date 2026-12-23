@@ -414,3 +414,38 @@ public struct PassthroughPermissionStatus: Sendable, Equatable {
         accessibilityTrusted && !postEventPreflight
     }
 }
+
+public enum TCCPermissionService: String, Sendable, Equatable, CaseIterable {
+    case screenCapture = "ScreenCapture"
+    case accessibility = "Accessibility"
+}
+
+public struct TCCResetPlan: Sendable, Equatable {
+    /// Builds fail-closed `tccutil` argument lists (`["reset", <Service>, <BundleID>]`).
+    /// Returns empty when `bundleIdentifier` is empty or contains unexpected characters so we
+    /// never invoke a wildcard `tccutil reset` against unrelated applications.
+    public static func arguments(
+        for services: [TCCPermissionService],
+        bundleIdentifier: String
+    ) -> [[String]] {
+        let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.count <= 255,
+              trimmed.contains("."),
+              trimmed.unicodeScalars.allSatisfy({
+                  ($0.value >= 0x30 && $0.value <= 0x39)
+                      || ($0.value >= 0x41 && $0.value <= 0x5A)
+                      || ($0.value >= 0x61 && $0.value <= 0x7A)
+                      || $0 == "." || $0 == "-" || $0 == "_"
+              })
+        else {
+            return []
+        }
+        var seen: Set<TCCPermissionService> = []
+        var out: [[String]] = []
+        for service in services where seen.insert(service).inserted {
+            out.append(["reset", service.rawValue, trimmed])
+        }
+        return out
+    }
+}

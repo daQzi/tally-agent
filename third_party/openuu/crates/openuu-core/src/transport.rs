@@ -104,7 +104,7 @@ impl ServerCertVerifier for PinnedOrTofuVerifier {
     }
 }
 
-/// Low-latency LAN QUIC profile using BBR congestion control, tight anti-Bufferbloat windows,
+/// Low-latency LAN QUIC profile using Cubic congestion control, tight anti-Bufferbloat windows,
 /// and automatic PMTUD starting at 1350 bytes for minimal LAN frame fragmentation.
 pub(crate) fn lan_transport_config() -> Arc<TransportConfig> {
     let mut cfg = TransportConfig::default();
@@ -117,13 +117,13 @@ pub(crate) fn lan_transport_config() -> Arc<TransportConfig> {
     cfg.initial_mtu(1350);
     cfg.min_mtu(1200);
     cfg.mtu_discovery_config(Some(quinn::MtuDiscoveryConfig::default()));
-    let mut bbr = quinn::congestion::BbrConfig::default();
-    bbr.initial_window(512 * 1024);
-    cfg.congestion_controller_factory(Arc::new(bbr));
+    let mut cubic = quinn::congestion::CubicConfig::default();
+    cubic.initial_window(512 * 1024);
+    cfg.congestion_controller_factory(Arc::new(cubic));
     Arc::new(cfg)
 }
 
-/// WAN / Public IPv6 / P2P / Tailscale direct QUIC profile using BBR congestion control,
+/// WAN / Public IPv6 / P2P / Tailscale direct QUIC profile using Cubic congestion control,
 /// tight anti-Bufferbloat send window (768 KiB), and safe PMTUD from 1200 bytes.
 pub(crate) fn wan_transport_config() -> Arc<TransportConfig> {
     let mut cfg = TransportConfig::default();
@@ -136,7 +136,7 @@ pub(crate) fn wan_transport_config() -> Arc<TransportConfig> {
     cfg.initial_mtu(1200);
     cfg.min_mtu(1200);
     cfg.mtu_discovery_config(Some(quinn::MtuDiscoveryConfig::default()));
-    cfg.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    cfg.congestion_controller_factory(Arc::new(quinn::congestion::CubicConfig::default()));
     Arc::new(cfg)
 }
 
@@ -4128,5 +4128,11 @@ mod tests {
             let v6_ref = socket2::SockRef::from(&v6);
             assert!(v6_ref.send_buffer_size().unwrap_or(0) >= 64 * 1024);
         }
+    }
+
+    #[test]
+    fn quinn_transport_profiles_build_with_cubic() {
+        let _lan = lan_transport_config();
+        let _wan = wan_transport_config();
     }
 }

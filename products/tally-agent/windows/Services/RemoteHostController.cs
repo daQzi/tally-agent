@@ -1123,7 +1123,6 @@ public sealed partial class RemoteHostController : IDisposable
         ulong bgraBufferHash = 0;
         uint bgraBufferWireId = uint.MaxValue;
         bool hasSentFrame = false;
-        long lastSentTickMs = 0;
         int appliedBitrateKbps = 0;
         var sourceHwnd = wireWindowId == FullDesktopWindowId ? 0UL : ResolveHwndFromWireId(wireWindowId);
         var lastMotionMs = streamStartedAt;
@@ -1131,6 +1130,7 @@ public sealed partial class RemoteHostController : IDisposable
         bool recovering = false;
         int appliedFps = 0;
         var scaler = new RemoteFrameScaler();
+        var stillRefiner = new StillFrameRefiner();
         var nextFrame = Stopwatch.GetTimestamp();
         int sourceWidth = 0, sourceHeight = 0;
 
@@ -1203,6 +1203,7 @@ public sealed partial class RemoteHostController : IDisposable
                         if (ct.IsCancellationRequested) break;
                         SendExt("capture_state", new { windowId = wireWindowId, state = "recovering" });
                         recovering = true;
+                        stillRefiner.Reset();
                         Interlocked.Exchange(ref _forceNextKeyframe, 1);
                     }
                 }
@@ -1226,10 +1227,12 @@ public sealed partial class RemoteHostController : IDisposable
                 var nowTickMs = Environment.TickCount64;
                 var needKeyframeNow = Volatile.Read(ref _forceNextKeyframe) != 0;
                 if (hash != lastSentHash || needKeyframeNow) lastMotionMs = nowTickMs;
-                var staticRefreshDue = (nowTickMs - lastSentTickMs) >= 1500;
 
-                if (hasSentFrame && hash != 0 && hash == lastSentHash && !needKeyframeNow && !staticRefreshDue &&
-                    _encoder != IntPtr.Zero && _encoderW == evenW && _encoderH == evenH)
+                var unchanged = hasSentFrame && hash != 0 && hash == lastSentHash && !needKeyframeNow &&
+                    _encoder != IntPtr.Zero && _encoderW == evenW && _encoderH == evenH;
+                var refineDue = unchanged && stillRefiner.IsRoundDue(nowTickMs, congested: _congestionStepDownLevel > 0);
+
+                if (unchanged && !refineDue)
                 {
                     if (nowTickMs - Math.Max(lastMotionMs, Interlocked.Read(ref _lastInteractionMs)) > 2000)
                         nextFrame = Math.Max(nextFrame, now + Stopwatch.Frequency / 10);
@@ -1243,7 +1246,7 @@ public sealed partial class RemoteHostController : IDisposable
                 {
                     if (ct.IsCancellationRequested) break;
                     budget = _bridge?.VideoEncodeBudget(wireWindowId) ?? default;
-                    if (budget.ShouldDefer && hasSentFrame && !needKeyframeNow && !recovering && !staticRefreshDue &&
+                    if (budget.ShouldDefer && hasSentFrame && !needKeyframeNow && !recovering &&
                         _encoder != IntPtr.Zero && _encoderW == evenW && _encoderH == evenH && appliedFps == desiredFps)
                         continue;
                 }
@@ -1276,6 +1279,7 @@ public sealed partial class RemoteHostController : IDisposable
                             if (_lockedOriginal) RecomputeAdaptiveStreamTargets();
                         }
                         appliedBitrateKbps = desiredBitrate;
+                        stillRefiner.Reset();
                         Interlocked.Exchange(ref _forceNextKeyframe, 1);
                     }
 
@@ -1313,9 +1317,16 @@ public sealed partial class RemoteHostController : IDisposable
                             "First video packet queued window={0} elapsed_ms={1} keyframe={2} bytes={3}",
                             wireWindowId, Environment.TickCount64 - streamStartedAt, outIsKf != 0, outLen);
                     }
+                    if (unchanged && refineDue && outIsKf == 0)
+                    {
+                        stillRefiner.OnRefinementEncoded(nowTickMs, outLen, desiredFps);
+                    }
+                    else
+                    {
+                        stillRefiner.OnMotionFrame(nowTickMs);
+                    }
                     lastSentHash = hash;
                     hasSentFrame = true;
-                    lastSentTickMs = nowTickMs;
                 }
                 else if (outIsKf != 0 && !ct.IsCancellationRequested)
                 {

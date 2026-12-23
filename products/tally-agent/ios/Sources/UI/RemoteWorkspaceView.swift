@@ -620,15 +620,11 @@ public struct RemoteWorkspaceView: View {
                 }
 
                 if viewModel.touchMode == .trackpad {
-                    Circle()
-                        .strokeBorder(Color.white, lineWidth: 2)
-                        .background(Circle().fill(palette.emerald.opacity(0.75)))
-                        .frame(width: 14, height: 14)
-                        .position(
-                            x: size.width * 0.5 + (viewModel.cursorPos.x - 0.5) * tf.fittedSize.width * tf.scale + tf.offset.width,
-                            y: size.height * 0.5 + (viewModel.cursorPos.y - 0.5) * tf.fittedSize.height * tf.scale + tf.offset.height
-                        )
-                        .allowsHitTesting(false)
+                    MacCursorOverlayView(
+                        hotspot: tf.screenPoint(normalized: viewModel.cursorPos),
+                        cursorKind: viewModel.cursorKind,
+                        accentColor: palette.emerald
+                    )
                 }
 
                 if viewModel.videoStage != .ready {
