@@ -66,6 +66,8 @@ public partial class App : System.Windows.Application
             AppVersion: UpdateService.GetCurrentVersion(),
             LanHint: _remoteHost.LanIp,
             TailscaleIp: DingPinTransportBridge.GetTailscaleAddress());
+        _cloudAccount.IsHostRunningProvider = () => _remoteHost?.IsRunning == true;
+        _remoteHost.RunningStateChanged += _ => _cloudAccount.NotifyHostRunningStateChanged();
         _cloudAccount.CloudAuthContextUpdated += (cloudUrl, accessToken) =>
             _remoteHost?.ApplyCloudAuthContext(cloudUrl, accessToken);
         _cloudAccount.CloudNetworkConfigUpdated += net => _remoteHost?.ApplyCloudNetworkConfig(net);

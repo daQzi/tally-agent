@@ -27,6 +27,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
+import ren.onekb.openuu.CloudConnectFailure
+import ren.onekb.openuu.ConnectionFailurePolicy
 import ren.onekb.openuu.OpenUUNativeBridge
 
 /**
@@ -66,7 +68,9 @@ class CloudAccountRepository(
 
     data class CloudConnectAuth(
         val grantToken: String = "",
-        val relayActive: Boolean = false
+        val relayActive: Boolean = false,
+        val failure: CloudConnectFailure = CloudConnectFailure.NONE,
+        val failureDetail: String = ""
     )
 
     private val _state = MutableStateFlow(CloudUiState(config = loadCloudConfig()))
@@ -541,19 +545,42 @@ class CloudAccountRepository(
             .put("scope", "control")
             .put("network_mode", if (canRelay) "relay" else "direct")
             .toString()
-        val (sCode, sResp, _) = cloudRequest("POST", "/v1/products/tally/sessions", body = sessionBody, authorized = true)
-        if (sCode !in 200..299) return CloudConnectAuth()
-        val sObj = runCatching { JSONObject(sResp) }.getOrNull() ?: return CloudConnectAuth()
+        val (sCode, sResp, sNetErr) = cloudRequest("POST", "/v1/products/tally/sessions", body = sessionBody, authorized = true)
+        if (sCode !in 200..299) {
+            return CloudConnectAuth(
+                failure = ConnectionFailurePolicy.classifyCloudError(
+                    httpCode = sCode,
+                    responseBody = sResp,
+                    matchedHostOnline = matchedHost.online,
+                    isRelayLease = false
+                ),
+                failureDetail = extractError(sResp, sCode, sNetErr)
+            )
+        }
+        val sObj = runCatching { JSONObject(sResp) }.getOrNull() ?: return CloudConnectAuth(
+            failure = CloudConnectFailure.SESSION_FAILED
+        )
         val sessionId = sObj.optString("session_id", "")
         val grantToken = sObj.optString("grant_token", "")
         if (sessionId.isBlank()) return CloudConnectAuth(grantToken = grantToken)
         activeSessionId = sessionId
 
         var relayActive = false
+        var leaseFailure = CloudConnectFailure.NONE
+        var leaseDetail = ""
         if (canRelay) {
             val (_, mobileEndpointId) = deviceIdentityProvider?.invoke() ?: ("" to "")
             if (mobileEndpointId.length == 64) {
-                relayActive = leaseRelayTicketOnce(mobileEndpointId, matchedHost.endpointId, matchedHost.hostId, sessionId)
+                val leaseRes = leaseRelayTicketOnce(
+                    mobileEndpointId = mobileEndpointId,
+                    hostEndpointId = matchedHost.endpointId,
+                    hostId = matchedHost.hostId,
+                    sessionId = sessionId,
+                    matchedHostOnline = matchedHost.online
+                )
+                relayActive = leaseRes.first
+                leaseFailure = leaseRes.second
+                leaseDetail = leaseRes.third
                 if (relayActive) {
                     relayLeaseJob = scope.launch {
                         var tick = 0
@@ -566,14 +593,27 @@ class CloudAccountRepository(
                                 }
                             }
                             if (activeSessionId.isNotBlank()) {
-                                leaseRelayTicketOnce(mobileEndpointId, matchedHost.endpointId, matchedHost.hostId, activeSessionId)
+                                leaseRelayTicketOnce(
+                                    mobileEndpointId = mobileEndpointId,
+                                    hostEndpointId = matchedHost.endpointId,
+                                    hostId = matchedHost.hostId,
+                                    sessionId = activeSessionId,
+                                    matchedHostOnline = matchedHost.online
+                                )
                             }
                         }
                     }
                 }
+            } else {
+                leaseFailure = CloudConnectFailure.RELAY_LEASE_FAILED
             }
         }
-        return CloudConnectAuth(grantToken = grantToken, relayActive = relayActive)
+        return CloudConnectAuth(
+            grantToken = grantToken,
+            relayActive = relayActive,
+            failure = if (canRelay && !relayActive) leaseFailure else CloudConnectFailure.NONE,
+            failureDetail = if (canRelay && !relayActive) leaseDetail else ""
+        )
     }
 
     fun stopProRelayLease() {
@@ -587,8 +627,9 @@ class CloudAccountRepository(
         mobileEndpointId: String,
         hostEndpointId: String,
         hostId: String,
-        sessionId: String
-    ): Boolean {
+        sessionId: String,
+        matchedHostOnline: Boolean
+    ): Triple<Boolean, CloudConnectFailure, String> {
         val bodyObj = JSONObject()
             .put("endpoint", mobileEndpointId)
             .put("host", hostEndpointId)
@@ -597,9 +638,20 @@ class CloudAccountRepository(
         if (activeRelayTicket.isNotBlank()) {
             bodyObj.put("ticket", activeRelayTicket)
         }
-        val (code, resp, _) = cloudRequest("POST", "/v1/products/tally/relay/lease", body = bodyObj.toString(), authorized = true)
-        if (code !in 200..299) return false
-        return runCatching {
+        val (code, resp, netErr) = cloudRequest("POST", "/v1/products/tally/relay/lease", body = bodyObj.toString(), authorized = true)
+        if (code !in 200..299) {
+            return Triple(
+                false,
+                ConnectionFailurePolicy.classifyCloudError(
+                    httpCode = code,
+                    responseBody = resp,
+                    matchedHostOnline = matchedHostOnline,
+                    isRelayLease = true
+                ),
+                extractError(resp, code, netErr)
+            )
+        }
+        val parsed = runCatching {
             val obj = JSONObject(resp)
             val ticket = obj.optString("ticket", "")
             val relayUrl = obj.optString("relay_url", "").trim()
@@ -618,6 +670,11 @@ class CloudAccountRepository(
             onRelayTokenUpdated?.invoke(token)
             true
         }.getOrDefault(false)
+        return if (parsed) {
+            Triple(true, CloudConnectFailure.NONE, "")
+        } else {
+            Triple(false, CloudConnectFailure.RELAY_LEASE_FAILED, "")
+        }
     }
 
     // --- Entitlement mapping ---

@@ -19,6 +19,7 @@ import Foundation
     @ObservationIgnored private var lastHookActivityByPin: [UUID: Date] = [:]
     @ObservationIgnored private var lastHookActivityByAgent: [AgentKind: Date] = [:]
     @ObservationIgnored private var lastUnpinnedCooldown: [String: Date] = [:]
+    @ObservationIgnored private var staleSweepTask: Task<Void, Never>?
 
     var codexStatus = ""
     private var checkingCodex = false
@@ -30,6 +31,14 @@ import Foundation
                 self?.handleRawPayload(payload)
             }
         }
+        staleSweepTask?.cancel()
+        staleSweepTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, let self else { break }
+                self.reconcileStaleWorkingSessions()
+            }
+        }
         if host?.persisted.agentHookConfig.enabled == true,
            host?.persisted.agentHookConfig.autoInstallDetectedAgents == true {
             autoInstallDetectedAgents()
@@ -37,6 +46,26 @@ import Foundation
             syncHookBinary()
             refreshStatuses()
         }
+    }
+
+    @discardableResult
+    func reconcileStaleWorkingSessions(
+        now: Date = Date(),
+        timeoutSeconds: TimeInterval = 180,
+        notify: Bool = true
+    ) -> Bool {
+        let result = AgentSessionSnapshot.markStaleWorkingSessions(
+            sessions,
+            now: now,
+            timeoutSeconds: timeoutSeconds
+        )
+        guard result.changed else { return false }
+        sessions = result.updated
+        if notify {
+            onSessionsChanged?()
+            host?.refreshSpatialHUDs()
+        }
+        return true
     }
 
     /// Re-checks installed coding tools (e.g. after login or app foreground) and auto-enables newly installed agents.
@@ -295,6 +324,8 @@ import Foundation
     }
 
     func stop() {
+        staleSweepTask?.cancel()
+        staleSweepTask = nil
         server.stop()
     }
 
@@ -410,7 +441,10 @@ import Foundation
 
     func handleRawPayload(_ raw: AgentHookRawPayload) {
         guard let host, host.persisted.agentHookConfig.enabled else { return }
-        guard let event = AgentHookNormalizer.normalize(raw) else { return }
+        guard let event = AgentHookNormalizer.normalize(
+            raw,
+            existingSessionTitle: { [weak self] sid in self?.sessions[sid]?.sessionTitle }
+        ) else { return }
 
         let cfg = host.persisted.agentHookConfig
         guard !cfg.disabledAgents.contains(where: { $0.lowercased() == event.agent.rawValue }) else { return }
@@ -426,6 +460,12 @@ import Foundation
         let previousSession = sessions[event.sessionID]
         let resolvedGUIPID = resolveLiveGUIPID(from: resolvedAncestors)
             ?? previousSession?.matchedPID
+        let resolvedSessionTitle = event.sessionTitle.isEmpty
+            ? (previousSession?.sessionTitle ?? "")
+            : event.sessionTitle
+        let resolvedMarkdownBody = event.markdownBody.isEmpty && event.phase != .working
+            ? (previousSession?.markdownBody ?? "")
+            : event.markdownBody
 
         sessions[event.sessionID] = AgentSessionSnapshot(
             id: event.sessionID,
@@ -433,9 +473,11 @@ import Foundation
             sessionID: event.sessionID,
             cwd: event.cwd,
             projectName: event.projectName,
+            sessionTitle: resolvedSessionTitle,
             phase: event.phase,
             headline: event.headline,
             detail: event.detail,
+            markdownBody: resolvedMarkdownBody,
             matchedPinID: nil,
             matchedWindowID: previousSession?.matchedWindowID,
             matchedPID: resolvedGUIPID,
@@ -443,6 +485,7 @@ import Foundation
             updatedAt: now,
             lastAlertAt: event.phase.shouldNotify(notifyOnCompletion: cfg.notifyOnCompletion) ? now : previousSession?.lastAlertAt
         )
+        _ = reconcileStaleWorkingSessions(now: now, notify: false)
         pruneOldSessions()
         onSessionsChanged?()
 
@@ -501,9 +544,11 @@ import Foundation
             sessionID: target.sessionID,
             cwd: target.cwd,
             projectName: target.projectName,
+            sessionTitle: target.sessionTitle,
             phase: .working,
             headline: "已收到手机指令 · 正在执行",
             detail: "来自手机草稿：\(String(text.prefix(160)))",
+            markdownBody: target.markdownBody,
             matchedPinID: target.matchedPinID,
             matchedWindowID: target.matchedWindowID,
             matchedPID: target.matchedPID,
@@ -763,10 +808,13 @@ import Foundation
             )
         }
 
+        let richPinTitle = (!event.projectName.isEmpty && event.projectName != event.agent.displayName)
+            ? "\(event.agent.displayName) · \(event.projectName)"
+            : event.agent.displayName
         let alert = WatchAlertEvent(
             id: obs.id,
             pinID: UUID(),
-            pinTitle: event.projectName.isEmpty ? event.agent.displayName : event.projectName,
+            pinTitle: richPinTitle,
             ruleKind: event.phase == .needsAttention ? .awaitingConfirmation : .idleCompletion,
             severity: severity,
             headline: event.headline,
@@ -780,8 +828,8 @@ import Foundation
             MacSystemNotificationNotifier.shared.postWatchAlert(
                 pinID: alert.pinID,
                 appName: event.agent.displayName,
-                headline: hide ? "有新的 Agent 提醒" : event.agent.displayName,
-                body: hide ? "点击返回原窗口" : String(obs.previewText.prefix(160)),
+                headline: hide ? "有新的 Agent 提醒" : event.headline,
+                body: hide ? "点击返回原窗口" : (event.detail.isEmpty ? event.headline : event.detail),
                 severity: severity,
                 runID: nil,
                 eventID: obs.id
@@ -798,8 +846,9 @@ import Foundation
         host.companionController?.pushAgentHooksFeed()
         host.companionController?.notifyMobileAgentAlert(
             agentName: event.agent.displayName,
+            projectName: event.projectName,
             headline: event.headline,
-            body: obs.previewText,
+            body: event.markdownText,
             timestampMs: UInt64(obs.at.timeIntervalSince1970 * 1000)
         )
     }

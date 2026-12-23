@@ -1,6 +1,9 @@
 package app.dingpin.remote.ui.screens
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -8,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DesktopMac
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
@@ -46,6 +51,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -56,12 +62,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dingpin.remote.core.cloud.MobileAgentHookSession
+import app.dingpin.remote.ui.components.MobileMarkdownContent
 import app.dingpin.remote.ui.theme.BrushedReelTokens
 import app.dingpin.remote.ui.theme.LocalDingPinColors
 import ren.onekb.openuu.OpenUUViewModel
@@ -79,7 +87,9 @@ fun AgentFeedTab(
     val cloud by viewModel.cloudUiState.collectAsState()
     val sessions by viewModel.agentHookSessions.collectAsState()
 
+    val context = LocalContext.current
     var activeReplySession by remember { mutableStateOf<MobileAgentHookSession?>(null) }
+    var viewingFullSession by remember { mutableStateOf<MobileAgentHookSession?>(null) }
     var draftText by remember { mutableStateOf("") }
     var submitOnSend by remember { mutableStateOf(true) }
 
@@ -96,6 +106,7 @@ fun AgentFeedTab(
     }
 
     val attentionCount = sessions.count { it.needsAttention }
+    val runningCount = sessions.count { it.isWorking }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Porcelain Deck top bar — circular hairline buttons, serif title, single terracotta dot
@@ -157,7 +168,11 @@ fun AgentFeedTab(
                             .background(if (attentionCount > 0) metal.signal else colors.emerald, CircleShape)
                     )
                     Text(
-                        if (attentionCount > 0) "$attentionCount 个 Agent 待处理" else "Agent 伴侣在线 · ${sessions.size} 个会话",
+                        when {
+                            attentionCount > 0 -> "$attentionCount 条会话待处理"
+                            runningCount > 0 -> "$runningCount 个会话运行中"
+                            else -> "Agent 伴侣在线 · ${sessions.size} 个会话"
+                        },
                         color = colors.muted,
                         fontSize = 12.5.sp
                     )
@@ -230,6 +245,15 @@ fun AgentFeedTab(
             } else {
                 items(sessions, key = { it.sessionId.ifBlank { "${it.agent}-${it.updatedAtMs}" } }) { session ->
                     val urgent = session.needsAttention
+                    val showProject = session.projectName.isNotBlank() && session.projectName != session.displayAgentName
+                    val fullReply = session.fullReplyMarkdown
+                    val isLongReply = fullReply.length > 260 || fullReply.count { it == '\n' } >= 4
+                    val (chipBg, chipFg) = when (session.phase.lowercase()) {
+                        "needs_attention", "waiting_approval", "waiting_input" -> metal.chipButter to metal.chipButterInk
+                        "failed", "error", "blocked" -> colors.vermilionSoft to metal.signal
+                        "working", "running", "busy" -> metal.chipSage to metal.chipSageInk
+                        else -> metal.chipMist to metal.chipMistInk
+                    }
                     Surface(
                         color = colors.surface,
                         shape = RoundedCornerShape(BrushedReelTokens.cardRadius.dp),
@@ -261,22 +285,26 @@ fun AgentFeedTab(
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                     )
                                 }
-                                Text(
-                                    session.projectName,
-                                    color = colors.ink,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                if (showProject) {
+                                    Text(
+                                        session.projectName,
+                                        color = colors.ink,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else {
+                                    Spacer(Modifier.weight(1f))
+                                }
                                 Surface(
-                                    color = if (urgent) metal.chipButter else metal.chipSage,
+                                    color = chipBg,
                                     shape = CircleShape
                                 ) {
                                     Text(
                                         phaseLabel(session.phase),
-                                        color = if (urgent) metal.chipButterInk else metal.chipSageInk,
+                                        color = chipFg,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
@@ -294,21 +322,36 @@ fun AgentFeedTab(
                                     fontWeight = FontWeight.Normal
                                 )
                             }
-                            if (session.detail.isNotBlank()) {
+                            if (fullReply.isNotBlank()) {
                                 Surface(
                                     color = colors.subtle,
                                     shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(
-                                        session.detail,
-                                        color = colors.muted,
-                                        fontSize = 13.5.sp,
-                                        lineHeight = 20.sp,
-                                        maxLines = 4,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                    MobileMarkdownContent(
+                                        markdown = fullReply,
+                                        colors = colors,
+                                        collapsible = true,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        onCopyCode = { code ->
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("Tally Code", code))
+                                            viewModel.showToast("已复制代码")
+                                        }
                                     )
+                                }
+                                if (isLongReply) {
+                                    TextButton(
+                                        onClick = { viewingFullSession = session },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                    ) {
+                                        Text(
+                                            "查看完整回复",
+                                            color = colors.azure,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
 
@@ -379,7 +422,82 @@ fun AgentFeedTab(
         }
     }
 
+    viewingFullSession?.let { session ->
+        val projectSuffix = if (session.projectName.isNotBlank() && session.projectName != session.displayAgentName) {
+            " · ${session.projectName}"
+        } else {
+            ""
+        }
+        ModalBottomSheet(
+            onDismissRequest = { viewingFullSession = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.surface,
+            contentColor = colors.ink
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "${session.displayAgentName}$projectSuffix · ${phaseLabel(session.phase)}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.muted,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Tally Reply", session.fullReplyMarkdown))
+                        viewModel.showToast("已复制完整回复")
+                    }) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "复制完整回复", tint = colors.ink)
+                    }
+                }
+                if (session.headline.isNotBlank()) {
+                    Text(
+                        session.headline,
+                        fontSize = 18.sp,
+                        fontFamily = FontFamily.Serif,
+                        color = colors.ink
+                    )
+                }
+                Surface(
+                    color = colors.subtle,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp)
+                ) {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
+                        MobileMarkdownContent(
+                            markdown = session.fullReplyMarkdown,
+                            colors = colors,
+                            collapsible = false,
+                            onCopyCode = { code ->
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Tally Code", code))
+                                viewModel.showToast("已复制代码")
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+
     activeReplySession?.let { session ->
+        val projectSuffix = if (session.projectName.isNotBlank() && session.projectName != session.displayAgentName) {
+            " · ${session.projectName}"
+        } else {
+            ""
+        }
         ModalBottomSheet(
             onDismissRequest = { activeReplySession = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -394,7 +512,7 @@ fun AgentFeedTab(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
-                    "${session.displayAgentName} · ${session.projectName}",
+                    "${session.displayAgentName}$projectSuffix",
                     fontSize = 18.sp,
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.Normal,
@@ -402,6 +520,21 @@ fun AgentFeedTab(
                 )
                 if (session.headline.isNotBlank()) {
                     Text(session.headline, fontSize = 13.sp, color = colors.muted, maxLines = 2)
+                }
+                if (session.fullReplyMarkdown.isNotBlank()) {
+                    Surface(
+                        color = colors.subtle,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 150.dp)
+                    ) {
+                        Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
+                            MobileMarkdownContent(
+                                markdown = session.fullReplyMarkdown,
+                                colors = colors,
+                                collapsible = false
+                            )
+                        }
+                    }
                 }
 
                 Row(
@@ -484,9 +617,11 @@ fun AgentFeedTab(
 }
 
 private fun phaseLabel(phase: String): String = when (phase.lowercase()) {
-    "waiting_approval" -> "待批准"
+    "needs_attention", "waiting_approval" -> "待确认"
     "waiting_input" -> "待回复"
+    "failed", "error", "blocked" -> "执行异常"
     "completed", "done" -> "已完成"
-    "error", "blocked" -> "需处理"
+    "working", "running", "busy" -> "运行中"
+    "idle" -> "空闲"
     else -> "运行中"
 }

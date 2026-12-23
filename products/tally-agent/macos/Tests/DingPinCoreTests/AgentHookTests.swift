@@ -920,4 +920,271 @@ struct AgentHookTests {
         )
         #expect(codexResolved == .init(pid: 79851, windowID: nil))
     }
+
+    @Test("Antigravity normalizer prioritizes stdin workspace cwd over hook config directory and extracts session topic")
+    func antigravityWorkspaceCwdAndConfigFiltering() {
+        let withWorkspace = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "antigravity",
+            event: "PreToolUse",
+            rawJSON: #"{"conversationId":"conv-tally","cwd":"/Users/dev/Documents/tally","workspacePaths":["/Users/dev/Documents/tally"],"lastUserInput":"/plan 修复卡片命名","toolCall":{"name":"edit_file"}}"#,
+            cwd: "/Users/dev/.gemini/config",
+            pid: 501
+        ))
+        #expect(withWorkspace?.cwd == "/Users/dev/Documents/tally")
+        #expect(withWorkspace?.projectName == "tally")
+        #expect(withWorkspace?.projectName != "config")
+        #expect(withWorkspace?.sessionTitle == "修复卡片命名")
+        #expect(withWorkspace?.headline.contains("修复卡片命名") == true)
+        #expect(withWorkspace?.headline.contains("正在修改代码") == true)
+
+        let configOnly = AgentHookNormalizer.normalize(AgentHookRawPayload(
+            agent: "antigravity",
+            event: "PreInvocation",
+            rawJSON: #"{"conversationId":"conv-cfg","lastUserInput":"检查配置"}"#,
+            cwd: "/Users/dev/.gemini/config",
+            pid: 502
+        ))
+        #expect(configOnly?.cwd == "")
+        #expect(configOnly?.projectName == "")
+        #expect(configOnly?.projectName != "config")
+        #expect(configOnly?.sessionTitle == "检查配置")
+        #expect(configOnly?.headline.contains("正在思考与执行") == true)
+    }
+
+    @Test("AgentTranscriptReader prefers transcript_full.jsonl, extracts full redacted reply, avoids stale turns, and enforces root boundary")
+    func transcriptReaderFullReplyAndSafety() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tally-transcript-test-\(UUID().uuidString)", isDirectory: true)
+        let outside = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tally-transcript-outside-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: outside)
+        }
+
+        let longBody = "### 修复说明\n\n" + String(repeating: "已完成完整诊断并补充回归测试，支持展开阅读全文。\n", count: 140) + "\nKey: sk-testsecret1234567890"
+        let firstTurn: [String: Any] = [
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "content": "<USER_REQUEST>\n修复 Antigravity 卡片标题与推送全文\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time: 2026-12-23\n</ADDITIONAL_METADATA>"
+        ]
+        let replyTurn: [String: Any] = [
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "content": longBody
+        ]
+        let truncatedReplyTurn: [String: Any] = [
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "content": "truncated-only"
+        ]
+
+        func writeJSONL(_ rows: [[String: Any]], to url: URL) throws {
+            let lines = try rows.map { row -> String in
+                let data = try JSONSerialization.data(withJSONObject: row)
+                return String(decoding: data, as: UTF8.self)
+            }
+            try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+        }
+
+        let compactURL = root.appendingPathComponent("transcript.jsonl")
+        let fullURL = root.appendingPathComponent("transcript_full.jsonl")
+        try writeJSONL([firstTurn, truncatedReplyTurn], to: compactURL)
+        try writeJSONL([firstTurn, replyTurn], to: fullURL)
+
+        let rawJSONData = try JSONSerialization.data(withJSONObject: [
+            "conversationId": "conv-full",
+            "cwd": "/Users/dev/Documents/tally",
+            "transcriptPath": compactURL.path,
+            "terminationReason": "NO_TOOL_CALL",
+            "lastUserInput": "补充完整推送"
+        ])
+        let ev = try #require(AgentHookNormalizer.normalize(
+            AgentHookRawPayload(
+                agent: "antigravity",
+                event: "Stop",
+                rawJSON: String(decoding: rawJSONData, as: UTF8.self),
+                cwd: "/Users/dev/.gemini/config",
+                pid: 601
+            ),
+            transcriptAllowedRoot: root
+        ))
+        #expect(ev.projectName == "tally")
+        #expect(ev.sessionTitle == "修复 Antigravity 卡片标题与推送全文")
+        #expect(ev.markdownBody.count > 3200)
+        #expect(ev.markdownBody.contains("修复说明"))
+        #expect(!ev.markdownBody.contains("truncated-only"))
+        #expect(!ev.markdownBody.contains("sk-testsecret1234567890"))
+        #expect(ev.markdownBody.contains("[REDACTED]"))
+
+        // Newer USER_INPUT after previous PLANNER_RESPONSE must NOT leak stale prior-turn reply.
+        let staleURL = root.appendingPathComponent("stale.jsonl")
+        let newUserTurn: [String: Any] = [
+            "step_index": 2,
+            "type": "USER_INPUT",
+            "content": "<USER_REQUEST>第二轮新问题</USER_REQUEST>"
+        ]
+        try writeJSONL([firstTurn, replyTurn, newUserTurn], to: staleURL)
+        let staleExtract = AgentTranscriptReader.extract(
+            from: staleURL.path,
+            agent: .antigravity,
+            includeLatestReply: true,
+            allowedRoot: root
+        )
+        #expect(staleExtract.firstUserPrompt == "修复 Antigravity 卡片标题与推送全文")
+        #expect(staleExtract.latestUserPrompt == "第二轮新问题")
+        #expect(staleExtract.latestAssistantReply == nil)
+
+        // Outside allowedRoot must be rejected cleanly.
+        let outsideURL = outside.appendingPathComponent("transcript.jsonl")
+        try writeJSONL([firstTurn, replyTurn], to: outsideURL)
+        let rejected = AgentTranscriptReader.extract(
+            from: outsideURL.path,
+            agent: .antigravity,
+            includeLatestReply: true,
+            allowedRoot: root
+        )
+        #expect(rejected == .empty)
+    }
+
+    @Test("markStaleWorkingSessions downgrades only stale working sessions without altering updatedAt")
+    func staleWorkingSessionsDowngrade() {
+        let now = Date(timeIntervalSince1970: 10_000)
+        let staleAt = now.addingTimeInterval(-200)
+        let freshAt = now.addingTimeInterval(-30)
+        let completedAt = now.addingTimeInterval(-500)
+
+        let sessions: [String: AgentSessionSnapshot] = [
+            "stale": AgentSessionSnapshot(
+                id: "stale",
+                agent: .antigravity,
+                sessionID: "stale",
+                cwd: "/work/tally",
+                projectName: "tally",
+                sessionTitle: "修卡片 Bug",
+                phase: .working,
+                headline: "修卡片 Bug · 正在思考与执行",
+                detail: "",
+                updatedAt: staleAt
+            ),
+            "fresh": AgentSessionSnapshot(
+                id: "fresh",
+                agent: .codex,
+                sessionID: "fresh",
+                cwd: "/work/tally",
+                projectName: "tally",
+                sessionTitle: "跑单测",
+                phase: .working,
+                headline: "跑单测 · 正在执行命令：swift test",
+                detail: "",
+                updatedAt: freshAt
+            ),
+            "done": AgentSessionSnapshot(
+                id: "done",
+                agent: .claudeCode,
+                sessionID: "done",
+                cwd: "/work/tally",
+                projectName: "tally",
+                sessionTitle: "文档",
+                phase: .completed,
+                headline: "文档 · 已完成回复",
+                detail: "done",
+                updatedAt: completedAt
+            )
+        ]
+
+        let result = AgentSessionSnapshot.markStaleWorkingSessions(sessions, now: now, timeoutSeconds: 180)
+        #expect(result.changed == true)
+        #expect(result.updated["stale"]?.phase == .idle)
+        #expect(result.updated["stale"]?.headline == "修卡片 Bug · 已暂停或等待中")
+        #expect(result.updated["stale"]?.updatedAt == staleAt)
+        #expect(result.updated["fresh"]?.phase == .working)
+        #expect(result.updated["done"]?.phase == .completed)
+    }
+
+    @Test("WebhookPayloadBuilder delivers full markdownBody across channels while honoring hideDetails")
+    func webhookFullBodyAndPrivacy() throws {
+        let longBody = "### 完成摘要\n" + String(repeating: "第 1 段详细说明包含修改文件与验证结果。\n", count: 16) + "尾部标记_END"
+        let alert = WatchAlertEvent(
+            pinID: UUID(),
+            pinTitle: "Antigravity (反重力) · tally",
+            ruleKind: .idleCompletion,
+            severity: .success,
+            headline: "修复卡片 Bug · 已完成回复",
+            ocrExcerpt: "短摘要",
+            markdownBody: longBody
+        )
+
+        // WeCom sends multiline markdown without wrapping it in inline single backticks.
+        let wecomReq = try #require(WebhookPayloadBuilder.buildRequest(
+            config: WebhookConfig(provider: .wecom, endpointURL: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=k"),
+            alert: alert
+        ))
+        let wecomObj = try #require(try JSONSerialization.jsonObject(with: wecomReq.body) as? [String: Any])
+        let wecomContent = (wecomObj["markdown"] as? [String: Any])?["content"] as? String ?? ""
+        #expect(wecomContent.contains("尾部标记_END"))
+        #expect(!wecomContent.contains("\n\n`### 完成摘要"))
+
+        // Bark sets subtitle and UTF-8-bounded full body.
+        let barkReq = try #require(WebhookPayloadBuilder.buildRequest(
+            config: WebhookConfig(provider: .bark, endpointURL: "https://api.day.app/k"),
+            alert: alert
+        ))
+        let barkObj = try #require(try JSONSerialization.jsonObject(with: barkReq.body) as? [String: Any])
+        #expect(barkObj["subtitle"] as? String == "修复卡片 Bug · 已完成回复")
+        let barkBody = barkObj["body"] as? String ?? ""
+        #expect(barkBody.utf8.count <= 1500)
+        #expect(barkBody.count > 240)
+
+        // Feishu & Telegram include full plain text beyond 240 chars.
+        let feishuReq = try #require(WebhookPayloadBuilder.buildRequest(
+            config: WebhookConfig(provider: .feishu, endpointURL: "https://open.feishu.cn/hook/abc"),
+            alert: alert
+        ))
+        let feishuObj = try #require(try JSONSerialization.jsonObject(with: feishuReq.body) as? [String: Any])
+        let feishuText = (feishuObj["content"] as? [String: Any])?["text"] as? String ?? ""
+        #expect(feishuText.contains("尾部标记_END"))
+
+        let tgReq = try #require(WebhookPayloadBuilder.buildRequest(
+            config: WebhookConfig(provider: .telegram, endpointURL: "https://api.telegram.org/bot123/sendMessage", telegramChatID: "42"),
+            alert: alert
+        ))
+        let tgObj = try #require(try JSONSerialization.jsonObject(with: tgReq.body) as? [String: Any])
+        #expect((tgObj["text"] as? String)?.contains("尾部标记_END") == true)
+
+        // ntfy includes full body.
+        let ntfyReq = try #require(WebhookPayloadBuilder.buildRequest(
+            config: WebhookConfig(provider: .ntfy, endpointURL: "https://ntfy.sh/topic"),
+            alert: alert
+        ))
+        #expect((String(data: ntfyReq.body, encoding: .utf8) ?? "").contains("尾部标记_END"))
+
+        // Generic JSON includes markdown_body.
+        let jsonReq = try #require(WebhookPayloadBuilder.buildRequest(
+            config: WebhookConfig(provider: .genericJSON, endpointURL: "https://example.com/hook"),
+            alert: alert
+        ))
+        let jsonObj = try #require(try JSONSerialization.jsonObject(with: jsonReq.body) as? [String: Any])
+        #expect((jsonObj["markdown_body"] as? String)?.contains("尾部标记_END") == true)
+
+        // hideDetails scrubs markdown_body on EVERY provider.
+        let hiddenJSONReq = try #require(WebhookPayloadBuilder.buildRequest(
+            config: WebhookConfig(provider: .genericJSON, endpointURL: "https://example.com/hook"),
+            alert: alert,
+            hideDetails: true
+        ))
+        let hiddenJSONObj = try #require(try JSONSerialization.jsonObject(with: hiddenJSONReq.body) as? [String: Any])
+        #expect(hiddenJSONObj["markdown_body"] as? String == "")
+        #expect(hiddenJSONObj["ocr_excerpt"] as? String == "")
+        #expect(hiddenJSONObj["headline"] as? String == "有新的关注提醒")
+
+        let hiddenWecomReq = try #require(WebhookPayloadBuilder.buildRequest(
+            config: WebhookConfig(provider: .wecom, endpointURL: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=k"),
+            alert: alert,
+            hideDetails: true
+        ))
+        #expect(!(String(data: hiddenWecomReq.body, encoding: .utf8) ?? "").contains("尾部标记_END"))
+    }
 }

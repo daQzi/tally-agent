@@ -151,15 +151,27 @@ data class MobileAgentHookSession(
     val agent: String = "agent",
     @SerialName("agent_name") val agentName: String = "",
     @SerialName("project_name") val projectName: String = "",
+    @SerialName("session_title") val sessionTitle: String = "",
     val cwd: String = "",
     val phase: String = "running",
     val headline: String = "",
     val detail: String = "",
+    @SerialName("markdown_body") val markdownBody: String = "",
     @SerialName("updated_at_ms") val updatedAtMs: Long = 0L
 ) {
     val displayAgentName: String get() = agentName.ifBlank { agent }
+    val fullReplyMarkdown: String get() = markdownBody.trim().ifEmpty { detail.trim() }
     val needsAttention: Boolean
-        get() = phase.lowercase() in setOf("waiting_approval", "waiting_input", "error", "blocked")
+        get() = phase.lowercase() in setOf(
+            "needs_attention",
+            "failed",
+            "waiting_approval",
+            "waiting_input",
+            "error",
+            "blocked"
+        )
+    val isWorking: Boolean
+        get() = phase.lowercase() in setOf("working", "running", "busy")
 }
 
 @Serializable

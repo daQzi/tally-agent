@@ -8,7 +8,11 @@ public enum AgentHookNormalizer {
         try! NSRegularExpression(pattern: #"(?i)\b(password|passwd|api_key|apikey|token|secret)\s*([:=])\s*\S+"#)
     ]
 
-    public static func normalize(_ raw: AgentHookRawPayload) -> AgentHookEvent? {
+    public static func normalize(
+        _ raw: AgentHookRawPayload,
+        existingSessionTitle: ((String) -> String?)? = nil,
+        transcriptAllowedRoot: URL? = FileManager.default.homeDirectoryForCurrentUser
+    ) -> AgentHookEvent? {
         let agent = AgentKind.fromCLIIdentifier(raw.agent)
         let json = parseJSON(raw.rawJSON)
 
@@ -29,19 +33,39 @@ public enum AgentHookNormalizer {
         let explicitPhase = parseExplicitPhase(raw.phase)
         let phase = explicitPhase ?? inferPhase(agent: agent, event: lowerEvent, json: json)
 
-        let cwd = firstNonEmpty(
-            raw.cwd ?? "",
+        let jsonCwd = firstNonEmpty(
             stringField(json, keys: ["cwd", "workspace_root", "workspace", "project_dir", "workingDirectory"]),
             nestedString(json, path: ["session", "cwd"]),
             nestedString(json, path: ["properties", "cwd"]),
             firstStringElement(json, key: "workspacePaths")
         )
-        let projectName = resolveProjectName(cwd: cwd, title: raw.title, fallbackApp: agent.displayName)
+        let fallbackRawCwd = (raw.cwd ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cwd: String
+        if !jsonCwd.isEmpty {
+            cwd = jsonCwd
+        } else if !fallbackRawCwd.isEmpty && !isHookConfigDirectory(fallbackRawCwd) {
+            cwd = fallbackRawCwd
+        } else {
+            cwd = ""
+        }
+
+        let toolName = firstNonEmpty(
+            nestedString(json, path: ["toolCall", "name"]),
+            nestedString(json, path: ["preToolUse", "toolName"]),
+            stringField(json, keys: ["tool_name", "toolName"])
+        )
+        let rawTitle = firstNonEmpty(
+            raw.title ?? "",
+            stringField(json, keys: ["title", "tool_name", "toolName"]),
+            nestedString(json, path: ["preToolUse", "toolName"]),
+            nestedString(json, path: ["toolCall", "name"])
+        )
+        let projectName = resolveProjectName(cwd: cwd, title: raw.title, toolName: toolName)
 
         let sessionID = firstNonEmpty(
             stringField(json, keys: ["session_id", "sessionId", "conversation_id", "conversationId", "thread_id", "threadId"]),
             nestedString(json, path: ["properties", "sessionID"]),
-            "\(agent.rawValue):\(raw.pid):\(cwd.isEmpty ? projectName : cwd)"
+            "\(agent.rawValue):\(raw.pid):\(cwd.isEmpty ? (projectName.isEmpty ? agent.displayName : projectName) : cwd)"
         )
 
         let command = sanitize(firstNonEmpty(
@@ -55,19 +79,38 @@ public enum AgentHookNormalizer {
             stringField(json, keys: ["command"])
         ), maxLength: 140)
 
-        let rawMessage = firstNonEmpty(
+        let explicitAssistantMessage = firstNonEmpty(
             raw.message ?? "",
-            stringField(json, keys: [
-                "message",
-                "last_assistant_message",
-                "last-assistant-message",
-                "prompt_response",
-                "reason",
-                "error",
-                "summary",
-                "question",
-                "lastUserInput"
+            stringField(json, keys: ["last_assistant_message", "last-assistant-message", "prompt_response"])
+        )
+        let transcriptPath = stringField(json, keys: ["transcriptPath", "transcript_path"])
+        let shouldReadReply = (phase == .completed || phase == .failed || phase == .needsAttention) && explicitAssistantMessage.isEmpty
+        let transcript = transcriptPath.isEmpty
+            ? AgentTranscriptExtract.empty
+            : AgentTranscriptReader.extract(
+                from: transcriptPath,
+                agent: agent,
+                includeLatestReply: shouldReadReply,
+                allowedRoot: transcriptAllowedRoot
+            )
+
+        let sessionTitle = resolveSessionTitle(
+            explicit: stringField(json, keys: [
+                "conversation_title", "conversationTitle",
+                "session_title", "sessionTitle",
+                "thread_title", "threadTitle"
             ]),
+            transcriptFirstPrompt: transcript.firstUserPrompt,
+            existingTitle: existingSessionTitle?(sessionID),
+            fallbackUserInput: stringField(json, keys: ["lastUserInput", "prompt", "user_prompt", "userPrompt"])
+        )
+
+        let explicitReply = firstNonEmpty(
+            explicitAssistantMessage,
+            transcript.latestAssistantReply ?? ""
+        )
+        let explicitNotice = firstNonEmpty(
+            stringField(json, keys: ["message", "reason", "error", "summary", "question"]),
             nestedString(json, path: ["tool_input", "question"]),
             nestedString(json, path: ["toolInput", "question"]),
             nestedString(json, path: ["preToolUse", "parameters", "question"]),
@@ -75,27 +118,44 @@ public enum AgentHookNormalizer {
             nestedString(json, path: ["properties", "error"]),
             nestedString(json, path: ["properties", "message"])
         )
-
-        let rawTitle = firstNonEmpty(
-            raw.title ?? "",
-            stringField(json, keys: ["title", "tool_name", "toolName"]),
-            nestedString(json, path: ["preToolUse", "toolName"]),
-            nestedString(json, path: ["toolCall", "name"])
+        let userInput = firstNonEmpty(
+            stringField(json, keys: ["lastUserInput", "prompt", "user_prompt", "userPrompt"]),
+            transcript.latestUserPrompt ?? ""
         )
+
+        let rawMessage: String
+        switch phase {
+        case .completed:
+            rawMessage = firstNonEmpty(explicitReply, explicitNotice, userInput)
+        case .failed:
+            rawMessage = firstNonEmpty(
+                stringField(json, keys: ["error", "reason"]),
+                nestedString(json, path: ["properties", "error"]),
+                explicitReply,
+                explicitNotice,
+                userInput
+            )
+        case .needsAttention:
+            rawMessage = firstNonEmpty(explicitNotice, explicitReply, userInput)
+        case .working, .idle:
+            rawMessage = firstNonEmpty(explicitNotice, userInput, explicitReply)
+        }
 
         let headline = buildHeadline(
             agent: agent,
             phase: phase,
+            sessionTitle: sessionTitle,
             projectName: projectName,
             rawTitle: rawTitle,
+            toolName: toolName,
             command: command,
             rawEvent: lowerEvent
         )
-        var detail = stripMarkdownForPreview(rawMessage, maxLength: 240)
+        var detail = stripMarkdownForPreview(rawMessage, maxLength: 260)
         if detail.isEmpty, let command, !command.isEmpty {
             detail = "命令：\(command)"
         }
-        var markdownBody = sanitizeMarkdown(rawMessage, maxLength: 3200)
+        var markdownBody = sanitizeMarkdown(rawMessage, maxLength: 12_000)
         if markdownBody.isEmpty, let command, !command.isEmpty {
             markdownBody = "```sh\n\(command)\n```"
         }
@@ -107,6 +167,7 @@ public enum AgentHookNormalizer {
             sessionID: sessionID,
             cwd: cwd,
             projectName: projectName,
+            sessionTitle: sessionTitle,
             headline: headline,
             detail: detail,
             markdownBody: markdownBody,
@@ -221,50 +282,139 @@ public enum AgentHookNormalizer {
         }
     }
 
+    private static let hookConfigDirSuffixes: [String] = [
+        "/.gemini/config",
+        "/.claude",
+        "/.codex",
+        "/.workbuddy",
+        "/.dsh",
+        "/.cursor",
+        "/documents/cline/hooks",
+        "/.config/opencode/plugins",
+        "/.config/opencode",
+        "/.copilot/hooks",
+        "/.copilot",
+        "/.kimi-code",
+        "/.qoder",
+        "/.qwen",
+        "/.iflow",
+        "/.augment",
+        "/.codeium/windsurf",
+        "/.trae",
+        "/.factory",
+        "/.kiro/hooks",
+        "/.kiro"
+    ]
+
+    public static func isHookConfigDirectory(_ path: String) -> Bool {
+        var normalized = path
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\", with: "/")
+            .lowercased()
+        while normalized.count > 1 && normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        guard !normalized.isEmpty else { return false }
+        return hookConfigDirSuffixes.contains { normalized.hasSuffix($0) }
+    }
+
+    private static func isKnownToolName(_ value: String) -> Bool {
+        let lower = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.isEmpty { return false }
+        if lower.hasPrefix("browser_") || lower.hasPrefix("mcp_") { return true }
+        let known: Set<String> = [
+            "run_command", "bash", "shell", "execute_command", "terminal",
+            "edit_file", "write_file", "replace_file_content", "multi_replace_file_content",
+            "write_to_file", "edit", "write", "multiedit",
+            "read_file", "view_file", "grep_search", "find_by_name", "search_web",
+            "read", "grep", "glob", "ls", "list_dir",
+            "ask_question", "request_user_input", "askuserquestion", "ask_followup_question",
+            "invoke_subagent", "send_message", "manage_task", "update_focus", "update_steps"
+        ]
+        return known.contains(lower)
+    }
+
+    private static func humanizedToolAction(toolName: String, command: String?, phase: AgentHookPhase) -> String? {
+        let lower = toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return nil }
+        if lower == "ask_question" || lower == "request_user_input" || lower == "askuserquestion" || lower == "ask_followup_question" {
+            return "等待你回答问题"
+        }
+        if lower == "run_command" || lower == "bash" || lower == "shell" || lower == "execute_command" {
+            if let command, !command.isEmpty {
+                return phase == .needsAttention ? "等待确认：\(command)" : "正在执行命令：\(command)"
+            }
+            return phase == .needsAttention ? "等待确认终端命令" : "正在执行终端命令"
+        }
+        if lower == "edit_file" || lower == "write_file" || lower == "replace_file_content" ||
+            lower == "multi_replace_file_content" || lower == "write_to_file" || lower == "edit" || lower == "write" {
+            return "正在修改代码"
+        }
+        if lower == "read_file" || lower == "view_file" || lower == "grep_search" ||
+            lower == "find_by_name" || lower == "search_web" || lower == "read" || lower == "grep" || lower == "glob" {
+            return "正在查阅代码与资料"
+        }
+        if lower == "invoke_subagent" {
+            return "正在调度子任务"
+        }
+        if lower.hasPrefix("browser_") {
+            return "正在操作浏览器"
+        }
+        return nil
+    }
+
     private static func buildHeadline(
         agent: AgentKind,
         phase: AgentHookPhase,
+        sessionTitle: String,
         projectName: String,
         rawTitle: String,
+        toolName: String,
         command: String?,
         rawEvent: String
     ) -> String {
-        let prefix = projectName.isEmpty ? agent.displayName : projectName
+        let subject = String(firstNonEmpty(sessionTitle, projectName, agent.displayName).prefix(36))
+        let nonToolTitle = (!rawTitle.isEmpty && !isKnownToolName(rawTitle) && rawTitle.caseInsensitiveCompare(toolName) != .orderedSame)
+            ? rawTitle
+            : ""
         let candidate: String
         switch phase {
         case .needsAttention:
             if let command, !command.isEmpty {
-                candidate = "\(prefix) 等待确认：\(command)"
-            } else if rawTitle.lowercased() == "ask_question" || rawTitle.lowercased() == "request_user_input" {
-                candidate = "\(prefix) 等待你回答问题"
-            } else if !rawTitle.isEmpty {
-                candidate = "\(prefix) \(rawTitle)"
+                candidate = "\(subject) · 等待确认：\(command)"
+            } else if let action = humanizedToolAction(toolName: toolName, command: command, phase: phase),
+                      toolName.lowercased().contains("question") || toolName.lowercased().contains("input") {
+                candidate = "\(subject) · \(action)"
+            } else if !nonToolTitle.isEmpty {
+                candidate = "\(subject) · \(nonToolTitle)"
             } else {
-                candidate = "\(prefix) 正在等待你确认"
+                candidate = "\(subject) · 等待你确认"
             }
         case .completed:
-            candidate = rawTitle.isEmpty ? "\(prefix) 已完成本轮任务" : "\(prefix) · \(rawTitle)"
+            candidate = !nonToolTitle.isEmpty ? "\(subject) · \(nonToolTitle)" : "\(subject) · 已完成回复"
         case .failed:
-            if !rawTitle.isEmpty {
-                candidate = "\(prefix) · \(rawTitle)"
-            } else if rawEvent.contains("interrupt") {
-                candidate = "\(prefix) 任务已中断"
+            if rawEvent.contains("interrupt") {
+                candidate = "\(subject) · 任务已中断"
+            } else if !nonToolTitle.isEmpty {
+                candidate = "\(subject) · \(nonToolTitle)"
             } else {
-                candidate = "\(prefix) 执行出错"
+                candidate = "\(subject) · 执行出错"
             }
         case .working:
-            if !rawTitle.isEmpty {
-                candidate = "\(prefix) · \(rawTitle)"
+            if let action = humanizedToolAction(toolName: toolName, command: command, phase: phase) {
+                candidate = "\(subject) · \(action)"
+            } else if !nonToolTitle.isEmpty {
+                candidate = "\(subject) · \(nonToolTitle)"
             } else {
-                candidate = "\(prefix) 正在执行中"
+                candidate = "\(subject) · 正在思考与执行"
             }
         case .idle:
-            candidate = "\(prefix) 当前空闲"
+            candidate = "\(subject) · 当前空闲"
         }
-        return sanitize(candidate, maxLength: 80) ?? prefix
+        return sanitize(candidate, maxLength: 96) ?? subject
     }
 
-    private static func resolveProjectName(cwd: String, title: String?, fallbackApp: String) -> String {
+    private static func resolveProjectName(cwd: String, title: String?, toolName: String) -> String {
         if !cwd.isEmpty {
             let name = URL(fileURLWithPath: cwd).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty, name != "/" {
@@ -273,11 +423,37 @@ public enum AgentHookNormalizer {
         }
         if let title {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
+            if !trimmed.isEmpty,
+               !isKnownToolName(trimmed),
+               trimmed.caseInsensitiveCompare(toolName) != .orderedSame {
                 return String(trimmed.prefix(40))
             }
         }
-        return fallbackApp
+        return ""
+    }
+
+    private static func resolveSessionTitle(
+        explicit: String,
+        transcriptFirstPrompt: String?,
+        existingTitle: String?,
+        fallbackUserInput: String
+    ) -> String {
+        let candidate = firstNonEmpty(
+            explicit,
+            transcriptFirstPrompt ?? "",
+            existingTitle ?? "",
+            fallbackUserInput
+        )
+        guard !candidate.isEmpty else { return "" }
+        var plain = stripMarkdownForPreview(candidate, maxLength: 120)
+        // Drop leading slash command prefix only when followed by descriptive text (e.g. "/plan 修复登录").
+        if plain.hasPrefix("/"), let spaceIdx = plain.firstIndex(of: " ") {
+            let rest = String(plain[plain.index(after: spaceIdx)...]).trimmingCharacters(in: .whitespaces)
+            if !rest.isEmpty {
+                plain = rest
+            }
+        }
+        return sanitize(plain, maxLength: 36) ?? ""
     }
 
     private static let markdownLinkRegex = try! NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)]+)\)"#)
@@ -317,7 +493,65 @@ public enum AgentHookNormalizer {
         return sanitize(joined, maxLength: maxLength) ?? ""
     }
 
-    public static func sanitizeMarkdown(_ input: String, maxLength: Int = 3200) -> String {
+    /// Formats Markdown into readable multiline plain text for system notifications and plain-text webhooks.
+    public static func formatMarkdownForNotification(_ input: String, maxLength: Int = 2400) -> String {
+        let normalized = input
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var cleanedLines: [String] = []
+        cleanedLines.reserveCapacity(24)
+        var lastWasBlank = true
+        for rawLine in normalized.components(separatedBy: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                if !lastWasBlank {
+                    cleanedLines.append("")
+                    lastWasBlank = true
+                }
+                continue
+            }
+            if trimmed.hasPrefix("```") {
+                continue
+            }
+            let fullRange = NSRange(location: 0, length: (trimmed as NSString).length)
+            if tableDividerRegex.firstMatch(in: trimmed, options: [], range: fullRange) != nil {
+                continue
+            }
+            var line = trimmed
+            line = headingPrefixRegex.stringByReplacingMatches(in: line, options: [], range: NSRange(location: 0, length: (line as NSString).length), withTemplate: "")
+            line = quotePrefixRegex.stringByReplacingMatches(in: line, options: [], range: NSRange(location: 0, length: (line as NSString).length), withTemplate: "")
+            line = markdownLinkRegex.stringByReplacingMatches(in: line, options: [], range: NSRange(location: 0, length: (line as NSString).length), withTemplate: "$1")
+            line = line
+                .replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "__", with: "")
+                .replacingOccurrences(of: "~~", with: "")
+                .replacingOccurrences(of: "`", with: "")
+            if line.hasPrefix("|") || line.hasSuffix("|") {
+                line = line.replacingOccurrences(of: "|", with: " ")
+                    .replacingOccurrences(of: #"\s{2,}"#, with: "  ", options: .regularExpression)
+            }
+            let item = line.trimmingCharacters(in: .whitespaces)
+            if !item.isEmpty {
+                cleanedLines.append(item)
+                lastWasBlank = false
+            }
+        }
+        while cleanedLines.last?.isEmpty == true {
+            cleanedLines.removeLast()
+        }
+        var current = redactSecrets(cleanedLines.joined(separator: "\n"))
+        if current.count > maxLength {
+            var cutoff = current.index(current.startIndex, offsetBy: maxLength)
+            if let lastNL = current[..<cutoff].lastIndex(of: "\n"),
+               current.distance(from: lastNL, to: cutoff) < 160 {
+                cutoff = lastNL
+            }
+            current = String(current[..<cutoff]).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        return current
+    }
+
+    public static func sanitizeMarkdown(_ input: String, maxLength: Int = 12_000) -> String {
         let trimmed = input
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")

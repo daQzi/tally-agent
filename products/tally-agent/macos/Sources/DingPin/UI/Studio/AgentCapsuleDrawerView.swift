@@ -9,6 +9,7 @@ struct AgentCapsuleDrawerView: View {
     let collapse: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var expandedSessionIDs: Set<String> = []
 
     private var paper: BrushedReelTokens.Palette {
         ThemeManager.shared.effectiveIsDark(systemScheme: colorScheme)
@@ -128,9 +129,9 @@ struct AgentCapsuleDrawerView: View {
 
     private var headerTitle: String {
         let count = max(urgentSessions.count, unpinnedAlerts.count)
-        if count > 0 { return "有 \(count) 件事等你处理" }
+        if count > 0 { return "有 \(count) 条会话等你处理" }
         let running = sessions.filter { $0.phase == .working }.count
-        if running > 0 { return "\(running) 个 Agent 正在运行" }
+        if running > 0 { return "\(running) 个会话正在运行" }
         return "Tally 灵动胶囊"
     }
 
@@ -154,6 +155,16 @@ struct AgentCapsuleDrawerView: View {
 
     private func sessionRow(_ session: AgentSessionSnapshot) -> some View {
         let urgent = session.phase == .needsAttention || session.phase == .failed
+        let showProject = !session.projectName.isEmpty && session.projectName != session.agent.displayName
+        let fullText = session.effectiveMarkdown
+        let isLong = fullText.count > 140 || fullText.contains("\n")
+        let isExpanded = expandedSessionIDs.contains(session.sessionID)
+        let phaseColors: (bg: Color, fg: Color) = switch session.phase {
+        case .needsAttention: (paper.chipButter, paper.chipButterInk)
+        case .failed: (paper.signal.opacity(0.14), paper.signal)
+        case .working: (paper.chipSage, paper.chipSageInk)
+        case .completed, .idle: (paper.chipMist, paper.chipMistInk)
+        }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(session.agent.displayName)
@@ -162,12 +173,18 @@ struct AgentCapsuleDrawerView: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2.5)
                     .background(urgent ? paper.chipButter : paper.chipMist, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                if !session.projectName.isEmpty {
+                if showProject {
                     Text(session.projectName)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(paper.secondary)
                         .lineLimit(1)
                 }
+                Text(session.phase.badgeText)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(phaseColors.fg)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(phaseColors.bg, in: Capsule())
                 Spacer()
                 Text(session.updatedAt, style: .relative)
                     .font(.system(size: 11).monospacedDigit())
@@ -181,11 +198,29 @@ struct AgentCapsuleDrawerView: View {
                     .lineLimit(2)
             }
 
-            if !session.detail.isEmpty {
-                Text(session.detail)
+            if !fullText.isEmpty {
+                let displayedBody = isExpanded
+                    ? AgentHookNormalizer.formatMarkdownForNotification(fullText, maxLength: 6000)
+                    : (session.detail.isEmpty ? AgentHookNormalizer.stripMarkdownForPreview(fullText, maxLength: 260) : session.detail)
+                Text(displayedBody)
                     .font(.system(size: 12))
                     .foregroundStyle(paper.secondary)
-                    .lineLimit(2)
+                    .lineLimit(isExpanded ? nil : 2)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if isLong {
+                    Button(isExpanded ? "收起" : "查看完整回复") {
+                        if isExpanded {
+                            expandedSessionIDs.remove(session.sessionID)
+                        } else {
+                            expandedSessionIDs.insert(session.sessionID)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(paper.ink)
+                }
             }
 
             HStack(spacing: 8) {
@@ -239,9 +274,11 @@ struct AgentCapsuleDrawerView: View {
             sessionID: session.sessionID,
             cwd: session.cwd,
             projectName: session.projectName,
+            sessionTitle: session.sessionTitle,
             phase: .completed,
             headline: session.headline,
             detail: session.detail,
+            markdownBody: session.markdownBody,
             matchedPinID: session.matchedPinID,
             matchedWindowID: session.matchedWindowID,
             matchedPID: session.matchedPID,

@@ -90,9 +90,38 @@ class CloudAccountUnitTest {
     @Test
     fun agentSessionAttentionAndTeleprompterDefaults() {
         val waiting = MobileAgentHookSession(sessionId = "s1", agent = "claude", phase = "waiting_approval")
+        val needsAttn = MobileAgentHookSession(sessionId = "s1b", agent = "antigravity", phase = "needs_attention")
+        val failed = MobileAgentHookSession(sessionId = "s1c", agent = "codex", phase = "failed")
+        val waitingInput = MobileAgentHookSession(sessionId = "s1d", agent = "claude", phase = "waiting_input")
+        val error = MobileAgentHookSession(sessionId = "s1e", agent = "claude", phase = "error")
+        val blocked = MobileAgentHookSession(sessionId = "s1f", agent = "claude", phase = "blocked")
         val running = MobileAgentHookSession(sessionId = "s2", agent = "codex", phase = "running")
+        val working = MobileAgentHookSession(sessionId = "s2b", agent = "antigravity", phase = "working")
+        val completed = MobileAgentHookSession(sessionId = "s3", agent = "antigravity", phase = "completed")
+        val idle = MobileAgentHookSession(sessionId = "s4", agent = "antigravity", phase = "idle")
+
         assertTrue(waiting.needsAttention)
+        assertTrue(needsAttn.needsAttention)
+        assertTrue(failed.needsAttention)
+        assertTrue(waitingInput.needsAttention)
+        assertTrue(error.needsAttention)
+        assertTrue(blocked.needsAttention)
         assertFalse(running.needsAttention)
+        assertFalse(working.needsAttention)
+        assertFalse(completed.needsAttention)
+        assertFalse(idle.needsAttention)
+        assertTrue(working.isWorking)
+        assertTrue(running.isWorking)
+        assertFalse(completed.isWorking)
+
+        val decoded = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(
+            MobileAgentHookSession.serializer(),
+            """{"session_id":"c1","agent":"antigravity","agent_name":"Antigravity","project_name":"tally","session_title":"修复卡片","phase":"completed","headline":"修复卡片 · 已完成回复","detail":"短摘要","markdown_body":"## 完整回复\n全部内容","updated_at_ms":12345}"""
+        )
+        assertEquals("修复卡片", decoded.sessionTitle)
+        assertEquals("## 完整回复\n全部内容", decoded.markdownBody)
+        assertEquals("## 完整回复\n全部内容", decoded.fullReplyMarkdown)
+        assertEquals("短摘要", MobileAgentHookSession(sessionId = "c2", detail = "短摘要", markdownBody = "  ").fullReplyMarkdown)
 
         val proEnt = EntitlementPayload(plan = "pro", planStatus = "active")
         assertTrue(proEnt.isPro)
@@ -256,5 +285,153 @@ class CloudAccountUnitTest {
         assertTrue(app.dingpin.remote.ui.screens.isPeerInDeviceBook(sameByCode, book))
         assertTrue(app.dingpin.remote.ui.screens.isPeerInDeviceBook(sameByDeviceId, book))
         assertFalse(app.dingpin.remote.ui.screens.isPeerInDeviceBook(unboundPeer, book))
+    }
+
+    @Test
+    fun cloudErrorClassificationAndProRelayRequiresProGuard() {
+        assertEquals(
+            ren.onekb.openuu.CloudConnectFailure.HOST_OFFLINE,
+            ren.onekb.openuu.ConnectionFailurePolicy.classifyCloudError(
+                httpCode = 409,
+                responseBody = """{"code":"host_offline","message":"host is offline"}""",
+                matchedHostOnline = true,
+                isRelayLease = false
+            )
+        )
+        assertEquals(
+            ren.onekb.openuu.CloudConnectFailure.HOST_OFFLINE,
+            ren.onekb.openuu.ConnectionFailurePolicy.classifyCloudError(
+                httpCode = 404,
+                responseBody = """{"detail":{"error":"not_found"}}""",
+                matchedHostOnline = false,
+                isRelayLease = false
+            )
+        )
+        assertEquals(
+            ren.onekb.openuu.CloudConnectFailure.HOST_FROZEN,
+            ren.onekb.openuu.ConnectionFailurePolicy.classifyCloudError(
+                httpCode = 403,
+                responseBody = """{"code":"host_quota_exceeded"}""",
+                matchedHostOnline = true,
+                isRelayLease = false
+            )
+        )
+        assertEquals(
+            ren.onekb.openuu.CloudConnectFailure.RELAY_LEASE_FAILED,
+            ren.onekb.openuu.ConnectionFailurePolicy.classifyCloudError(
+                httpCode = 503,
+                responseBody = """{"code":"relay_pool_busy"}""",
+                matchedHostOnline = true,
+                isRelayLease = true
+            )
+        )
+        assertEquals(
+            ren.onekb.openuu.CloudConnectFailure.SESSION_FAILED,
+            ren.onekb.openuu.ConnectionFailurePolicy.classifyCloudError(
+                httpCode = 500,
+                responseBody = """{"code":"internal_error"}""",
+                matchedHostOnline = true,
+                isRelayLease = false
+            )
+        )
+
+        val reason = "relay_requires_pro|local_nat=cone|remote_nat=cone"
+        val freeOnline = ren.onekb.openuu.ConnectionFailurePolicy.resolveRelayRequiresPro(
+            rawReason = reason,
+            isAlreadyPro = false,
+            cloudFailure = ren.onekb.openuu.CloudConnectFailure.NONE,
+            probeOnline = true,
+            deviceId = "d1",
+            targetLabel = "Mac"
+        )
+        assertTrue(freeOnline is ren.onekb.openuu.RelayRequiresProResolution.ShowProUpgrade)
+
+        val freeOffline = ren.onekb.openuu.ConnectionFailurePolicy.resolveRelayRequiresPro(
+            rawReason = reason,
+            isAlreadyPro = false,
+            cloudFailure = ren.onekb.openuu.CloudConnectFailure.HOST_OFFLINE,
+            probeOnline = false,
+            deviceId = "d1",
+            targetLabel = "Mac"
+        )
+        assertEquals(
+            ren.onekb.openuu.RelayRequiresProResolution.ShowError("conn.error_host_offline", markHostOffline = true),
+            freeOffline
+        )
+
+        val proOfflineCloud = ren.onekb.openuu.ConnectionFailurePolicy.resolveRelayRequiresPro(
+            rawReason = reason,
+            isAlreadyPro = true,
+            cloudFailure = ren.onekb.openuu.CloudConnectFailure.HOST_OFFLINE,
+            probeOnline = true,
+            deviceId = "d1",
+            targetLabel = "Mac"
+        )
+        assertEquals(
+            ren.onekb.openuu.RelayRequiresProResolution.ShowError("conn.error_host_offline", markHostOffline = true),
+            proOfflineCloud
+        )
+
+        val proOfflineProbe = ren.onekb.openuu.ConnectionFailurePolicy.resolveRelayRequiresPro(
+            rawReason = reason,
+            isAlreadyPro = true,
+            cloudFailure = ren.onekb.openuu.CloudConnectFailure.NONE,
+            probeOnline = false,
+            deviceId = "d1",
+            targetLabel = "Mac"
+        )
+        assertEquals(
+            ren.onekb.openuu.RelayRequiresProResolution.ShowError("conn.error_host_offline", markHostOffline = true),
+            proOfflineProbe
+        )
+
+        val proLeaseFailed = ren.onekb.openuu.ConnectionFailurePolicy.resolveRelayRequiresPro(
+            rawReason = reason,
+            isAlreadyPro = true,
+            cloudFailure = ren.onekb.openuu.CloudConnectFailure.RELAY_LEASE_FAILED,
+            probeOnline = true,
+            deviceId = "d1",
+            targetLabel = "Mac"
+        )
+        assertEquals(
+            ren.onekb.openuu.RelayRequiresProResolution.ShowError("conn.error_pro_relay_unavailable", markHostOffline = false),
+            proLeaseFailed
+        )
+
+        val proProgress = ren.onekb.openuu.ConnectionProgressState(targetLabel = "Mac")
+            .applyProgressLine("progress|stage=relay|state=requires_pro|local_nat=cone|remote_nat=cone", isAlreadyPro = true)
+        assertEquals(ren.onekb.openuu.ConnectionStageState.FAILED, proProgress.relay)
+
+        val freeProgress = ren.onekb.openuu.ConnectionProgressState(targetLabel = "Mac")
+            .applyProgressLine("progress|stage=relay|state=requires_pro|local_nat=cone|remote_nat=cone", isAlreadyPro = false)
+        assertEquals(ren.onekb.openuu.ConnectionStageState.REQUIRES_PRO, freeProgress.relay)
+
+        assertEquals(
+            "conn.error_host_offline",
+            ren.onekb.openuu.ConnectionFailurePolicy.classifyConnectionFailureKey(
+                reason = "host_offline",
+                cloudFailure = ren.onekb.openuu.CloudConnectFailure.NONE,
+                hasSavedPin = false,
+                isLanPairing = false
+            )
+        )
+        assertEquals(
+            "conn.error_host_offline",
+            ren.onekb.openuu.ConnectionFailurePolicy.classifyConnectionFailureKey(
+                reason = "设备代码不存在或访问密码错误",
+                cloudFailure = ren.onekb.openuu.CloudConnectFailure.HOST_OFFLINE,
+                hasSavedPin = false,
+                isLanPairing = false
+            )
+        )
+        assertEquals(
+            "home.error_bad_code_or_pin",
+            ren.onekb.openuu.ConnectionFailurePolicy.classifyConnectionFailureKey(
+                reason = "invalid pin",
+                cloudFailure = ren.onekb.openuu.CloudConnectFailure.HOST_OFFLINE,
+                hasSavedPin = true,
+                isLanPairing = false
+            )
+        )
     }
 }

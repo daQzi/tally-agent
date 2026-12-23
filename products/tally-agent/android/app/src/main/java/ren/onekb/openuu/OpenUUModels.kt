@@ -1151,6 +1151,118 @@ enum class ConnectionStageState {
     }
 }
 
+enum class CloudConnectFailure {
+    NONE,
+    HOST_OFFLINE,
+    HOST_FROZEN,
+    RELAY_LEASE_FAILED,
+    SESSION_FAILED
+}
+
+sealed interface RelayRequiresProResolution {
+    data class ShowProUpgrade(val prompt: RelayProPromptState) : RelayRequiresProResolution
+    data class ShowError(val reasonKey: String, val markHostOffline: Boolean) : RelayRequiresProResolution
+}
+
+object ConnectionFailurePolicy {
+    private val jsonParser = Json { ignoreUnknownKeys = true }
+
+    fun classifyCloudError(
+        httpCode: Int,
+        responseBody: String,
+        matchedHostOnline: Boolean,
+        isRelayLease: Boolean
+    ): CloudConnectFailure {
+        val signal = extractErrorSignal(responseBody)
+        if ("host_offline" in signal ||
+            "device_offline" in signal ||
+            "not_online" in signal ||
+            "offline" in signal ||
+            (!matchedHostOnline && httpCode in setOf(404, 409, 410, 422, 503))
+        ) {
+            return CloudConnectFailure.HOST_OFFLINE
+        }
+        if ("frozen" in signal || "suspended" in signal || "quota" in signal) {
+            return CloudConnectFailure.HOST_FROZEN
+        }
+        return if (isRelayLease) CloudConnectFailure.RELAY_LEASE_FAILED else CloudConnectFailure.SESSION_FAILED
+    }
+
+    private fun extractErrorSignal(responseBody: String): String {
+        val trimmed = responseBody.trim()
+        if (trimmed.isEmpty()) return ""
+        val parts = mutableListOf<String>()
+        runCatching {
+            val root = jsonParser.parseToJsonElement(trimmed) as? kotlinx.serialization.json.JsonObject
+            if (root != null) {
+                for (key in listOf("code", "error", "message")) {
+                    val prim = root[key] as? kotlinx.serialization.json.JsonPrimitive
+                    if (prim != null && prim.isString) parts.add(prim.content)
+                }
+                val detail = root["detail"]
+                when (detail) {
+                    is kotlinx.serialization.json.JsonPrimitive -> if (detail.isString) parts.add(detail.content)
+                    is kotlinx.serialization.json.JsonObject -> {
+                        for (key in listOf("code", "error", "message")) {
+                            val prim = detail[key] as? kotlinx.serialization.json.JsonPrimitive
+                            if (prim != null && prim.isString) parts.add(prim.content)
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        return if (parts.isNotEmpty()) parts.joinToString(" ").lowercase() else trimmed.lowercase()
+    }
+
+    fun resolveRelayRequiresPro(
+        rawReason: String,
+        isAlreadyPro: Boolean,
+        cloudFailure: CloudConnectFailure,
+        probeOnline: Boolean?,
+        deviceId: String,
+        targetLabel: String
+    ): RelayRequiresProResolution? {
+        val prompt = RelayProPromptState.parseFromFailureReason(
+            rawReason = rawReason,
+            deviceId = deviceId,
+            targetLabel = targetLabel
+        ) ?: return null
+        if (!isAlreadyPro && cloudFailure != CloudConnectFailure.HOST_OFFLINE) {
+            return RelayRequiresProResolution.ShowProUpgrade(prompt)
+        }
+        if (cloudFailure == CloudConnectFailure.HOST_OFFLINE || probeOnline == false) {
+            return RelayRequiresProResolution.ShowError("conn.error_host_offline", markHostOffline = true)
+        }
+        return RelayRequiresProResolution.ShowError("conn.error_pro_relay_unavailable", markHostOffline = false)
+    }
+
+    fun classifyConnectionFailureKey(
+        reason: String,
+        cloudFailure: CloudConnectFailure = CloudConnectFailure.NONE,
+        hasSavedPin: Boolean = false,
+        isLanPairing: Boolean = false
+    ): String {
+        val text = reason.lowercase()
+        val isAuthOrCodeError = "设备代码不存在或访问密码错误" in reason ||
+            "invalid pin" in text ||
+            "wrong pin" in text
+        return when {
+            "host_offline" in text -> "conn.error_host_offline"
+            "tailscale unavailable" in text -> "connection.tailscale_enable_phone"
+            "invalid tailscale address" in text -> "connection.tailscale_invalid"
+            "select tailscale" in text -> "connection.select_tailscale"
+            "尝试次数过多" in reason || "too many attempts" in text || "rate limit" in text ->
+                "home.error_rate_limited"
+            isAuthOrCodeError && cloudFailure == CloudConnectFailure.HOST_OFFLINE && !hasSavedPin ->
+                "conn.error_host_offline"
+            isAuthOrCodeError -> "home.error_bad_code_or_pin"
+            isLanPairing -> "pair.lan_failed"
+            else -> "pair.connection_failed"
+        }
+    }
+}
+
 data class ConnectionProgressState(
     val targetLabel: String = "",
     val resolve: ConnectionStageState = ConnectionStageState.PENDING,
@@ -1161,10 +1273,15 @@ data class ConnectionProgressState(
     val remoteNat: String = "",
     val detail: String = ""
 ) {
-    fun applyProgressLine(raw: String): ConnectionProgressState {
+    fun applyProgressLine(raw: String, isAlreadyPro: Boolean = false): ConnectionProgressState {
         val fields = parsePipeFields(raw.removePrefix("progress|"))
         val stage = fields["stage"]?.lowercase().orEmpty()
-        val state = ConnectionStageState.fromWire(fields["state"].orEmpty())
+        val parsedState = ConnectionStageState.fromWire(fields["state"].orEmpty())
+        val state = if (stage == "relay" && parsedState == ConnectionStageState.REQUIRES_PRO && isAlreadyPro) {
+            ConnectionStageState.FAILED
+        } else {
+            parsedState
+        }
         val nextLocalNat = fields["local_nat"]?.takeIf { it.isNotBlank() } ?: localNat
         val nextRemoteNat = fields["remote_nat"]?.takeIf { it.isNotBlank() } ?: remoteNat
         val nextDetail = fields["detail"]?.takeIf { it.isNotBlank() } ?: detail

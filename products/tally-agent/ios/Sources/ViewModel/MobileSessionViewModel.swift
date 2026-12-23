@@ -44,6 +44,7 @@ public final class MobileSessionViewModel {
     public var showsPairingPinPrompt = false
     public var connectionProgress: ConnectionProgressState?
     public var relayProPrompt: RelayProPromptState?
+    private var lastCloudConnectFailure: CloudConnectFailureKind = .none
     public var hostName: String = ""
     public var linkQuality = LinkQualityState()
     public var discoveredPeers: [DiscoveredPeerModel] = []
@@ -52,7 +53,7 @@ public final class MobileSessionViewModel {
     private(set) var otherUnread: [String: Int] = [:]
     public var probeResults: [String: DeviceProbeResultModel] = [:]
     public private(set) var directOnlyNoRelay = false
-    public var autoReconnectLastHost: Bool = true
+    public var autoReconnectLastHost: Bool = false
     public var appearanceMode: AppAppearanceMode = .system
     public var updateChannel: UpdateChannel = .stable
     public var updateState: MobileUpdateCheckState = .idle
@@ -139,6 +140,9 @@ public final class MobileSessionViewModel {
     private let bookStore = DeviceBookStore()
     private var bridge: DingPinTransportBridge?
     private var discoveryTask: Task<Void, Never>?
+    private var peerReprobeTask: Task<Void, Never>?
+    private var lobbyMonitorTask: Task<Void, Never>?
+    private var lastPeerSignature: String = ""
     private var sceneIsForeground = false
     private var snapshotPollTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
@@ -181,6 +185,7 @@ public final class MobileSessionViewModel {
     private(set) var supportsVirtualDisplay = true
     private(set) var lastWatchSync: Date?
     private var notifiedEvents: [String] = []
+    private var seenNotificationKeys: [String] = []
     private var awaitingAlerts: [RemoteWatchAlertPush] = []
 
     private func stillUnread(_ push: RemoteWatchAlertPush) -> Bool {
@@ -341,26 +346,66 @@ public final class MobileSessionViewModel {
     }
 
     public func refreshDiscovery() {
-        guard sceneIsForeground, route == .pairing, discoveryTask == nil, let bridge else { return }
+        guard sceneIsForeground, route == .pairing, !connectionPhase.isConnected, !connectionPhase.isConnecting, let bridge else { return }
         refreshTailscaleState()
-        discoveredPeers = []
+        if lobbyMonitorTask == nil {
+            lobbyMonitorTask = Task { @MainActor [weak self] in
+                while let self, !Task.isCancelled, self.sceneIsForeground, self.route == .pairing,
+                      !self.connectionPhase.isConnected, !self.connectionPhase.isConnecting {
+                    try? await Task.sleep(for: .seconds(10))
+                    guard !Task.isCancelled, self.sceneIsForeground, self.route == .pairing,
+                          !self.connectionPhase.isConnected, !self.connectionPhase.isConnecting else { break }
+                    self.refreshTailscaleState()
+                    self.probeSavedDevicesOnline()
+                }
+                self?.lobbyMonitorTask = nil
+            }
+        }
+        if discoveryTask != nil {
+            updateDiscoveredPeers(bridge.listPeers())
+            return
+        }
         guard bridge.startDiscovery() else { return }
         isDiscoveringNearby = true
         discoveryTask = Task { @MainActor [weak self] in
-            for _ in 0..<5 {
-                try? await Task.sleep(for: .seconds(1))
-                guard let self, !Task.isCancelled, let peers = self.bridge?.listPeers() else { return }
-                self.discoveredPeers = peers.filter { !$0.addresses.isEmpty }.sorted {
-                    let order = $0.device_name.localizedStandardCompare($1.device_name)
-                    return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
-                }
+            var tick = 0
+            while let self, !Task.isCancelled, self.sceneIsForeground, self.route == .pairing,
+                  !self.connectionPhase.isConnected, !self.connectionPhase.isConnecting {
+                try? await Task.sleep(for: .seconds(tick < 3 ? 1 : 2))
+                tick += 1
+                guard !Task.isCancelled, let peers = self.bridge?.listPeers() else { return }
+                self.updateDiscoveredPeers(peers)
             }
             self?.discoveryTask = nil
-            self?.finishNearbyDiscovery()
+        }
+    }
+
+    private func updateDiscoveredPeers(_ peers: [DiscoveredPeerModel]) {
+        let sorted = peers.filter { !$0.addresses.isEmpty }.sorted {
+            let order = $0.device_name.localizedStandardCompare($1.device_name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+        discoveredPeers = sorted
+        let signature = sorted.map { "\($0.device_id)|\($0.primaryAddress)|\($0.port)|\($0.endpoint_id ?? "")" }.joined(separator: ";")
+        if signature != lastPeerSignature {
+            lastPeerSignature = signature
+            if sceneIsForeground, route == .pairing, case .idle = connectionPhase, !savedDevices.isEmpty {
+                peerReprobeTask?.cancel()
+                peerReprobeTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard let self, !Task.isCancelled, self.sceneIsForeground, self.route == .pairing,
+                          case .idle = self.connectionPhase else { return }
+                    self.probeSavedDevicesOnline()
+                }
+            }
         }
     }
 
     private func finishNearbyDiscovery() {
+        peerReprobeTask?.cancel()
+        peerReprobeTask = nil
+        lobbyMonitorTask?.cancel()
+        lobbyMonitorTask = nil
         discoveryTask?.cancel()
         discoveryTask = nil
         guard isDiscoveringNearby else { return }
@@ -372,15 +417,44 @@ public final class MobileSessionViewModel {
         guard !savedDevices.isEmpty else { return }
         probeGeneration += 1
         let generation = probeGeneration
-        let queries = savedDevices.filter { !$0.connectionTarget.isEmpty }.map {
-            DeviceProbeQueryModel(
-                id: $0.id,
-                target: $0.connectionTarget,
-                pin: $0.savedPin,
-                port: $0.port,
-                mode: $0.connectionMode,
-                peer_hint: $0.peerHint,
-                cert_fingerprint: $0.certFingerprint ?? ""
+        let trusted = bridge?.getIdentitySnapshot()?.trusted_peers ?? []
+        let queries = savedDevices.filter { !$0.connectionTarget.isEmpty }.map { entry -> DeviceProbeQueryModel in
+            let trustedMatch = trusted.first { tp in
+                (entry.resolvedEndpointId.count == 64 && tp.endpoint_id.caseInsensitiveCompare(entry.resolvedEndpointId) == .orderedSame) ||
+                    (!entry.remoteDeviceId.isEmpty && tp.device_id == entry.remoteDeviceId) ||
+                    (entry.deviceCode.count == 9 && tp.device_code == entry.deviceCode)
+            }
+            let endpointId = entry.resolvedEndpointId.count == 64
+                ? entry.resolvedEndpointId
+                : (trustedMatch?.endpoint_id ?? "")
+            let fingerprint = {
+                let raw = (entry.certFingerprint ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if raw.count == 64 { return raw }
+                let tfp = (trustedMatch?.cert_fingerprint ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return tfp.count == 64 ? tfp : ""
+            }()
+            let matchedPeer: DiscoveredPeerModel? = entry.connectionMode == .tailscale ? nil : discoveredPeers.first { peer in
+                (endpointId.count == 64 && (peer.endpoint_id ?? "").caseInsensitiveCompare(endpointId) == .orderedSame) ||
+                    (!entry.remoteDeviceId.isEmpty && peer.device_id == entry.remoteDeviceId) ||
+                    (entry.deviceCode.count == 9 && (peer.device_code ?? "") == entry.deviceCode)
+            }
+            let lanAddress = matchedPeer?.primaryAddress ?? (
+                entry.connectionMode != .tailscale && fingerprint.count == 64
+                    ? (entry.lanAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    : ""
+            )
+            let lanPort = matchedPeer.map { Int($0.port) } ?? (lanAddress.isEmpty ? 0 : entry.port)
+            return DeviceProbeQueryModel(
+                id: entry.id,
+                target: entry.connectionTarget,
+                pin: entry.savedPin,
+                port: entry.port,
+                mode: entry.connectionMode,
+                peer_hint: entry.peerHint,
+                cert_fingerprint: fingerprint,
+                endpoint_id: endpointId,
+                lan_address: lanAddress,
+                lan_port: lanPort
             )
         }
         guard !queries.isEmpty else { return }
@@ -780,6 +854,7 @@ public final class MobileSessionViewModel {
         }
         connectionProgress = ConnectionProgressState(targetLabel: entry.displayAlias)
         relayProPrompt = nil
+        lastCloudConnectFailure = .none
         connectionPhase = .connecting
         finishNearbyDiscovery()
         let shouldUseCloudSession = cloudAccount.isLoggedIn && (entry.connectionMode == .dingpin || entry.savedPin.isEmpty)
@@ -795,6 +870,7 @@ public final class MobileSessionViewModel {
                     endpointID: entry.resolvedEndpointId
                 )
                 guard case .connecting = self.connectionPhase, self.pendingConnection?.id == entry.id else { return }
+                self.lastCloudConnectFailure = cloudAuth.failure
                 var connectEntry = entry
                 if connectEntry.savedPin.isEmpty && !cloudAuth.grantToken.isEmpty {
                     connectEntry.savedPin = cloudAuth.grantToken
@@ -862,6 +938,7 @@ public final class MobileSessionViewModel {
         showsPairingPinPrompt = false
         connectionProgress = nil
         relayProPrompt = nil
+        lastCloudConnectFailure = .none
         pendingConnection = nil
         let wasConnected = connectionPhase.isConnected
         snapshotPollTask?.cancel()
@@ -1207,7 +1284,11 @@ public final class MobileSessionViewModel {
             self.probeSavedDevicesOnline()
         }
         cloudAccount.onNetworkConfigUpdated = { [weak self] coordURL, directDomains in
-            _ = self?.bridge?.setRuntimeNetworkConfig(coordURL: coordURL, directDomains: directDomains)
+            guard let self else { return }
+            _ = self.bridge?.setRuntimeNetworkConfig(coordURL: coordURL, directDomains: directDomains)
+            if !coordURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && self.route == .pairing {
+                self.probeSavedDevicesOnline()
+            }
         }
         cloudAccount.onSessionCleared = { [weak self] in
             _ = self?.bridge?.setRuntimeRelayAuth(nil, clearAll: true)
@@ -2130,10 +2211,25 @@ public final class MobileSessionViewModel {
         }
     }
 
+    private var isAlreadyProAccount: Bool {
+        cloudAccount.isPro || cloudAccount.entitlement.features.proRelay
+    }
+
+    private func markPendingHostOffline() {
+        guard let entry = pendingConnection, !entry.id.isEmpty else { return }
+        let existing = probeResults[entry.id]
+        probeResults[entry.id] = DeviceProbeResultModel(
+            id: entry.id,
+            online: false,
+            via: "offline",
+            remote_name: existing?.remote_name ?? ""
+        )
+    }
+
     private func handleStatusUpdate(_ raw: String) {
         if raw.hasPrefix("progress|") {
             let base = connectionProgress ?? ConnectionProgressState(targetLabel: pendingConnection?.displayAlias ?? "")
-            connectionProgress = base.applyingProgressLine(raw)
+            connectionProgress = base.applyingProgressLine(raw, isAlreadyPro: isAlreadyProAccount)
         } else if raw.hasPrefix("connected to host:") {
             guard connectionPhase.isConnecting else { return }
             let actualHost = raw.dropFirst("connected to host:".count)
@@ -2142,6 +2238,7 @@ public final class MobileSessionViewModel {
                 .replacingOccurrences(of: "openuu", with: "Tally", options: .caseInsensitive)
             hostName = resolvedAlias
             hevcFailedThisSession = false
+            lastCloudConnectFailure = .none
             connectionProgress = nil
             relayProPrompt = nil
             connectionPhase = .connected(resolvedAlias)
@@ -2181,46 +2278,50 @@ public final class MobileSessionViewModel {
         } else if raw.hasPrefix("connect failed:") {
             guard connectionPhase.isConnecting else { return }
             let rawReason = String(raw.dropFirst("connect failed:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if let prompt = RelayProPromptState.parse(
-                fromFailureReason: rawReason,
+            let probeOnline = pendingConnection.flatMap { probeResults[$0.id]?.online }
+            if let resolution = ConnectionFailurePolicy.resolveRelayRequiresPro(
+                rawReason: rawReason,
+                isAlreadyPro: isAlreadyProAccount,
+                cloudFailure: lastCloudConnectFailure,
+                probeOnline: probeOnline,
                 deviceID: pendingConnection?.id ?? "",
                 targetLabel: pendingConnection?.displayAlias ?? ""
             ) {
-                relayProPrompt = prompt
-                var nextProgress = connectionProgress ?? ConnectionProgressState(targetLabel: prompt.targetLabel)
-                nextProgress.relay = .requiresPro
-                if !prompt.localNat.isEmpty { nextProgress.localNat = prompt.localNat }
-                if !prompt.remoteNat.isEmpty { nextProgress.remoteNat = prompt.remoteNat }
-                connectionProgress = nextProgress
-                connectionPhase = .error(L10nStore.shared.t("conn.relay_requires_pro_title"))
+                switch resolution {
+                case .showProUpgrade(let prompt):
+                    relayProPrompt = prompt
+                    var nextProgress = connectionProgress ?? ConnectionProgressState(targetLabel: prompt.targetLabel)
+                    nextProgress.relay = .requiresPro
+                    if !prompt.localNat.isEmpty { nextProgress.localNat = prompt.localNat }
+                    if !prompt.remoteNat.isEmpty { nextProgress.remoteNat = prompt.remoteNat }
+                    connectionProgress = nextProgress
+                    connectionPhase = .error(L10nStore.shared.t("conn.relay_requires_pro_title"))
+                case .showError(let reasonKey, let markHostOffline):
+                    relayProPrompt = nil
+                    connectionProgress = nil
+                    if markHostOffline {
+                        markPendingHostOffline()
+                    }
+                    connectionPhase = .error(L10nStore.shared.t(reasonKey))
+                }
                 return
             }
             connectionProgress = nil
-            let lowered = raw.lowercased()
-            let authRejected = raw.contains("设备代码不存在或访问密码错误")
-                || raw.contains(L10nStore.shared.t("home.error_bad_code_or_pin"))
-                || lowered.contains("invalid pin")
-                || lowered.contains("wrong pin")
-            let rateLimited = raw.contains("尝试次数过多")
-                || raw.contains(L10nStore.shared.t("home.error_rate_limited"))
-                || lowered.contains("too many attempts")
-                || lowered.contains("rate limit")
-            let reasonKey: String
-            if lowered.contains("tailscale unavailable") {
-                reasonKey = "connection.tailscale_enable_phone"
-            } else if lowered.contains("invalid tailscale address") {
-                reasonKey = "connection.tailscale_invalid"
-            } else if lowered.contains("select tailscale") {
-                reasonKey = "connection.select_tailscale"
-            } else {
-                if rateLimited { reasonKey = "home.error_rate_limited" }
-                else if authRejected { reasonKey = "home.error_bad_code_or_pin" }
-                else if let entry = pendingConnection, entry.connectionMode == .dingpin, entry.target == entry.lanAddress {
-                    reasonKey = "pair.lan_failed"
-                } else { reasonKey = "pair.connection_failed" }
-            }
-            if authRejected && !rateLimited &&
-                (pendingConnection?.savedPin.isEmpty == true || connectionSource.hasPrefix("nearby:")) {
+            let isLanPairing = pendingConnection.map { $0.connectionMode == .dingpin && $0.target == $0.lanAddress } ?? false
+            let hasSavedPin = pendingConnection?.savedPin.isEmpty == false
+            let reasonKey = ConnectionFailurePolicy.classifyConnectionFailureKey(
+                rawReason: rawReason,
+                cloudFailure: lastCloudConnectFailure,
+                hasSavedPin: hasSavedPin,
+                isLanPairing: isLanPairing,
+                localizedBadCodeOrPin: L10nStore.shared.t("home.error_bad_code_or_pin"),
+                localizedRateLimited: L10nStore.shared.t("home.error_rate_limited")
+            )
+            if reasonKey == "conn.error_host_offline" {
+                markPendingHostOffline()
+                showsPairingPinPrompt = false
+            } else if reasonKey == "home.error_bad_code_or_pin" &&
+                (!hasSavedPin || connectionSource.hasPrefix("nearby:")) {
                 showsPairingPinPrompt = true
             }
             connectionPhase = .error(L10nStore.shared.t(reasonKey))
@@ -2335,6 +2436,45 @@ public final class MobileSessionViewModel {
             if evt.clip_kind == 0, let text = evt.text, !text.isEmpty, text != lastSyncedClipboardText {
                 lastSyncedClipboardText = text
                 UIPasteboard.general.string = text
+            }
+
+        case "notification":
+            let title = (evt.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let subtitle = (evt.subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = (evt.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let isAgent = evt.app_bundle_id == "app.tally.agent"
+            guard isAgent || !title.isEmpty || !body.isEmpty else { break }
+            let dedupKey = "\(bookStore.lastDeviceID):\(evt.timestamp_ms ?? 0):\(title):\(subtitle)"
+            guard !seenNotificationKeys.contains(dedupKey) else { break }
+            seenNotificationKeys.append(dedupKey)
+            if seenNotificationKeys.count > 256 { seenNotificationKeys.removeFirst() }
+
+            let content = UNMutableNotificationContent()
+            content.title = title.isEmpty ? "Tally Agent" : title
+            if !subtitle.isEmpty {
+                content.subtitle = subtitle
+            }
+            content.body = body.isEmpty ? subtitle : body
+            content.sound = .default
+            content.userInfo = [
+                "kind": isAgent ? "agent_alert" : "host_notification",
+                "deviceID": bookStore.lastDeviceID
+            ]
+            let idSuffix = "\(evt.timestamp_ms ?? UInt64(Date().timeIntervalSince1970 * 1000))-\(abs(dedupKey.hashValue))"
+            let req = UNNotificationRequest(
+                identifier: "tally-agent-\(idSuffix)",
+                content: content,
+                trigger: nil
+            )
+            UNUserNotificationCenter.current().add(req)
+            if isAgent {
+                requestAgentHooksFeed()
+            }
+            if route == .remote {
+                let toastHeadline = subtitle.isEmpty ? title : subtitle
+                if !toastHeadline.isEmpty {
+                    showToast(toastHeadline)
+                }
             }
 
         case "dingpin_ext":

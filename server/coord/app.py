@@ -97,10 +97,14 @@ class CoordStore:
                 pubkey_hex TEXT NOT NULL,
                 pin_proof_hex TEXT NOT NULL DEFAULT '',
                 ticket TEXT NOT NULL,
-                updated_at_ms INTEGER NOT NULL
+                updated_at_ms INTEGER NOT NULL,
+                is_offline INTEGER NOT NULL DEFAULT 0
             );
             """
         )
+        cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(devices)").fetchall()}
+        if "is_offline" not in cols:
+            conn.execute("ALTER TABLE devices ADD COLUMN is_offline INTEGER NOT NULL DEFAULT 0;")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_endpoint_id ON devices(endpoint_id);")
         conn.commit()
         return conn
@@ -189,6 +193,7 @@ class CoordStore:
                     raise HTTPException(status_code=403, detail="device_code owned by another key")
                 if (
                     cached["fingerprint"] == fingerprint
+                    and not cached.get("is_offline", False)
                     and (now_ms - int(cached["last_db_write_ms"])) < self.heartbeat_db_interval_ms
                 ):
                     cached["updated_at_ms"] = now_ms
@@ -209,8 +214,8 @@ class CoordStore:
             self._conn.execute(
                 """
                 INSERT INTO devices (
-                    device_code, device_id, device_name, endpoint_id, pubkey_hex, pin_proof_hex, ticket, updated_at_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    device_code, device_id, device_name, endpoint_id, pubkey_hex, pin_proof_hex, ticket, updated_at_ms, is_offline
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
                 ON CONFLICT(device_code) DO UPDATE SET
                     device_id = excluded.device_id,
                     device_name = excluded.device_name,
@@ -218,7 +223,8 @@ class CoordStore:
                     pubkey_hex = excluded.pubkey_hex,
                     pin_proof_hex = excluded.pin_proof_hex,
                     ticket = excluded.ticket,
-                    updated_at_ms = excluded.updated_at_ms
+                    updated_at_ms = excluded.updated_at_ms,
+                    is_offline = 0
                 """,
                 (code, device_id, device_name, endpoint_id, pubkey_hex, pin_proof_hex, ticket, now_ms),
             )
@@ -232,10 +238,44 @@ class CoordStore:
                 "pin_proof_hex": pin_proof_hex,
                 "ticket": ticket,
                 "updated_at_ms": now_ms,
+                "is_offline": False,
                 "last_db_write_ms": now_ms,
                 "fingerprint": fingerprint,
             }
             return True
+
+    def mark_offline(self, *, code: str, endpoint_id: str, pubkey_hex: str) -> bool:
+        """Mark a device offline without modifying updated_at_ms (preserves 30-day code ownership)."""
+        with self._db_lock:
+            row = self._conn.execute(
+                "SELECT pubkey_hex FROM devices WHERE device_code = ?",
+                (code,),
+            ).fetchone()
+            cached = self._live_cache.get(code)
+            owner = ""
+            if row is not None:
+                owner = str(row["pubkey_hex"]).lower()
+            elif cached is not None:
+                owner = str(cached["pubkey_hex"]).lower()
+            if not owner:
+                return False
+            if owner != pubkey_hex:
+                raise HTTPException(status_code=403, detail="device_code owned by another key")
+
+            cur = self._conn.execute(
+                "UPDATE devices SET is_offline = 1 WHERE device_code = ? AND lower(pubkey_hex) = ?",
+                (code, pubkey_hex),
+            )
+            self._conn.commit()
+            if cached is not None and str(cached["pubkey_hex"]).lower() == pubkey_hex:
+                cached["is_offline"] = True
+            for item in self._live_cache.values():
+                if (
+                    item["endpoint_id"] == endpoint_id
+                    and str(item["pubkey_hex"]).lower() == pubkey_hex
+                ):
+                    item["is_offline"] = True
+            return cur.rowcount > 0 or cached is not None
 
     def _merge_live_row(self, row: sqlite3.Row | None) -> dict[str, Any] | None:
         if row is None:
@@ -250,6 +290,9 @@ class CoordStore:
             d["pin_proof_hex"] = cached["pin_proof_hex"]
             d["ticket"] = cached["ticket"]
             d["updated_at_ms"] = int(cached["updated_at_ms"])
+            d["is_offline"] = 1 if cached.get("is_offline", False) else 0
+        else:
+            d["is_offline"] = 1 if d.get("is_offline", 0) else 0
         return d
 
     def get_by_code(self, code: str) -> dict[str, Any] | None:
@@ -382,6 +425,12 @@ class PunchRendezvousStore:
             return True
         last = self._host_last_poll.get(target_ep)
         return last is not None and (now - last) <= PUNCH_HOST_RECENT_POLL_SEC
+
+    def mark_host_offline(self, endpoint_id: str) -> None:
+        self._host_last_poll.pop(endpoint_id, None)
+        waiters = self._poll_waiters.pop(endpoint_id, [])
+        if waiters:
+            self._notify_waiters(waiters)
 
     def create_offer(
         self,
@@ -603,6 +652,7 @@ def _client_ip(request: Request) -> str:
 
 def _row_to_resolve(record: dict[str, Any], now_ms: int) -> dict[str, Any]:
     updated_at_ms = int(record["updated_at_ms"])
+    online = (not bool(record.get("is_offline", 0))) and ((now_ms - updated_at_ms) <= ONLINE_WINDOW_MS)
     return {
         "found": True,
         "device_code": record["device_code"],
@@ -611,7 +661,7 @@ def _row_to_resolve(record: dict[str, Any], now_ms: int) -> dict[str, Any]:
         "endpoint_id": record["endpoint_id"],
         "ticket": record["ticket"],
         "updated_at_ms": updated_at_ms,
-        "online": (now_ms - updated_at_ms) <= ONLINE_WINDOW_MS,
+        "online": online,
         "error": "",
         "message": "",
     }
@@ -636,6 +686,14 @@ class CoordRegisterReq(BaseModel):
     pubkey_hex: str
     pin_proof_hex: str = ""
     ticket: str
+    timestamp_ms: int
+    signature_hex: str
+
+
+class CoordUnregisterReq(BaseModel):
+    device_code: str
+    endpoint_id: str
+    pubkey_hex: str
     timestamp_ms: int
     signature_hex: str
 
@@ -801,6 +859,33 @@ def register_device(req: CoordRegisterReq) -> dict[str, Any]:
     return {"ok": True, "assigned_code": code, "message": "ok"}
 
 
+@app.post("/v1/unregister")
+def unregister_device(req: CoordUnregisterReq) -> dict[str, Any]:
+    code = _normalize_code(req.device_code)
+    if len(code) != 9:
+        raise HTTPException(status_code=400, detail="invalid device_code")
+
+    now_ms = _now_ms()
+    if abs(now_ms - int(req.timestamp_ms)) > MAX_CLOCK_SKEW_MS:
+        raise HTTPException(status_code=400, detail="stale timestamp")
+
+    pubkey_hex = req.pubkey_hex.strip().lower()
+    endpoint_id = req.endpoint_id.strip().lower()
+    signature_hex = req.signature_hex.strip().lower()
+
+    if not _is_hex_len(pubkey_hex, 64) or not _is_hex_len(signature_hex, 128):
+        raise HTTPException(status_code=400, detail="invalid key or signature format")
+    if len(endpoint_id) == 64 and endpoint_id != pubkey_hex:
+        raise HTTPException(status_code=400, detail="endpoint_id mismatch")
+
+    msg = f"openuu-coord-unregister-v1:{code}:{req.endpoint_id}:{req.timestamp_ms}".encode("utf-8")
+    _verify_ed25519_sig(pubkey_hex, signature_hex, msg)
+
+    get_store().mark_offline(code=code, endpoint_id=endpoint_id, pubkey_hex=pubkey_hex)
+    get_punch_store().mark_host_offline(endpoint_id)
+    return {"ok": True, "offline": True}
+
+
 @app.get("/v1/resolve/{raw_code}")
 def resolve_code(
     raw_code: str,
@@ -870,11 +955,12 @@ def resolve_batch(req: CoordResolveBatchReq, request: Request) -> JSONResponse:
 
         if record is not None:
             updated_at_ms = int(record["updated_at_ms"])
+            online = (not bool(record.get("is_offline", 0))) and ((now_ms - updated_at_ms) <= ONLINE_WINDOW_MS)
             items.append(
                 {
                     "id": q.id,
                     "found": True,
-                    "online": (now_ms - updated_at_ms) <= ONLINE_WINDOW_MS,
+                    "online": online,
                     "device_name": record["device_name"],
                     "device_id": record["device_id"],
                 }

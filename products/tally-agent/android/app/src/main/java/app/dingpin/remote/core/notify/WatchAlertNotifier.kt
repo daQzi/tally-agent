@@ -97,6 +97,68 @@ object WatchAlertNotifier {
         }
     }
 
+    fun notifyAgentAlert(
+        context: Context,
+        title: String,
+        subtitle: String,
+        body: String,
+        timestampMs: Long
+    ) {
+        ensureChannel(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        val cleanTitle = title.trim().ifBlank { "Tally Agent" }
+        val cleanSubtitle = subtitle.trim()
+        val cleanBody = body.trim()
+        val collapsedText = cleanSubtitle.ifBlank { cleanBody.lineSequence().firstOrNull().orEmpty() }
+        val fullText = buildString {
+            if (cleanSubtitle.isNotEmpty() && cleanSubtitle != cleanBody) {
+                append(cleanSubtitle)
+                if (cleanBody.isNotEmpty()) append("\n\n")
+            }
+            if (cleanBody.isNotEmpty()) append(cleanBody)
+        }.ifBlank { cleanTitle }
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val notifId = "agent:$timestampMs:${cleanTitle.hashCode()}".hashCode()
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(cleanTitle)
+            .setContentText(collapsedText)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(cleanTitle)
+                    .setSummaryText(cleanSubtitle.ifBlank { null })
+                    .bigText(fullText)
+            )
+        if (cleanSubtitle.isNotEmpty()) {
+            builder.setSubText(cleanSubtitle)
+        }
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        }
+    }
+
     private fun decodeThumbnailBitmap(base64: String?): Bitmap? {
         if (base64.isNullOrBlank()) return null
         return runCatching {

@@ -569,6 +569,9 @@ public final class AppState {
                 tailscaleIP: controller?.tailscaleAddress ?? ""
             )
         }
+        cloudAccount.isHostRunningProvider = { [weak self] in
+            self?.companionController?.isRunning == true
+        }
         cloudAccount.onCloudAuthContextUpdated = { [weak self] cloudURL, token in
             guard let self else { return }
             self.companionController?.applyCloudAuthContext(cloudURL: cloudURL, accessToken: token)

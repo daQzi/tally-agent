@@ -205,7 +205,8 @@ internal sealed record AgentHookEvent(
     int Pid,
     int[] AncestorPids,
     ulong TimestampMs,
-    string MarkdownBody = "")
+    string MarkdownBody = "",
+    string SessionTitle = "")
 {
     internal string DisplayTitle => $"[{Agent.DisplayName()}] {Headline}";
 
@@ -232,9 +233,13 @@ internal sealed class AgentSessionSnapshot
     internal string SessionId { get; init; } = "";
     internal string Cwd { get; set; } = "";
     internal string ProjectName { get; set; } = "";
+    internal string SessionTitle { get; set; } = "";
     internal AgentHookPhase Phase { get; set; }
     internal string Headline { get; set; } = "";
     internal string Detail { get; set; } = "";
+    internal string MarkdownBody { get; set; } = "";
+    internal string EffectiveMarkdown =>
+        string.IsNullOrWhiteSpace(MarkdownBody) ? Detail : MarkdownBody.Trim();
     internal string? MatchedPinId { get; set; }
     internal ulong? MatchedWindowHandle { get; set; }
     internal uint? MatchedPid { get; set; }

@@ -63,6 +63,7 @@ public final class CloudAccountManager {
     public var onCloudAuthContextUpdated: (@MainActor (_ cloudURL: String, _ accessToken: String) -> Void)?
     public private(set) var latestNetworkConfig: CloudNetworkConfig?
     public var deviceRegistrationProvider: (@MainActor () -> CloudDeviceRegistration)?
+    public var isHostRunningProvider: (@MainActor () -> Bool)?
 
     private let secretStore: KeychainSecretStore
     private var accessToken: String = ""
@@ -682,6 +683,7 @@ public final class CloudAccountManager {
 
     private func sendBoundHostHeartbeatIfBound() async {
         guard enableHostSync, !boundHostID.isEmpty,
+              (isHostRunningProvider?() ?? true),
               let reg = deviceRegistrationProvider?(),
               reg.endpointID.count == 64
         else { return }
@@ -713,9 +715,20 @@ public final class CloudAccountManager {
         )
     }
 
+    public func notifyHostRunningStateChanged() {
+        ensureHostRelayLeaseLoopIfEligible()
+        guard enableHostSync, isAuthenticated, !boundHostID.isEmpty,
+              (isHostRunningProvider?() ?? true)
+        else { return }
+        Task { [weak self] in
+            await self?.sendBoundHostHeartbeatIfBound()
+        }
+    }
+
     public func ensureHostRelayLeaseLoopIfEligible() {
         guard enableHostSync else { return }
-        let canRelay = entitlementPayload.features.proRelay && !boundHostID.isEmpty
+        let hostRunning = isHostRunningProvider?() ?? true
+        let canRelay = hostRunning && entitlementPayload.features.proRelay && !boundHostID.isEmpty
         if !canRelay {
             relayLeaseTask?.cancel()
             relayLeaseTask = nil
@@ -728,7 +741,9 @@ public final class CloudAccountManager {
         }
         if relayLeaseTask != nil { return }
         relayLeaseTask = Task { [weak self] in
-            while let self, !Task.isCancelled, self.isAuthenticated, self.entitlementPayload.features.proRelay {
+            while let self, !Task.isCancelled, self.isAuthenticated,
+                  (self.isHostRunningProvider?() ?? true),
+                  self.entitlementPayload.features.proRelay {
                 await self.leaseOrRenewHostRelayOnce()
                 try? await Task.sleep(for: .seconds(35))
             }

@@ -974,6 +974,8 @@
 "conn.state_requires_pro" = "需升級 Pro";
 "conn.relay_requires_pro_title" = "跨網 P2P 受限，走雲端中繼需 Pro";
 "conn.relay_requires_pro_body" = "已完成區網與跨網 P2P 打洞探測，但目前網路（如對稱型 NAT 或嚴格防火牆）無法直接穿透。區網、Tailscale 與 P2P 打洞永久免費；託管中繼轉發需升級 Pro 會員。";
+"conn.error_host_offline" = "目標電腦目前離線，請確認電腦已開機並執行 Tally Agent。";
+"conn.error_pro_relay_unavailable" = "直連受限，且未能取得雲端高速中繼通道。請確認電腦在線、網路正常後重試。";
 "conn.upgrade_pro_relay" = "升級 Pro 解鎖中繼";
 "conn.switch_tailscale" = "切換 Tailscale 免費直連";
 "conn.ios_upgrade_desktop_hint" = "可在 Tally 電腦端升級 Pro 會員並自動同步到本機，或切換至 Tailscale 免費直連。";

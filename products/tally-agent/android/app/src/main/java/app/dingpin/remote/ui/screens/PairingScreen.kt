@@ -555,7 +555,7 @@ fun PairingScreen(viewModel: OpenUUViewModel) {
                                             isFrozen -> tr("hosts.frozen_badge")
                                             probe?.online == true -> probe.label
                                             probe?.online == false -> tr("lobby.offline")
-                                            else -> tr("lobby.status_unknown")
+                                            else -> tr("lobby.checking_status")
                                         }
                                         DeviceDeckCard(
                                             name = entry.displayAlias,

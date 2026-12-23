@@ -19,6 +19,11 @@ public final class AppOrientationDelegate: NSObject, UIApplicationDelegate, UNUs
     }
 
     nonisolated public func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                                   willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    nonisolated public func userNotificationCenter(_ center: UNUserNotificationCenter,
                                                    didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,

@@ -7787,6 +7787,30 @@
     "pt-BR": "Nem LAN nem P2P conseguiram atravessar esta rede (NAT simétrico ou firewall). LAN, Tailscale e P2P são gratuitos; o relay em nuvem requer Pro.",
     "ru": "Ни LAN, ни P2P не смогли пройти через эту сеть (симметричный NAT или брандмауэр). LAN, Tailscale и P2P бесплатны; облачный ретранслятор требует Pro."
   },
+  "conn.error_host_offline": {
+    "en": "This computer appears to be offline. Make sure it is powered on and Tally Agent is running.",
+    "zh-Hans": "目标电脑当前离线，请确认电脑已开机并运行 Tally Agent。",
+    "zh-Hant": "目標電腦目前離線，請確認電腦已開機並執行 Tally Agent。",
+    "ja": "このコンピュータはオフラインです。電源が入っており、Tally Agent が起動しているか確認してください。",
+    "ko": "대상 컴퓨터가 오프라인 상태입니다. 전원이 켜져 있고 Tally Agent가 실행 중인지 확인하세요.",
+    "de": "Dieser Computer ist derzeit offline. Stelle sicher, dass er eingeschaltet ist und Tally Agent läuft.",
+    "es": "Este equipo está desconectado. Comprueba que esté encendido y que Tally Agent esté en ejecución.",
+    "fr": "Cet ordinateur semble hors ligne. Vérifiez qu'il est allumé et que Tally Agent est en cours d'exécution.",
+    "pt-BR": "Este computador parece estar offline. Verifique se está ligado e se o Tally Agent está em execução.",
+    "ru": "Компьютер сейчас не в сети. Убедитесь, что он включён и на нём запущен Tally Agent."
+  },
+  "conn.error_pro_relay_unavailable": {
+    "en": "Direct connection was blocked and the Pro cloud relay is temporarily unavailable. Check that the computer is online and try again.",
+    "zh-Hans": "直连受限，且未能获取云端高速中继通道。请确认电脑在线、网络正常后重试。",
+    "zh-Hant": "直連受限，且未能取得雲端高速中繼通道。請確認電腦在線、網路正常後重試。",
+    "ja": "直接接続できず、クラウド高速リレーを取得できませんでした。コンピュータがオンラインでネットワークが正常か確認して再試行してください。",
+    "ko": "직접 연결이 제한되었고 클라우드 고속 릴레이를 가져오지 못했습니다. 컴퓨터가 온라인 상태인지 확인한 후 다시 시도하세요.",
+    "de": "Direktverbindung blockiert und das Pro-Cloud-Relay ist derzeit nicht erreichbar. Prüfe, ob der Computer online ist, und versuche es erneut.",
+    "es": "La conexión directa está bloqueada y el relé en la nube Pro no está disponible temporalmente. Comprueba que el equipo esté en línea e inténtalo de nuevo.",
+    "fr": "La connexion directe est bloquée et le relais cloud Pro est temporairement indisponible. Vérifiez que l'ordinateur est en ligne et réessayez.",
+    "pt-BR": "A conexão direta está bloqueada e o relay em nuvem Pro está temporariamente indisponível. Verifique se o computador está online e tente novamente.",
+    "ru": "Прямое подключение заблокировано, а облачный ретранслятор Pro временно недоступен. Убедитесь, что компьютер в сети, и повторите попытку."
+  },
   "conn.upgrade_pro_relay": {
     "en": "Upgrade to Pro",
     "zh-Hans": "升级 Pro 解锁中继",

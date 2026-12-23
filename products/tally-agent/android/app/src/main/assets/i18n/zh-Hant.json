@@ -80,6 +80,8 @@
   "common.save": "儲存",
   "common.start": "啟動",
   "common.stop": "停止",
+  "conn.error_host_offline": "目標電腦目前離線，請確認電腦已開機並執行 Tally Agent。",
+  "conn.error_pro_relay_unavailable": "直連受限，且未能取得雲端高速中繼通道。請確認電腦在線、網路正常後重試。",
   "conn.ios_upgrade_desktop_hint": "可在 Tally 電腦端升級 Pro 會員並自動同步到本機，或切換至 Tailscale 免費直連。",
   "conn.nat_cone": "錐形 NAT",
   "conn.nat_open": "公網直連",

@@ -394,10 +394,7 @@ class DeviceBookRepository(filesDir: File) {
         return finalList to removedPeerIds
     }
 
-    private fun isRawLanIp(target: String): Boolean {
-        val clean = target.trim()
-        return Regex("""^\d{1,3}(\.\d{1,3}){3}(:\d+)?$""").matches(clean) && !looksLikeTailscaleAddress(clean)
-    }
+    private fun isRawLanIp(target: String): Boolean = Companion.isRawLanIp(target)
 
     private fun isPlaceholderAlias(alias: String): Boolean {
         val trimmed = alias.trim()
@@ -428,6 +425,11 @@ class DeviceBookRepository(filesDir: File) {
             "openuu-mac",
             "openuu-pc"
         )
+
+        fun isRawLanIp(target: String): Boolean {
+            val clean = target.trim()
+            return Regex("""^\d{1,3}(\.\d{1,3}){3}(:\d+)?$""").matches(clean) && !looksLikeTailscaleAddress(clean)
+        }
 
         fun isHexEndpointId(raw: String): Boolean {
             val clean = raw.trim()

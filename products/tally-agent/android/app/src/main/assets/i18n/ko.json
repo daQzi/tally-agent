@@ -80,6 +80,8 @@
   "common.save": "저장",
   "common.start": "시작",
   "common.stop": "중지",
+  "conn.error_host_offline": "대상 컴퓨터가 오프라인 상태입니다. 전원이 켜져 있고 Tally Agent가 실행 중인지 확인하세요.",
+  "conn.error_pro_relay_unavailable": "직접 연결이 제한되었고 클라우드 고속 릴레이를 가져오지 못했습니다. 컴퓨터가 온라인 상태인지 확인한 후 다시 시도하세요.",
   "conn.ios_upgrade_desktop_hint": "Tally 데스크톱에서 Pro로 업그레이드하면 자동으로 동기화됩니다. 또는 무료 Tailscale 직결을 사용하세요.",
   "conn.nat_cone": "콘 NAT",
   "conn.nat_open": "공인 직결",

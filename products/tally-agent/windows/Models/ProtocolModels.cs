@@ -125,10 +125,12 @@ public sealed class AgentHookSessionWireDto
     [JsonPropertyName("agent")] public string Agent { get; set; } = string.Empty;
     [JsonPropertyName("agent_name")] public string AgentName { get; set; } = string.Empty;
     [JsonPropertyName("project_name")] public string ProjectName { get; set; } = string.Empty;
+    [JsonPropertyName("session_title")] public string SessionTitle { get; set; } = string.Empty;
     [JsonPropertyName("cwd")] public string Cwd { get; set; } = string.Empty;
     [JsonPropertyName("phase")] public string Phase { get; set; } = string.Empty;
     [JsonPropertyName("headline")] public string Headline { get; set; } = string.Empty;
     [JsonPropertyName("detail")] public string Detail { get; set; } = string.Empty;
+    [JsonPropertyName("markdown_body")] public string MarkdownBody { get; set; } = string.Empty;
     [JsonPropertyName("updated_at_ms")] public long UpdatedAtMs { get; set; }
 }
 

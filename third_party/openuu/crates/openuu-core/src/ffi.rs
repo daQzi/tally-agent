@@ -30,8 +30,9 @@ use crate::transport::{
     accept_iroh_incoming_handshake, accept_quinn_connection_handshake,
     accept_quinn_incoming_handshake, bind_host_endpoint, connect_to_host_pinned,
     connect_to_host_pinned_with_options, connect_via_iroh_with_progress, dial_host_pinned,
-    dial_iroh_with_progress, format_iroh_tunnel_ready_step, resolve_host_socket_addr,
-    HostDiagSnapshot, IncomingChannels, LinkDiagReport, PeerSession, PendingClientTransport,
+    dial_iroh_with_progress, format_iroh_tunnel_ready_step, probe_lan_host_reachable,
+    resolve_host_socket_addr, HostDiagSnapshot, IncomingChannels, LinkDiagReport, PeerSession,
+    PendingClientTransport,
 };
 
 const HOST_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
@@ -40,8 +41,8 @@ const CLIENT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 use crate::wan::{
     bind_iroh_endpoint_with_port, build_coord_longpoll_client, compute_pin_proof_hex,
     coord_punch_poll_with_client, coord_register_heartbeat, coord_resolve_batch,
-    coord_resolve_code, coord_resolve_endpoint, is_lan_or_private_ip, is_tailscale_ip,
-    local_private_ipv4s, local_tailscale_ips, parse_custom_relay_urls, probe_ephemeral_stun,
+    coord_resolve_code, coord_resolve_endpoint, coord_unregister, is_lan_or_private_ip,
+    is_tailscale_ip, local_private_ipv4s, local_tailscale_ips, parse_custom_relay_urls, probe_ephemeral_stun,
     shares_ipv4_lan_subnet, BatchProbeQueryItem, LinkMode, LocalNetEnvSnapshot, OpenUUTicket,
     PinRateLimiter, StunProbeOutcome, DEFAULT_IROH_HOST_PORT, RATE_LIMIT_ERR, TICKET_PREFIX,
     UNIFIED_AUTH_OR_CODE_ERR,
@@ -570,6 +571,21 @@ fn shared_tokio_runtime() -> Option<&'static Runtime> {
         .ok()?;
     let _ = SHARED_TOKIO_RT.set(created);
     SHARED_TOKIO_RT.get()
+}
+
+fn run_on_shared_runtime<F, T>(fut: F) -> Result<T, &'static str>
+where
+    F: std::future::Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let rt = shared_tokio_runtime().ok_or("tokio runtime unavailable")?;
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::spawn(move || rt.block_on(fut))
+            .join()
+            .map_err(|_| "runtime join failed")
+    } else {
+        Ok(rt.block_on(fut))
+    }
 }
 
 fn shared_identity_and_discovery(
@@ -1447,6 +1463,21 @@ fn is_free_blocked_by_managed_relay(
         .any(|u| u.as_str().trim_end_matches('/') == default_trimmed)
 }
 
+fn should_report_host_offline_after_direct_fail(coord_online: Option<bool>) -> bool {
+    coord_online == Some(false)
+}
+
+fn is_p2p_host_not_listening_failure(host_listening: bool, reason: &str) -> bool {
+    !host_listening && reason == "host is not listening for coord punch"
+}
+
+fn should_report_host_offline_instead_of_requires_pro(
+    coord_online: Option<bool>,
+    p2p_host_not_listening: bool,
+) -> bool {
+    coord_online == Some(false) || p2p_host_not_listening
+}
+
 fn emit_control_json(cb: Option<OpenUUControlCallback>, ctx: SendPtr, evt: &ControlEventJson) {
     if let Some(cb) = cb {
         if let Ok(json) = serde_json::to_string(evt) {
@@ -1696,6 +1727,14 @@ fn attach_session_callbacks(
     });
 }
 
+#[cfg(target_os = "android")]
+static ANDROID_TLS_INIT: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "android")]
+static ANDROID_IROH_JNI_CONTEXT: OnceLock<jni::objects::Global<jni::objects::JObject<'static>>> =
+    OnceLock::new();
+#[cfg(target_os = "android")]
+static ANDROID_IROH_INSTALLED: AtomicBool = AtomicBool::new(false);
+
 #[no_mangle]
 pub unsafe extern "C" fn openuu_init_android_tls(
     jni_env: *mut c_void,
@@ -1707,12 +1746,41 @@ pub unsafe extern "C" fn openuu_init_android_tls(
             if jni_env.is_null() || app_context.is_null() {
                 return -1;
             }
+            if ANDROID_TLS_INIT.load(Ordering::Acquire)
+                && ANDROID_IROH_INSTALLED.load(Ordering::Acquire)
+            {
+                return 0;
+            }
             let mut unowned_env = jni::EnvUnowned::from_raw(jni_env as *mut jni::sys::JNIEnv);
             let ok = unowned_env
                 .with_env(|env| -> Result<bool, jni::errors::Error> {
                     let context =
                         jni::objects::JObject::from_raw(env, app_context as jni::sys::jobject);
-                    rustls_platform_verifier::android::init_with_env(env, context)?;
+                    // Create a process-lifetime global ref before passing a local ref into
+                    // `rustls_platform_verifier::android::init_with_env` (which takes JObject by value).
+                    let global_ctx = env.new_global_ref(&context)?;
+                    let local_for_tls = env.new_local_ref(&global_ctx)?;
+                    // Keep caller's raw jobject alive (it is owned by the JNI frame).
+                    std::mem::forget(context);
+                    if !ANDROID_TLS_INIT.load(Ordering::Acquire) {
+                        rustls_platform_verifier::android::init_with_env(env, local_for_tls)?;
+                        ANDROID_TLS_INIT.store(true, Ordering::Release);
+                    }
+                    let vm_ptr = env.get_java_vm()?.get_raw().cast::<c_void>();
+                    let stored = ANDROID_IROH_JNI_CONTEXT.get_or_init(|| global_ctx);
+                    if ANDROID_IROH_INSTALLED
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        // `iroh 1.5` default DnsResolver calls `ndk_context::android_context()`.
+                        // Without this install, `panic = "abort"` crashes Android on first Iroh dial.
+                        unsafe {
+                            iroh::dns::install_android_jni_context(
+                                vm_ptr,
+                                stored.as_raw().cast::<c_void>(),
+                            );
+                        }
+                    }
                     Ok(true)
                 })
                 .resolve::<jni::errors::LogErrorAndDefault>();
@@ -2074,24 +2142,27 @@ pub unsafe extern "C" fn openuu_cloud_http_request_json(request_json: *const c_c
             .map(CString::into_raw)
             .unwrap_or(std::ptr::null_mut())
     };
-    if request_json.is_null() {
-        return error_json("null request");
-    }
-    let Ok(raw) = CStr::from_ptr(request_json).to_str() else {
-        return error_json("invalid utf8");
-    };
-    let Ok(req) = serde_json::from_str::<crate::wan::CloudHttpRequest>(raw) else {
-        return error_json("invalid request json");
-    };
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return error_json("tokio runtime unavailable");
-    };
-    let resp = runtime.block_on(crate::wan::execute_cloud_http_request(req));
-    serde_json::to_string(&resp)
-        .ok()
-        .and_then(|s| CString::new(s).ok())
-        .map(CString::into_raw)
-        .unwrap_or_else(|| error_json("response encode error"))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if request_json.is_null() {
+            return error_json("null request");
+        }
+        let Ok(raw) = CStr::from_ptr(request_json).to_str() else {
+            return error_json("invalid utf8");
+        };
+        let Ok(req) = serde_json::from_str::<crate::wan::CloudHttpRequest>(raw) else {
+            return error_json("invalid request json");
+        };
+        let resp = match run_on_shared_runtime(crate::wan::execute_cloud_http_request(req)) {
+            Ok(resp) => resp,
+            Err(msg) => return error_json(msg),
+        };
+        serde_json::to_string(&resp)
+            .ok()
+            .and_then(|s| CString::new(s).ok())
+            .map(CString::into_raw)
+            .unwrap_or_else(|| error_json("response encode error"))
+    }))
+    .unwrap_or_else(|_| error_json("panic"))
 }
 
 unsafe fn network_settings_dir(config_dir: *const c_char) -> Option<std::path::PathBuf> {
@@ -2133,11 +2204,13 @@ pub unsafe extern "C" fn openuu_set_network_override_json(
 
 #[no_mangle]
 pub unsafe extern "C" fn openuu_check_network_endpoints(json: *const c_char) -> i32 {
-    let Some(settings) = read_network_settings(json) else { return -3 };
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return -4;
-    };
-    runtime.block_on(crate::wan::check_network_endpoints(&settings.apply(false)))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(settings) = read_network_settings(json) else { return -3 };
+        let wan_cfg = settings.apply(false);
+        run_on_shared_runtime(async move { crate::wan::check_network_endpoints(&wan_cfg).await })
+            .unwrap_or(-4)
+    }))
+    .unwrap_or(-99)
 }
 
 #[no_mangle]
@@ -2148,19 +2221,25 @@ pub unsafe extern "C" fn openuu_fetch_selfhosted_bootstrap_json(coord_url: *cons
             .map(CString::into_raw)
             .unwrap_or(std::ptr::null_mut())
     };
-    if coord_url.is_null() {
-        return error_json("null_coord_url");
-    }
-    let Ok(raw) = CStr::from_ptr(coord_url).to_str() else {
-        return error_json("invalid_utf8");
-    };
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return error_json("tokio_runtime_unavailable");
-    };
-    let result = runtime.block_on(crate::wan::fetch_selfhosted_bootstrap(raw));
-    CString::new(result.to_string())
-        .map(CString::into_raw)
-        .unwrap_or_else(|_| error_json("encode_error"))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if coord_url.is_null() {
+            return error_json("null_coord_url");
+        }
+        let Ok(raw) = CStr::from_ptr(coord_url).to_str() else {
+            return error_json("invalid_utf8");
+        };
+        let owned = raw.to_string();
+        let result = match run_on_shared_runtime(async move {
+            crate::wan::fetch_selfhosted_bootstrap(&owned).await
+        }) {
+            Ok(val) => val,
+            Err(msg) => return error_json(msg),
+        };
+        CString::new(result.to_string())
+            .map(CString::into_raw)
+            .unwrap_or_else(|_| error_json("encode_error"))
+    }))
+    .unwrap_or_else(|_| error_json("panic"))
 }
 
 #[no_mangle]
@@ -2263,17 +2342,111 @@ struct DeviceProbeQuery {
     mode: ConnectionMode,
     #[serde(default)]
     port: u16,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     peer_hint: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     cert_fingerprint: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    lan_address: String,
+    #[serde(default)]
+    lan_port: u16,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 struct DeviceProbeResult {
     id: String,
     online: bool,
     via: String, // "lan", "wan", "tailscale", or "offline"
     remote_name: String,
+}
+
+fn collect_lan_probe_candidates(
+    q: &DeviceProbeQuery,
+    raw: &str,
+    norm_code: &str,
+    q_ep: &str,
+    cur_id: &DeviceIdentity,
+    lan_peers: &[DiscoveredPeer],
+) -> (Vec<(SocketAddr, Option<String>)>, String) {
+    let trusted_peer = (!q_ep.is_empty())
+        .then(|| {
+            cur_id
+                .trusted_peers
+                .values()
+                .find(|tp| tp.endpoint_id.eq_ignore_ascii_case(q_ep))
+        })
+        .flatten()
+        .or_else(|| {
+            cur_id.find_trusted_by_code_or_id(if norm_code.len() == 9 {
+                norm_code
+            } else {
+                raw
+            })
+        })
+        .or_else(|| cur_id.find_trusted_by_code_or_id(&q.peer_hint));
+
+    let raw_fp = q.cert_fingerprint.trim();
+    let expected_fp: Option<String> = if raw_fp.len() == 64 && raw_fp.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(raw_fp.to_ascii_lowercase())
+    } else {
+        trusted_peer.and_then(|tp| {
+            let fp = tp.cert_fingerprint.trim();
+            (fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| fp.to_ascii_lowercase())
+        })
+    };
+
+    let matched_mdns = lan_peers.iter().find(|p| {
+        p.addresses.iter().any(|&ip| q.mode.allows_ip(ip))
+            && (p.device_id == raw
+                || (!norm_code.is_empty() && p.device_code == norm_code)
+                || (!q_ep.is_empty() && p.endpoint_id.eq_ignore_ascii_case(q_ep))
+                || (!q.peer_hint.is_empty()
+                    && (p.device_id == q.peer_hint
+                        || p.endpoint_id.eq_ignore_ascii_case(&q.peer_hint)))
+                || p.addresses
+                    .iter()
+                    .any(|&ip| q.mode.allows_ip(ip) && raw.starts_with(&ip.to_string())))
+    });
+
+    let lan_name = matched_mdns
+        .map(|p| p.device_name.clone())
+        .unwrap_or_default();
+    let mut candidates: Vec<(SocketAddr, Option<String>)> = Vec::new();
+    let mut push_unique = |addr: SocketAddr, fp: Option<String>| {
+        if candidates.len() >= 2 || candidates.iter().any(|(a, _)| *a == addr) {
+            return;
+        }
+        candidates.push((addr, fp));
+    };
+
+    if let Some(lp) = matched_mdns {
+        let port = if lp.port > 0 { lp.port } else { 39481 };
+        // Prioritize IPv4 first for fast mobile Wi-Fi reachability.
+        for &ip in lp.addresses.iter().filter(|ip| ip.is_ipv4() && q.mode.allows_ip(**ip)) {
+            push_unique(SocketAddr::new(ip, port), expected_fp.clone());
+        }
+        for &ip in lp.addresses.iter().filter(|ip| ip.is_ipv6() && q.mode.allows_ip(**ip)) {
+            push_unique(SocketAddr::new(ip, port), expected_fp.clone());
+        }
+    }
+
+    // Security guard: accept a client-supplied `lan_address` hint without a live mDNS match
+    // ONLY when backed by a 64-hex pinned TLS cert fingerprint (prevents DHCP reuse false positives).
+    if let Ok(ip) = q.lan_address.trim().parse::<std::net::IpAddr>() {
+        if q.mode.allows_ip(ip) && (matched_mdns.is_some() || expected_fp.is_some()) {
+            let port = if q.lan_port > 0 {
+                q.lan_port
+            } else if q.port > 0 {
+                q.port
+            } else {
+                39481
+            };
+            push_unique(SocketAddr::new(ip, port), expected_fp.clone());
+        }
+    }
+
+    (candidates, lan_name)
 }
 
 #[no_mangle]
@@ -2318,9 +2491,17 @@ unsafe fn openuu_probe_devices_online_inner(
         let coord_url = cur_id.wan_config.coord_url.trim().to_string();
         let allow_insecure = cur_id.wan_config.allow_insecure_tls;
 
-        let mut results = Vec::with_capacity(queries.len());
+        struct StandardProbePlan {
+            id: String,
+            lan_name: String,
+            lan_candidates: Vec<(SocketAddr, Option<String>)>,
+            has_wan_query: bool,
+        }
+
+        let mut std_plans: Vec<StandardProbePlan> = Vec::new();
         let mut wan_pending: Vec<BatchProbeQueryItem> = Vec::new();
         let mut tailnet_pending = tokio::task::JoinSet::new();
+        let mut lan_pending = tokio::task::JoinSet::new();
         let probe_limit = Arc::new(tokio::sync::Semaphore::new(8));
         let cur_id = Arc::new(cur_id);
 
@@ -2368,28 +2549,34 @@ unsafe fn openuu_probe_devices_online_inner(
             } else {
                 normalize_device_code(&raw)
             };
+            let q_ep = q.endpoint_id.trim().to_string();
+            let (lan_candidates, lan_name) =
+                collect_lan_probe_candidates(&q, &raw, &norm_code, &q_ep, &cur_id, &lan_peers);
 
-            // 1. Check LAN mDNS cache first (zero cloud request cost)
-            if let Some(lp) = lan_peers.iter().find(|p| {
-                p.addresses.iter().any(|&ip| q.mode.allows_ip(ip))
-                    && (p.device_id == raw
-                        || (!norm_code.is_empty() && p.device_code == norm_code)
-                        || p.addresses
-                            .iter()
-                            .any(|&ip| q.mode.allows_ip(ip) && raw.starts_with(&ip.to_string())))
-            }) {
-                results.push(DeviceProbeResult {
-                    id: q.id,
-                    online: true,
-                    via: "lan".to_string(),
-                    remote_name: lp.device_name.clone(),
+            if !lan_candidates.is_empty() {
+                let id_copy = q.id.clone();
+                let cands_copy = lan_candidates.clone();
+                let probe_limit = probe_limit.clone();
+                lan_pending.spawn(async move {
+                    let _permit = probe_limit.acquire().await;
+                    for (addr, fp) in cands_copy {
+                        if probe_lan_host_reachable(
+                            addr,
+                            fp.as_deref(),
+                            Duration::from_millis(450),
+                        )
+                        .await
+                        {
+                            return (id_copy, true);
+                        }
+                    }
+                    (id_copy, false)
                 });
-                continue;
             }
 
             // Look up trusted 256-bit `endpoint_id` if already paired, or compute salted PIN proof
-            let ep_id = if PublicKey::from_str(q.endpoint_id.trim()).is_ok() {
-                q.endpoint_id.trim().to_string()
+            let ep_id = if PublicKey::from_str(&q_ep).is_ok() {
+                q_ep
             } else {
                 cur_id
                     .find_trusted_by_code_or_id(if norm_code.len() == 9 {
@@ -2407,48 +2594,75 @@ unsafe fn openuu_probe_devices_online_inner(
                 String::new()
             };
 
-            if !coord_url.is_empty() && (!ep_id.is_empty() || !pin_proof.is_empty()) {
+            let has_wan_query = !coord_url.is_empty() && (!ep_id.is_empty() || !pin_proof.is_empty());
+            if has_wan_query {
                 wan_pending.push(BatchProbeQueryItem {
-                    id: q.id,
+                    id: q.id.clone(),
                     endpoint_id: ep_id,
                     device_code: norm_code,
                     pin_proof_hex: pin_proof,
                 });
-            } else {
-                results.push(DeviceProbeResult {
-                    id: q.id,
-                    online: false,
-                    via: "offline".to_string(),
-                    remote_name: String::new(),
-                });
             }
+
+            std_plans.push(StandardProbePlan {
+                id: q.id,
+                lan_name,
+                lan_candidates,
+                has_wan_query,
+            });
         }
 
-        // 2. Batch-resolve all authorized WAN entries in ONE single anti-enumeration HTTP call (`/v1/resolve-batch`)
-        if !wan_pending.is_empty() {
-            let batch_map = tokio::time::timeout(
+        // Run active LAN QUIC+TLS reachability probes AND batch coord resolve in parallel
+        // so LAN hosts never flash "wan" while discovery settles, and dead LAN ports drop instantly.
+        let lan_fut = async move {
+            let mut map = HashMap::new();
+            while let Some(Ok((id, ok))) = lan_pending.join_next().await {
+                map.insert(id, ok);
+            }
+            map
+        };
+        let wan_fut = async move {
+            if wan_pending.is_empty() {
+                return HashMap::new();
+            }
+            tokio::time::timeout(
                 Duration::from_millis(6500),
                 coord_resolve_batch(&coord_url, allow_insecure, &wan_pending),
             )
             .await
             .ok()
             .and_then(|r| r.ok())
-            .unwrap_or_default();
+            .unwrap_or_default()
+        };
+        let (lan_map, wan_map) = tokio::join!(lan_fut, wan_fut);
 
-            for item in wan_pending {
-                if let Some(resp) = batch_map.get(&item.id) {
-                    if resp.found && resp.online {
-                        results.push(DeviceProbeResult {
-                            id: item.id,
-                            online: true,
-                            via: "wan".to_string(),
-                            remote_name: resp.device_name.clone(),
-                        });
-                        continue;
-                    }
-                }
+        let mut results = Vec::with_capacity(std_plans.len() + tailnet_pending.len());
+        for plan in std_plans {
+            let lan_ok = !plan.lan_candidates.is_empty()
+                && lan_map.get(&plan.id).copied().unwrap_or(false);
+            let wan_resp = plan.has_wan_query.then(|| wan_map.get(&plan.id)).flatten();
+            if lan_ok {
+                let remote_name = if !plan.lan_name.is_empty() {
+                    plan.lan_name
+                } else {
+                    wan_resp.map(|r| r.device_name.clone()).unwrap_or_default()
+                };
                 results.push(DeviceProbeResult {
-                    id: item.id,
+                    id: plan.id,
+                    online: true,
+                    via: "lan".to_string(),
+                    remote_name,
+                });
+            } else if let Some(resp) = wan_resp.filter(|r| r.found && r.online) {
+                results.push(DeviceProbeResult {
+                    id: plan.id,
+                    online: true,
+                    via: "wan".to_string(),
+                    remote_name: resp.device_name.clone(),
+                });
+            } else {
+                results.push(DeviceProbeResult {
+                    id: plan.id,
                     online: false,
                     via: "offline".to_string(),
                     remote_name: String::new(),
@@ -3853,6 +4067,7 @@ unsafe fn openuu_connect_smart_inner(
         let mut resolved_ticket: Option<OpenUUTicket> = None;
         let mut target_ep_addr: Option<EndpointAddr> = None;
         let mut saved_code = norm_code.clone();
+        let mut coord_online: Option<bool> = None;
 
         if uses_dingpin && raw_target.starts_with(TICKET_PREFIX) {
             emit_step("正在解析跨网连接串并提取候选路由...");
@@ -3906,25 +4121,37 @@ unsafe fn openuu_connect_smart_inner(
                         Err(crate::error::OpenUUError::PairingRejected(ref m)) if m == RATE_LIMIT_ERR
                     );
                     if !is_rl {
-                        if let Some(ref tp) = trusted_entry {
-                            if !tp.endpoint_id.is_empty() {
-                                emit_step(&format!(
-                                    "正在通过已信任设备密钥获取 {pretty_code} 最新在线地址..."
-                                ));
-                                match coord_resolve_endpoint(
-                                    &cur_id.endpoint_id_str(),
-                                    &cur_id.wan_config.coord_url,
-                                    cur_id.wan_config.allow_insecure_tls,
-                                    &tp.endpoint_id,
-                                )
-                                .await
-                                {
-                                    Ok(ep_resp) => resolve_res = Ok(ep_resp),
-                                    Err(crate::error::OpenUUError::Wan(m)) => {
-                                        resolve_res = Err(crate::error::OpenUUError::Wan(m));
-                                    }
-                                    Err(_) => {}
+                        let fallback_ep = trusted_entry
+                            .as_ref()
+                            .map(|tp| tp.endpoint_id.as_str())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                let hint = options.peer_hint.trim();
+                                PublicKey::from_str(hint).ok().map(|_| hint)
+                            });
+                        if let Some(ep_id) = fallback_ep {
+                            emit_step(&format!(
+                                "正在通过已信任设备密钥获取 {pretty_code} 最新在线地址..."
+                            ));
+                            match coord_resolve_endpoint(
+                                &cur_id.endpoint_id_str(),
+                                &cur_id.wan_config.coord_url,
+                                cur_id.wan_config.allow_insecure_tls,
+                                ep_id,
+                            )
+                            .await
+                            {
+                                Ok(ep_resp) => {
+                                    coord_online = Some(ep_resp.found && ep_resp.online);
+                                    resolve_res = Ok(ep_resp);
                                 }
+                                Err(crate::error::OpenUUError::Wan(m)) => {
+                                    resolve_res = Err(crate::error::OpenUUError::Wan(m));
+                                }
+                                Err(crate::error::OpenUUError::PairingRejected(_)) => {
+                                    coord_online = Some(false);
+                                }
+                                Err(_) => {}
                             }
                         }
                     }
@@ -3932,12 +4159,16 @@ unsafe fn openuu_connect_smart_inner(
 
                 match resolve_res {
                     Ok(resp) if resp.found && !resp.ticket.is_empty() => {
+                        coord_online = Some(resp.online);
                         if let Ok(t) = OpenUUTicket::decode(&resp.ticket) {
                             if let Ok(addr) = t.to_endpoint_addr(&extra_relays) {
                                 target_ep_addr = Some(addr);
                                 resolved_ticket = Some(t);
                             }
                         }
+                    }
+                    Ok(_) => {
+                        coord_online = Some(false);
                     }
                     Err(crate::error::OpenUUError::PairingRejected(ref m))
                         if m == RATE_LIMIT_ERR =>
@@ -3977,6 +4208,17 @@ unsafe fn openuu_connect_smart_inner(
             }
 
             if target_ep_addr.is_none() {
+                if !rate_limited && last_coord_wan_err.is_none() && coord_online == Some(false) {
+                    emit_step(&format_progress_status(
+                        "resolve",
+                        "failed",
+                        None,
+                        None,
+                        "目标电脑当前离线，请确认电脑已开机并运行 Tally Agent",
+                    ));
+                    emit_step("connect failed: host_offline");
+                    return;
+                }
                 let hint: &str = if rate_limited {
                     RATE_LIMIT_ERR
                 } else if cur_id.wan_config.coord_url.trim().is_empty() {
@@ -3994,7 +4236,8 @@ unsafe fn openuu_connect_smart_inner(
             saved_code = tp.device_code.clone();
             emit_step(&format!("正在查询已信任设备 {} 的最新在线地址...", tp.device_name));
             if !cur_id.wan_config.coord_url.trim().is_empty() {
-                let resolve_res = if !pin_owned.trim().is_empty() && tp.device_code.len() == 9 {
+                let used_endpoint_lookup = pin_owned.trim().is_empty() || tp.device_code.len() != 9;
+                let resolve_res = if !used_endpoint_lookup {
                     coord_resolve_code(
                         &cur_id.endpoint_id_str(),
                         &cur_id.wan_config.coord_url,
@@ -4016,15 +4259,22 @@ unsafe fn openuu_connect_smart_inner(
                         UNIFIED_AUTH_OR_CODE_ERR.into(),
                     ))
                 };
-                if let Ok(resp) = resolve_res {
-                    if resp.found {
-                        if let Ok(t) = OpenUUTicket::decode(&resp.ticket) {
-                            if let Ok(addr) = t.to_endpoint_addr(&extra_relays) {
-                                target_ep_addr = Some(addr);
-                                resolved_ticket = Some(t);
+                match resolve_res {
+                    Ok(resp) => {
+                        coord_online = Some(resp.found && resp.online);
+                        if resp.found {
+                            if let Ok(t) = OpenUUTicket::decode(&resp.ticket) {
+                                if let Ok(addr) = t.to_endpoint_addr(&extra_relays) {
+                                    target_ep_addr = Some(addr);
+                                    resolved_ticket = Some(t);
+                                }
                             }
                         }
                     }
+                    Err(crate::error::OpenUUError::PairingRejected(_)) if used_endpoint_lookup => {
+                        coord_online = Some(false);
+                    }
+                    _ => {}
                 }
             }
             if target_ep_addr.is_none() && tp.last_ticket.starts_with(TICKET_PREFIX) {
@@ -4089,7 +4339,7 @@ unsafe fn openuu_connect_smart_inner(
             // live LAN / IPv6 / STUN P2P hole-punch candidates, then fall back to direct/relay EndpointAddr.
             emit_step("正在查询设备实时在线地址与 P2P 穿透路径...");
             if !cur_id.wan_config.coord_url.trim().is_empty() {
-                if let Ok(resp) = coord_resolve_endpoint(
+                match coord_resolve_endpoint(
                     &cur_id.endpoint_id_str(),
                     &cur_id.wan_config.coord_url,
                     cur_id.wan_config.allow_insecure_tls,
@@ -4097,15 +4347,22 @@ unsafe fn openuu_connect_smart_inner(
                 )
                 .await
                 {
-                    if resp.found && !resp.ticket.is_empty() {
-                        if let Ok(t) = OpenUUTicket::decode(&resp.ticket) {
-                            if let Ok(addr) = t.to_endpoint_addr(&extra_relays) {
-                                saved_code = t.device_code.clone();
-                                target_ep_addr = Some(addr);
-                                resolved_ticket = Some(t);
+                    Ok(resp) => {
+                        coord_online = Some(resp.found && resp.online);
+                        if resp.found && !resp.ticket.is_empty() {
+                            if let Ok(t) = OpenUUTicket::decode(&resp.ticket) {
+                                if let Ok(addr) = t.to_endpoint_addr(&extra_relays) {
+                                    saved_code = t.device_code.clone();
+                                    target_ep_addr = Some(addr);
+                                    resolved_ticket = Some(t);
+                                }
                             }
                         }
                     }
+                    Err(crate::error::OpenUUError::PairingRejected(_)) => {
+                        coord_online = Some(false);
+                    }
+                    Err(_) => {}
                 }
             }
             if target_ep_addr.is_none() {
@@ -4241,13 +4498,6 @@ unsafe fn openuu_connect_smart_inner(
             emit_step("connect failed: unable to build target EndpointAddr");
             return;
         };
-        emit_step(&format_progress_status(
-            "resolve",
-            "ok",
-            None,
-            None,
-            "已获取目标设备在线地址",
-        ));
         ep_addr = mode.filter_endpoint(ep_addr);
         if direct_only {
             ep_addr = strip_relays_from_endpoint_addr(ep_addr);
@@ -4380,6 +4630,35 @@ unsafe fn openuu_connect_smart_inner(
             || same_subnet_lan_sa.is_some()
             || !public_direct_candidates.is_empty();
 
+        if coord_online == Some(false) {
+            if !has_direct_candidates {
+                emit_step(&format_progress_status(
+                    "resolve",
+                    "failed",
+                    None,
+                    None,
+                    "目标电脑当前离线，请确认电脑已开机并运行 Tally Agent",
+                ));
+                emit_step("connect failed: host_offline");
+                return;
+            }
+            emit_step(&format_progress_status(
+                "resolve",
+                "active",
+                None,
+                None,
+                "协调服务显示设备离线，正在尝试局域网 / Tailscale 直连...",
+            ));
+        } else {
+            emit_step(&format_progress_status(
+                "resolve",
+                "ok",
+                None,
+                None,
+                "已获取目标设备在线地址",
+            ));
+        }
+
         if has_direct_candidates {
             if !lan_stage_reported {
                 let direct_desc = if !tailscale_candidates.is_empty() {
@@ -4492,6 +4771,16 @@ unsafe fn openuu_connect_smart_inner(
         }
         direct_set.shutdown().await;
 
+        if winner.is_some() && coord_online == Some(false) {
+            emit_step(&format_progress_status(
+                "resolve",
+                "ok",
+                None,
+                None,
+                "直连地址已连通",
+            ));
+        }
+
         if winner.is_none() && has_direct_candidates && !lan_stage_reported {
             emit_step(&format_progress_status(
                 "lan",
@@ -4500,6 +4789,18 @@ unsafe fn openuu_connect_smart_inner(
                 None,
                 "内网 / 端口直连未响应，进入跨网 P2P 打洞",
             ));
+        }
+
+        if winner.is_none() && should_report_host_offline_after_direct_fail(coord_online) {
+            emit_step(&format_progress_status(
+                "resolve",
+                "failed",
+                None,
+                None,
+                "目标电脑当前离线，请确认电脑已开机并运行 Tally Agent",
+            ));
+            emit_step("connect failed: host_offline");
+            return;
         }
 
         // ====================================================================
@@ -4518,6 +4819,7 @@ unsafe fn openuu_connect_smart_inner(
                     .filter(|s| !s.is_empty())
             });
 
+        let mut p2p_host_not_listening = false;
         if winner.is_none() && uses_dingpin && !coord_url_for_punch.is_empty() && target_ep_hex.len() == 64 {
             emit_step(&format_progress_status(
                 "p2p",
@@ -4585,6 +4887,7 @@ unsafe fn openuu_connect_smart_inner(
                     );
                     p2p_local_nat = local_nat;
                     p2p_remote_nat = remote_nat;
+                    p2p_host_not_listening = is_p2p_host_not_listening_failure(host_listening, &reason);
                     emit_step(&format_progress_status(
                         "p2p",
                         "failed",
@@ -4606,6 +4909,20 @@ unsafe fn openuu_connect_smart_inner(
             &extra_relays,
         );
         if winner.is_none() && free_blocked_relay {
+            if should_report_host_offline_instead_of_requires_pro(
+                coord_online,
+                p2p_host_not_listening,
+            ) {
+                emit_step(&format_progress_status(
+                    "resolve",
+                    "failed",
+                    None,
+                    None,
+                    "目标电脑当前离线，请确认电脑已开机并运行 Tally Agent",
+                ));
+                emit_step("connect failed: host_offline");
+                return;
+            }
             emit_step(&format_progress_status(
                 "relay",
                 "requires_pro",
@@ -4988,6 +5305,7 @@ unsafe fn openuu_connect_smart_inner(
             Err(e) => {
                 let msg = match e {
                     crate::error::OpenUUError::PairingRejected(ref m) => m.clone(),
+                    _ if p2p_host_not_listening => "host_offline".to_string(),
                     _ => {
                         let relays: Vec<String> =
                             ep_addr.relay_urls().map(|u| u.to_string()).collect();
@@ -5431,6 +5749,7 @@ unsafe fn diagnose_target(
             };
             let mut resolved_ticket: Option<OpenUUTicket> = None;
             let mut target_ep_addr: Option<EndpointAddr> = None;
+            let mut coord_online: Option<bool> = None;
             let emit_fail = |t_opt: Option<&OpenUUTicket>, msg: String| {
                 if is_current() {
                     let cached_nat = shared_iroh
@@ -5491,22 +5810,34 @@ unsafe fn diagnose_target(
                             Err(crate::error::OpenUUError::PairingRejected(ref m)) if m == RATE_LIMIT_ERR
                         );
                         if !is_rl {
-                            if let Some(ref tp) = trusted_entry {
-                                if !tp.endpoint_id.is_empty() {
-                                    match coord_resolve_endpoint(
-                                        &cur_id.endpoint_id_str(),
-                                        &cur_id.wan_config.coord_url,
-                                        cur_id.wan_config.allow_insecure_tls,
-                                        &tp.endpoint_id,
-                                    )
-                                    .await
-                                    {
-                                        Ok(ep_resp) => resolve_res = Ok(ep_resp),
-                                        Err(crate::error::OpenUUError::Wan(m)) => {
-                                            resolve_res = Err(crate::error::OpenUUError::Wan(m));
-                                        }
-                                        Err(_) => {}
+                            let fallback_ep = trusted_entry
+                                .as_ref()
+                                .map(|tp| tp.endpoint_id.as_str())
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| {
+                                    let hint = options.peer_hint.trim();
+                                    PublicKey::from_str(hint).ok().map(|_| hint)
+                                });
+                            if let Some(ep_id) = fallback_ep {
+                                match coord_resolve_endpoint(
+                                    &cur_id.endpoint_id_str(),
+                                    &cur_id.wan_config.coord_url,
+                                    cur_id.wan_config.allow_insecure_tls,
+                                    ep_id,
+                                )
+                                .await
+                                {
+                                    Ok(ep_resp) => {
+                                        coord_online = Some(ep_resp.found && ep_resp.online);
+                                        resolve_res = Ok(ep_resp);
                                     }
+                                    Err(crate::error::OpenUUError::Wan(m)) => {
+                                        resolve_res = Err(crate::error::OpenUUError::Wan(m));
+                                    }
+                                    Err(crate::error::OpenUUError::PairingRejected(_)) => {
+                                        coord_online = Some(false);
+                                    }
+                                    Err(_) => {}
                                 }
                             }
                         }
@@ -5514,12 +5845,16 @@ unsafe fn diagnose_target(
 
                     match resolve_res {
                         Ok(resp) if resp.found && !resp.ticket.is_empty() => {
+                            coord_online = Some(resp.online);
                             if let Ok(t) = OpenUUTicket::decode(&resp.ticket) {
                                 if let Ok(addr) = t.to_endpoint_addr(&extra_relays) {
                                     target_ep_addr = Some(addr);
                                     resolved_ticket = Some(t);
                                 }
                             }
+                        }
+                        Ok(_) => {
+                            coord_online = Some(false);
                         }
                         Err(crate::error::OpenUUError::PairingRejected(ref m))
                             if m == RATE_LIMIT_ERR =>
@@ -5557,6 +5892,13 @@ unsafe fn diagnose_target(
                 }
 
                 if target_ep_addr.is_none() {
+                    if !rate_limited && last_coord_wan_err.is_none() && coord_online == Some(false) {
+                        emit_fail(
+                            resolved_ticket.as_ref(),
+                            "host_offline: 目标电脑当前离线，请确认电脑已开机并运行 Tally Agent".to_string(),
+                        );
+                        return;
+                    }
                     let hint = if rate_limited {
                         RATE_LIMIT_ERR.to_string()
                     } else if cur_id.wan_config.coord_url.trim().is_empty() {
@@ -5571,7 +5913,8 @@ unsafe fn diagnose_target(
                 }
             } else if let Some(tp) = cur_id.find_trusted_by_code_or_id(&raw_target) {
                 if !cur_id.wan_config.coord_url.trim().is_empty() {
-                    let resolve_res = if !pin_owned.trim().is_empty() && tp.device_code.len() == 9 {
+                    let used_endpoint_lookup = pin_owned.trim().is_empty() || tp.device_code.len() != 9;
+                    let resolve_res = if !used_endpoint_lookup {
                         coord_resolve_code(
                             &cur_id.endpoint_id_str(),
                             &cur_id.wan_config.coord_url,
@@ -5593,15 +5936,22 @@ unsafe fn diagnose_target(
                             UNIFIED_AUTH_OR_CODE_ERR.into(),
                         ))
                     };
-                    if let Ok(resp) = resolve_res {
-                        if resp.found {
-                            if let Ok(t) = OpenUUTicket::decode(&resp.ticket) {
-                                if let Ok(addr) = t.to_endpoint_addr(&extra_relays) {
-                                    target_ep_addr = Some(addr);
-                                    resolved_ticket = Some(t);
+                    match resolve_res {
+                        Ok(resp) => {
+                            coord_online = Some(resp.found && resp.online);
+                            if resp.found {
+                                if let Ok(t) = OpenUUTicket::decode(&resp.ticket) {
+                                    if let Ok(addr) = t.to_endpoint_addr(&extra_relays) {
+                                        target_ep_addr = Some(addr);
+                                        resolved_ticket = Some(t);
+                                    }
                                 }
                             }
                         }
+                        Err(crate::error::OpenUUError::PairingRejected(_)) if used_endpoint_lookup => {
+                            coord_online = Some(false);
+                        }
+                        _ => {}
                     }
                 }
                 if target_ep_addr.is_none() && tp.last_ticket.starts_with(TICKET_PREFIX) {
@@ -5667,12 +6017,40 @@ unsafe fn diagnose_target(
                     }
                 }
             } else if let Ok(pk) = PublicKey::from_str(&raw_target) {
-                let addrs: Vec<TransportAddr> = extra_relays
-                    .iter()
-                    .cloned()
-                    .map(TransportAddr::Relay)
-                    .collect();
-                target_ep_addr = Some(EndpointAddr::from_parts(pk, addrs));
+                if !cur_id.wan_config.coord_url.trim().is_empty() {
+                    match coord_resolve_endpoint(
+                        &cur_id.endpoint_id_str(),
+                        &cur_id.wan_config.coord_url,
+                        cur_id.wan_config.allow_insecure_tls,
+                        &raw_target,
+                    )
+                    .await
+                    {
+                        Ok(resp) => {
+                            coord_online = Some(resp.found && resp.online);
+                            if resp.found && !resp.ticket.is_empty() {
+                                if let Ok(t) = OpenUUTicket::decode(&resp.ticket) {
+                                    if let Ok(addr) = t.to_endpoint_addr(&extra_relays) {
+                                        target_ep_addr = Some(addr);
+                                        resolved_ticket = Some(t);
+                                    }
+                                }
+                            }
+                        }
+                        Err(crate::error::OpenUUError::PairingRejected(_)) => {
+                            coord_online = Some(false);
+                        }
+                        Err(_) => {}
+                    }
+                }
+                if target_ep_addr.is_none() {
+                    let addrs: Vec<TransportAddr> = extra_relays
+                        .iter()
+                        .cloned()
+                        .map(TransportAddr::Relay)
+                        .collect();
+                    target_ep_addr = Some(EndpointAddr::from_parts(pk, addrs));
+                }
             } else {
                 // Direct IPv4 / IPv6 / DDNS hostname[:port]
                 let (host_part, port_part) = split_host_and_port(&raw_target, fallback_port);
@@ -5868,11 +6246,20 @@ unsafe fn diagnose_target(
                 }
             }
 
+            if should_report_host_offline_after_direct_fail(coord_online) {
+                emit_fail(
+                    resolved_ticket.as_ref(),
+                    "host_offline: 目标电脑当前离线，请确认电脑已开机并运行 Tally Agent".to_string(),
+                );
+                return;
+            }
+
             // 3.5 Standalone zero-media P2P hole-punch via coord before falling back to relay
             let coord_url_diag = cur_id.wan_config.coord_url.trim().to_string();
             let target_ep_diag = ep_addr.id.to_string();
             let mut diag_local_nat: Option<String> = None;
             let mut diag_remote_nat: Option<String> = None;
+            let mut diag_p2p_host_not_listening = false;
             if !coord_url_diag.is_empty() && target_ep_diag.len() == 64 {
                 emit_step("stage:path");
                 let expected_fp_diag = resolved_ticket
@@ -5935,10 +6322,13 @@ unsafe fn diagnose_target(
                     CoordPunchClientOutcome::Failed {
                         local_nat,
                         remote_nat,
-                        ..
+                        host_listening,
+                        reason,
                     } => {
                         diag_local_nat = Some(local_nat);
                         diag_remote_nat = Some(remote_nat);
+                        diag_p2p_host_not_listening =
+                            is_p2p_host_not_listening_failure(host_listening, &reason);
                     }
                 }
             }
@@ -5949,6 +6339,16 @@ unsafe fn diagnose_target(
                 cur_id.has_manual_relay_override(),
                 &extra_relays,
             ) {
+                if should_report_host_offline_instead_of_requires_pro(
+                    coord_online,
+                    diag_p2p_host_not_listening,
+                ) {
+                    emit_fail(
+                        resolved_ticket.as_ref(),
+                        "host_offline: 目标电脑当前离线，请确认电脑已开机并运行 Tally Agent".to_string(),
+                    );
+                    return;
+                }
                 if is_current() {
                     let local_env = crate::wan::detect_local_network_env();
                     let mut rep = LinkDiagReport {
@@ -6108,8 +6508,22 @@ pub unsafe extern "C" fn openuu_stop_host(rt: *mut OpenUURuntime) {
         return;
     }
     let rt = &*rt;
-    rt.host_running.store(false, Ordering::SeqCst);
+    let was_running = rt.host_running.swap(false, Ordering::SeqCst);
     rt.signal_host_stop_and_release_lease();
+    if was_running {
+        let cur_id = rt.snapshot_identity();
+        let coord_url = cur_id.wan_config.coord_url.trim().to_string();
+        let allow_insecure = cur_id.wan_config.allow_insecure_tls;
+        if !coord_url.is_empty() && normalize_device_code(&cur_id.device_code).len() == 9 {
+            rt.tokio_rt.spawn(async move {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(1800),
+                    coord_unregister(&coord_url, allow_insecure, &cur_id),
+                )
+                .await;
+            });
+        }
+    }
 
     if let Ok(mut guard) = rt.active_session.current.lock() {
         if let Some(session) = guard.take() {
@@ -9670,5 +10084,112 @@ mod tests {
             line,
             "progress|stage=relay|state=requires_pro|local_nat=cone|remote_nat=symmetric|detail=需要 Pro 中继"
         );
+    }
+
+    #[test]
+    fn host_offline_detection_and_requires_pro_guard() {
+        // Direct-fail guard only fires when coordinator explicitly reported offline.
+        assert!(!should_report_host_offline_after_direct_fail(None));
+        assert!(!should_report_host_offline_after_direct_fail(Some(true)));
+        assert!(should_report_host_offline_after_direct_fail(Some(false)));
+
+        // Local UDP/STUN failure with host_listening=false must NOT be misclassified as host offline.
+        assert!(!is_p2p_host_not_listening_failure(false, "no local UDP/IPv6 punch candidates"));
+        assert!(!is_p2p_host_not_listening_failure(false, "coord punch offer rejected"));
+        assert!(!is_p2p_host_not_listening_failure(true, "host is not listening for coord punch"));
+        assert!(is_p2p_host_not_listening_failure(false, "host is not listening for coord punch"));
+
+        // Pro-gate override fires on explicit offline or host-not-listening punch result.
+        assert!(!should_report_host_offline_instead_of_requires_pro(None, false));
+        assert!(!should_report_host_offline_instead_of_requires_pro(Some(true), false));
+        assert!(should_report_host_offline_instead_of_requires_pro(Some(false), false));
+        assert!(should_report_host_offline_instead_of_requires_pro(Some(true), true));
+        assert!(should_report_host_offline_instead_of_requires_pro(None, true));
+    }
+
+    #[test]
+    fn active_lan_probe_checks_reachability_and_fingerprint_without_hello() {
+        let rt = shared_tokio_runtime().expect("shared tokio runtime");
+        rt.block_on(async {
+            let host_id = DeviceIdentity::ephemeral("LAN-Probe-Host").expect("host id");
+            let cert_fp = host_id.cert_fingerprint.clone();
+            let ep = bind_host_endpoint(&host_id, "127.0.0.1:0".parse().unwrap())
+                .expect("bind host endpoint");
+            let addr = ep.local_addr().unwrap();
+
+            let accept_task = tokio::spawn({
+                let ep = ep.clone();
+                let host_id = host_id.clone();
+                async move {
+                    if let Some(inc) = ep.accept().await {
+                        let limiter = PinRateLimiter::default();
+                        let res = accept_quinn_incoming_handshake(
+                            inc,
+                            &host_id,
+                            Some("123456"),
+                            &limiter,
+                        )
+                        .await;
+                        assert!(
+                            matches!(res, Err(crate::error::OpenUUError::PreHandshakeClosed(_))),
+                            "expected PreHandshakeClosed on probe"
+                        );
+                    }
+                }
+            });
+
+            assert!(probe_lan_host_reachable(addr, Some(&cert_fp), Duration::from_millis(800)).await);
+            let _ = tokio::time::timeout(Duration::from_secs(2), accept_task).await;
+
+            // Mismatched fingerprint must be rejected
+            let wrong_fp = "00".repeat(32);
+            assert!(!probe_lan_host_reachable(addr, Some(&wrong_fp), Duration::from_millis(450)).await);
+
+            // Closed host must return false immediately
+            ep.close(0u32.into(), b"done");
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            assert!(!probe_lan_host_reachable(addr, Some(&cert_fp), Duration::from_millis(450)).await);
+        });
+    }
+
+    #[test]
+    fn collect_lan_probe_candidates_requires_pin_for_unverified_hint() {
+        let id = DeviceIdentity::ephemeral("Probe-Filter-Client").expect("client id");
+        let q_unpinned = DeviceProbeQuery {
+            id: "1".into(),
+            target: "123456789".into(),
+            pin: String::new(),
+            endpoint_id: String::new(),
+            mode: ConnectionMode::Dingpin,
+            port: 39481,
+            peer_hint: String::new(),
+            cert_fingerprint: String::new(),
+            lan_address: "192.168.1.50".into(),
+            lan_port: 39481,
+        };
+        let (cands, _) = collect_lan_probe_candidates(&q_unpinned, "123456789", "123456789", "", &id, &[]);
+        assert!(cands.is_empty(), "unpinned lan_address without mDNS must not be probed");
+
+        let q_pinned = DeviceProbeQuery {
+            cert_fingerprint: "ab".repeat(32),
+            ..q_unpinned
+        };
+        let (cands_pinned, _) = collect_lan_probe_candidates(&q_pinned, "123456789", "123456789", "", &id, &[]);
+        assert_eq!(cands_pinned.len(), 1);
+        assert_eq!(cands_pinned[0].0.to_string(), "192.168.1.50:39481");
+    }
+
+    #[test]
+    fn cloud_http_and_endpoint_check_run_on_shared_runtime() {
+        let bad_req = CString::new("{}").unwrap();
+        unsafe {
+            let ptr = openuu_cloud_http_request_json(bad_req.as_ptr());
+            assert!(!ptr.is_null());
+            let s = CStr::from_ptr(ptr).to_str().unwrap().to_string();
+            openuu_free_string(ptr);
+            assert!(s.contains("\"error\""));
+            let rc = openuu_check_network_endpoints(bad_req.as_ptr());
+            assert!(rc == -3 || rc != -99);
+        }
     }
 }

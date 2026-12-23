@@ -150,7 +150,7 @@ struct StudioTopPillView: View {
                             .lineLimit(1)
                     }
                 } else if runningAgentCount > 0 {
-                    Text("\(runningAgentCount) 个 Agent 运行中")
+                    Text("\(runningAgentCount) 个会话运行中")
                         .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(darkPaper.readout)
                         .lineLimit(1)

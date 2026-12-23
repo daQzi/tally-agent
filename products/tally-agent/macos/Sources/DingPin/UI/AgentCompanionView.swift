@@ -9,6 +9,7 @@ struct AgentCompanionView: View {
     let palette: PrismPalette
     @Environment(\.colorScheme) private var colorScheme
     @State private var showAllTools = false
+    @State private var expandedDecisionIDs: Set<String> = []
 
     private var paper: BrushedReelTokens.Palette {
         colorScheme == .dark ? BrushedReelTokens.dark : BrushedReelTokens.light
@@ -207,7 +208,11 @@ struct AgentCompanionView: View {
     }
 
     private func decisionCard(_ session: AgentSessionSnapshot, counter: String, isUrgent: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let showProject = !session.projectName.isEmpty && session.projectName != session.agent.displayName
+        let fullText = session.effectiveMarkdown
+        let isLong = fullText.count > 160 || fullText.contains("\n")
+        let isExpanded = expandedDecisionIDs.contains(session.sessionID)
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text(session.agent.displayName)
                     .font(.system(size: 11.5, weight: .medium))
@@ -215,7 +220,7 @@ struct AgentCompanionView: View {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 3)
                     .background(isUrgent ? paper.chipButter : paper.chipMist, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                if !session.projectName.isEmpty {
+                if showProject {
                     Text(session.projectName)
                         .font(.system(size: 13))
                         .foregroundStyle(paper.secondary)
@@ -232,11 +237,28 @@ struct AgentCompanionView: View {
                     .foregroundStyle(paper.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !session.detail.isEmpty {
-                Text(session.detail)
+            if !fullText.isEmpty {
+                let displayedBody = isExpanded
+                    ? AgentHookNormalizer.formatMarkdownForNotification(fullText, maxLength: 6000)
+                    : (session.detail.isEmpty ? AgentHookNormalizer.stripMarkdownForPreview(fullText, maxLength: 260) : session.detail)
+                Text(displayedBody)
                     .font(.system(size: 14))
                     .foregroundStyle(paper.secondary)
-                    .lineLimit(3)
+                    .lineLimit(isExpanded ? nil : 3)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if isLong {
+                    Button(isExpanded ? "收起" : "展开完整回复") {
+                        if isExpanded {
+                            expandedDecisionIDs.remove(session.sessionID)
+                        } else {
+                            expandedDecisionIDs.insert(session.sessionID)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(paper.ink)
+                }
             }
 
             HStack(spacing: 10) {
@@ -283,7 +305,12 @@ struct AgentCompanionView: View {
                         .padding(.vertical, 2.5)
                         .background(session.phase == .working ? paper.chipSage : paper.chipMist, in: Capsule())
                 }
-                Text([session.agent.displayName, session.projectName, session.detail].filter { !$0.isEmpty }.joined(separator: " · "))
+                let subtitleParts = [
+                    session.agent.displayName,
+                    session.projectName == session.agent.displayName ? "" : session.projectName,
+                    session.detail
+                ].filter { !$0.isEmpty }
+                Text(subtitleParts.joined(separator: " · "))
                     .font(.system(size: 12.5))
                     .foregroundStyle(paper.secondary)
                     .lineLimit(1)
@@ -355,12 +382,15 @@ struct AgentCompanionView: View {
             sessionID: session.sessionID,
             cwd: session.cwd,
             projectName: session.projectName,
+            sessionTitle: session.sessionTitle,
             phase: .completed,
             headline: session.headline,
             detail: session.detail,
+            markdownBody: session.markdownBody,
             matchedPinID: session.matchedPinID,
             matchedWindowID: session.matchedWindowID,
             matchedPID: session.matchedPID,
+            ancestorPIDs: session.ancestorPIDs,
             updatedAt: Date(),
             lastAlertAt: session.lastAlertAt
         )

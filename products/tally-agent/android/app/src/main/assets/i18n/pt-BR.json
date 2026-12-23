@@ -80,6 +80,8 @@
   "common.save": "Salvar",
   "common.start": "Iniciar",
   "common.stop": "Parar",
+  "conn.error_host_offline": "Este computador parece estar offline. Verifique se está ligado e se o Tally Agent está em execução.",
+  "conn.error_pro_relay_unavailable": "A conexão direta está bloqueada e o relay em nuvem Pro está temporariamente indisponível. Verifique se o computador está online e tente novamente.",
   "conn.ios_upgrade_desktop_hint": "Faça upgrade no Tally desktop para sincronizar automaticamente ou use Tailscale gratuitamente.",
   "conn.nat_cone": "NAT cônico",
   "conn.nat_open": "Direto / Público",

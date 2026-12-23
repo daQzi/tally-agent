@@ -51,6 +51,7 @@ public sealed class CloudAccountService : IDisposable
     public List<CloudRedeemRecord> RedeemHistory { get; private set; } = new();
 
     public Func<CloudDeviceRegistration>? DeviceRegistrationProvider { get; set; }
+    public Func<bool>? IsHostRunningProvider { get; set; }
     public event Action? StateChanged;
     public CloudNetworkConfig? LatestNetworkConfig { get; private set; }
     public event Action<RelayTokenResponse?>? RelayTokenUpdated;
@@ -515,6 +516,7 @@ public sealed class CloudAccountService : IDisposable
     private async Task SendBoundHostHeartbeatIfBoundAsync()
     {
         if (string.IsNullOrWhiteSpace(_boundHostId)) return;
+        if (IsHostRunningProvider is not null && !IsHostRunningProvider()) return;
         var reg = DeviceRegistrationProvider?.Invoke();
         if (reg is null || reg.EndpointId.Length != 64) return;
         try
@@ -533,10 +535,32 @@ public sealed class CloudAccountService : IDisposable
         catch { }
     }
 
+    public void NotifyHostRunningStateChanged()
+    {
+        if (!IsFeatureEnabled) return;
+        var hostRunning = IsHostRunningProvider?.Invoke() ?? true;
+        if (!hostRunning)
+        {
+            if (RelayToken is not null || !string.IsNullOrEmpty(_activeRelayTicket))
+            {
+                _activeRelayTicket = string.Empty;
+                RelayToken = null;
+                RelayTokenUpdated?.Invoke(null);
+            }
+            return;
+        }
+        if (IsAuthenticated && !string.IsNullOrWhiteSpace(_boundHostId))
+        {
+            _ = RefreshRelayLeaseSilentlyAsync();
+            _ = SendBoundHostHeartbeatIfBoundAsync();
+        }
+    }
+
     public async Task RefreshRelayLeaseSilentlyAsync()
     {
         if (!IsFeatureEnabled || !IsAuthenticated) return;
-        if (!(Entitlement.Features?.ProRelay ?? false) || string.IsNullOrWhiteSpace(_boundHostId))
+        var hostRunning = IsHostRunningProvider?.Invoke() ?? true;
+        if (!hostRunning || !(Entitlement.Features?.ProRelay ?? false) || string.IsNullOrWhiteSpace(_boundHostId))
         {
             if (RelayToken is not null)
             {

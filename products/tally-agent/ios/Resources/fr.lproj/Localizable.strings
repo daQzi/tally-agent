@@ -974,6 +974,8 @@
 "conn.state_requires_pro" = "Pro requis";
 "conn.relay_requires_pro_title" = "P2P bloqué — Le relais cloud nécessite Pro";
 "conn.relay_requires_pro_body" = "Ni le LAN ni le P2P n'ont pu traverser ce réseau (NAT symétrique ou pare-feu). LAN, Tailscale et P2P restent gratuits ; le relais cloud requiert Pro.";
+"conn.error_host_offline" = "Cet ordinateur semble hors ligne. Vérifiez qu'il est allumé et que Tally Agent est en cours d'exécution.";
+"conn.error_pro_relay_unavailable" = "La connexion directe est bloquée et le relais cloud Pro est temporairement indisponible. Vérifiez que l'ordinateur est en ligne et réessayez.";
 "conn.upgrade_pro_relay" = "Passer à Pro";
 "conn.switch_tailscale" = "Utiliser Tailscale (Gratuit)";
 "conn.ios_upgrade_desktop_hint" = "Passez à Pro sur Tally ordinateur pour synchroniser automatiquement, ou utilisez Tailscale gratuitement.";

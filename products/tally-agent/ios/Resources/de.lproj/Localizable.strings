@@ -974,6 +974,8 @@
 "conn.state_requires_pro" = "Pro erforderlich";
 "conn.relay_requires_pro_title" = "Direktes P2P blockiert — Cloud-Relay benötigt Pro";
 "conn.relay_requires_pro_body" = "LAN und P2P konnten dieses Netzwerk nicht direkt durchdringen (z. B. symmetrisches NAT). LAN, Tailscale und P2P sind kostenlos; Cloud-Relay erfordert Pro.";
+"conn.error_host_offline" = "Dieser Computer ist derzeit offline. Stelle sicher, dass er eingeschaltet ist und Tally Agent läuft.";
+"conn.error_pro_relay_unavailable" = "Direktverbindung blockiert und das Pro-Cloud-Relay ist derzeit nicht erreichbar. Prüfe, ob der Computer online ist, und versuche es erneut.";
 "conn.upgrade_pro_relay" = "Auf Pro upgraden";
 "conn.switch_tailscale" = "Tailscale (Kostenlos)";
 "conn.ios_upgrade_desktop_hint" = "Upgrade auf dem Tally-Desktop, um Pro automatisch zu synchronisieren, oder nutze kostenloses Tailscale.";

@@ -80,6 +80,8 @@
   "common.save": "Speichern",
   "common.start": "Starten",
   "common.stop": "Stoppen",
+  "conn.error_host_offline": "Dieser Computer ist derzeit offline. Stelle sicher, dass er eingeschaltet ist und Tally Agent läuft.",
+  "conn.error_pro_relay_unavailable": "Direktverbindung blockiert und das Pro-Cloud-Relay ist derzeit nicht erreichbar. Prüfe, ob der Computer online ist, und versuche es erneut.",
   "conn.ios_upgrade_desktop_hint": "Upgrade auf dem Tally-Desktop, um Pro automatisch zu synchronisieren, oder nutze kostenloses Tailscale.",
   "conn.nat_cone": "Cone-NAT",
   "conn.nat_open": "Direkt / Öffentlich",

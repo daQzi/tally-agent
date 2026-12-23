@@ -10,6 +10,7 @@ public struct MobileAgentFeedView: View {
     private let l10n = L10nStore.shared
 
     @State private var replyingSession: MobileAgentHookSession?
+    @State private var viewingFullSession: MobileAgentHookSession?
     @State private var draftText: String = ""
     @State private var submitOnSend: Bool = true
     @State private var voiceRecorder = MobileVoiceDraftRecorder()
@@ -24,6 +25,7 @@ public struct MobileAgentFeedView: View {
         let metal = palette.isDark ? BrushedReelTokens.dark : BrushedReelTokens.light
         let sessions = viewModel.agentHookSessions
         let attentionCount = sessions.filter(\.needsAttention).count
+        let runningCount = sessions.filter(\.isWorking).count
 
         VStack(spacing: 0) {
             // Porcelain Deck top chrome: 44pt white hairline circle buttons + quiet metadata
@@ -87,8 +89,10 @@ public struct MobileAgentFeedView: View {
                     // Porcelain Deck soft grey assistant bubble (no border, no tail)
                     Text(
                         attentionCount > 0
-                            ? "电脑端有 \(attentionCount) 个编程会话等待你的确认或回复，可以直接语音发草稿，或一键远控接管。"
-                            : "已连接 \(viewModel.hostName.isEmpty ? "电脑" : viewModel.hostName)，当前有 \(sessions.count) 个编程会话记录。任意 Agent 需要审批时会自动置顶推送。"
+                            ? "电脑端有 \(attentionCount) 条会话等待你的确认或回复，可以直接语音发草稿，或一键远控接管。"
+                            : (runningCount > 0
+                                ? "已连接 \(viewModel.hostName.isEmpty ? "电脑" : viewModel.hostName)，当前有 \(runningCount) 个会话正在运行；需要审批或完成回复时会自动推送。"
+                                : "已连接 \(viewModel.hostName.isEmpty ? "电脑" : viewModel.hostName)，当前有 \(sessions.count) 个编程会话记录。任意 Agent 需要审批时会自动置顶推送。")
                     )
                     .font(.system(size: 15))
                     .lineSpacing(4)
@@ -153,6 +157,11 @@ public struct MobileAgentFeedView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+        .sheet(item: $viewingFullSession) { session in
+            fullReplySheet(session: session, palette: palette, metal: metal)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
     }
 
     private func emptyStateCard(palette: DingPinMobilePalette) -> some View {
@@ -181,6 +190,10 @@ public struct MobileAgentFeedView: View {
         metal: BrushedReelTokens.Palette
     ) -> some View {
         let urgent = session.needsAttention
+        let showProject = !session.projectName.isEmpty && session.projectName != session.agentName
+        let fullReply = session.fullReplyMarkdown
+        let isLongReply = fullReply.count > 260 || fullReply.components(separatedBy: "\n").count >= 5
+        let phaseChip = phaseChipColors(session.phase, metal: metal)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text(session.agentName)
@@ -190,12 +203,19 @@ public struct MobileAgentFeedView: View {
                     .padding(.vertical, 3)
                     .background(urgent ? metal.chipButter : metal.chipMist, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
 
-                if !session.projectName.isEmpty {
+                if showProject {
                     Text(session.projectName)
                         .font(.system(size: 13.5))
                         .foregroundStyle(palette.muted)
                         .lineLimit(1)
                 }
+
+                Text(phaseDisplayLabel(session.phase))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(phaseChip.fg)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(phaseChip.bg, in: Capsule())
 
                 Spacer()
 
@@ -206,16 +226,40 @@ public struct MobileAgentFeedView: View {
 
             if !session.headline.isEmpty {
                 Text(session.headline)
-                    .font(.system(size: 21, weight: .medium, design: .serif))
+                    .font(.system(size: 20, weight: .medium, design: .serif))
                     .tracking(-0.3)
                     .foregroundStyle(palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !session.detail.isEmpty {
-                Text(session.detail)
-                    .font(.system(size: 14.5))
-                    .foregroundStyle(palette.muted)
-                    .lineLimit(3)
+            if !fullReply.isEmpty {
+                MobileMarkdownView(
+                    markdown: fullReply,
+                    palette: palette,
+                    collapsible: true,
+                    collapsedBlockLimit: 4,
+                    onCopyCode: { code in
+                        UIPasteboard.general.string = code
+                        viewModel.showToast("已复制代码")
+                    }
+                )
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(palette.recessed, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                if isLongReply {
+                    Button {
+                        viewingFullSession = session
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .font(.caption.weight(.semibold))
+                            Text("查看完整回复")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(palette.azure)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
             HStack(spacing: 10) {
@@ -257,15 +301,73 @@ public struct MobileAgentFeedView: View {
         .shadow(color: .black.opacity(palette.isDark ? 0 : 0.045), radius: 18, y: 6)
     }
 
+    private func fullReplySheet(
+        session: MobileAgentHookSession,
+        palette: DingPinMobilePalette,
+        metal: BrushedReelTokens.Palette
+    ) -> some View {
+        let headerParts = [
+            session.agentName,
+            (session.projectName.isEmpty || session.projectName == session.agentName) ? "" : session.projectName,
+            phaseDisplayLabel(session.phase)
+        ].filter { !$0.isEmpty }
+        return NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(headerParts.joined(separator: " · "))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.muted)
+
+                    if !session.headline.isEmpty {
+                        Text(session.headline)
+                            .font(.system(size: 20, weight: .medium, design: .serif))
+                            .foregroundStyle(palette.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    MobileMarkdownView(
+                        markdown: session.fullReplyMarkdown,
+                        palette: palette,
+                        collapsible: false,
+                        onCopyCode: { code in
+                            UIPasteboard.general.string = code
+                            viewModel.showToast("已复制代码")
+                        }
+                    )
+                    .padding(14)
+                    .background(palette.recessed, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .padding(18)
+            }
+            .background(BrushedReelBackdrop(isDark: palette.isDark).ignoresSafeArea())
+            .navigationTitle("完整回复")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") {
+                        viewingFullSession = nil
+                    }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("复制") {
+                        UIPasteboard.general.string = session.fullReplyMarkdown
+                        viewModel.showToast("已复制完整回复")
+                    }
+                }
+            }
+        }
+    }
+
     private func voiceDraftSheet(
         session: MobileAgentHookSession,
         palette: DingPinMobilePalette,
         metal: BrushedReelTokens.Palette
     ) -> some View {
-        NavigationStack {
+        let projectSuffix = (!session.projectName.isEmpty && session.projectName != session.agentName) ? " · \(session.projectName)" : ""
+        return NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(session.agentName) · \(session.projectName)")
+                    Text("\(session.agentName)\(projectSuffix)")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.ink)
                     if !session.headline.isEmpty {
@@ -274,6 +376,24 @@ public struct MobileAgentFeedView: View {
                             .foregroundStyle(palette.muted)
                             .lineLimit(2)
                     }
+                }
+
+                if !session.fullReplyMarkdown.isEmpty {
+                    ScrollView {
+                        MobileMarkdownView(
+                            markdown: session.fullReplyMarkdown,
+                            palette: palette,
+                            collapsible: false,
+                            onCopyCode: { code in
+                                UIPasteboard.general.string = code
+                                viewModel.showToast("已复制代码")
+                            }
+                        )
+                        .padding(10)
+                    }
+                    .frame(maxHeight: 150)
+                    .background(palette.recessed, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.border, lineWidth: 0.6))
                 }
 
                 // Quick action chips
@@ -387,11 +507,26 @@ public struct MobileAgentFeedView: View {
 
     private func phaseDisplayLabel(_ phase: String) -> String {
         switch phase.lowercased() {
-        case "waiting_approval": return "待批准"
+        case "needs_attention", "waiting_approval": return "待确认"
         case "waiting_input": return "待回复"
+        case "failed", "error", "blocked": return "执行异常"
         case "completed", "done": return "已完成"
-        case "error", "blocked": return "需处理"
+        case "working", "running", "busy": return "运行中"
+        case "idle": return "空闲"
         default: return "运行中"
+        }
+    }
+
+    private func phaseChipColors(_ phase: String, metal: BrushedReelTokens.Palette) -> (bg: Color, fg: Color) {
+        switch phase.lowercased() {
+        case "needs_attention", "waiting_approval", "waiting_input":
+            return (metal.chipButter, metal.chipButterInk)
+        case "failed", "error", "blocked":
+            return (metal.signal.opacity(0.14), metal.signal)
+        case "working", "running", "busy":
+            return (metal.chipSage, metal.chipSageInk)
+        default:
+            return (metal.chipMist, metal.chipMistInk)
         }
     }
 }

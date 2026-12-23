@@ -287,6 +287,7 @@ public final class CompanionController {
             }
             isRunning = true
             isStarting = false
+            appState?.cloudAccount.notifyHostRunningStateChanged()
             if openuuPort > 0 {
                 lastActionToast = L10n.format("settings.remote.service_started", default: "已启动高速远控服务（QUIC 端口 %d）", Int(openuuPort))
             } else if port > 0 {
@@ -314,6 +315,7 @@ public final class CompanionController {
         port = 0
         lastClientActivityAt = nil
         lastClientIP = nil
+        appState?.cloudAccount.notifyHostRunningStateChanged()
     }
 
     func appLink(for pinID: UUID? = nil) -> String? {
@@ -1031,15 +1033,18 @@ public final class CompanionController {
 
     public func pushAgentHooksFeed() {
         guard openuuClientConnected, let bridge = openuuBridge, let appState else { return }
+        _ = appState.agentHooks.reconcileStaleWorkingSessions(notify: false)
         struct AgentSessionDTO: Encodable {
             let session_id: String
             let agent: String
             let agent_name: String
             let project_name: String
+            let session_title: String
             let cwd: String
             let phase: String
             let headline: String
             let detail: String
+            let markdown_body: String
             let updated_at_ms: Int64
         }
         struct FeedPayload: Encodable {
@@ -1054,10 +1059,12 @@ public final class CompanionController {
                     agent: s.agent.rawValue,
                     agent_name: s.agent.displayName,
                     project_name: s.projectName,
+                    session_title: s.sessionTitle,
                     cwd: s.cwd,
                     phase: s.phase.rawValue,
                     headline: s.headline,
                     detail: s.detail,
+                    markdown_body: s.effectiveMarkdown,
                     updated_at_ms: Int64(s.updatedAt.timeIntervalSince1970 * 1000)
                 )
             }
@@ -1068,16 +1075,21 @@ public final class CompanionController {
 
     public func notifyMobileAgentAlert(
         agentName: String,
+        projectName: String = "",
         headline: String,
         body: String,
         timestampMs: UInt64
     ) {
         guard openuuClientConnected, let bridge = openuuBridge else { return }
+        let title = (projectName.isEmpty || projectName == agentName)
+            ? agentName
+            : "\(agentName) · \(projectName)"
+        let formattedBody = AgentHookNormalizer.formatMarkdownForNotification(body, maxLength: 2400)
         bridge.sendNotification(
             bundleID: "app.tally.agent",
-            title: "[\(agentName)] \(headline)",
-            subtitle: "",
-            body: String(body.prefix(180)),
+            title: title,
+            subtitle: headline,
+            body: formattedBody.isEmpty ? headline : formattedBody,
             timestampMS: timestampMs
         )
     }

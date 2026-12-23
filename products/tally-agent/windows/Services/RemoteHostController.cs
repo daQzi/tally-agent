@@ -103,6 +103,7 @@ public sealed partial class RemoteHostController : IDisposable
     private int _appListPushPendingInclude;
 
     public bool IsRunning { get; private set; }
+    public event Action<bool>? RunningStateChanged;
     public RemoteAccessState AccessState
     {
         get
@@ -256,6 +257,7 @@ public sealed partial class RemoteHostController : IDisposable
         RegisterTakeoverSignalListener();
         SubscribeNetworkChangeEvents();
         IsRunning = true;
+        RunningStateChanged?.Invoke(true);
         RecordConnectionEvent("host_started");
         StatusText = L10nService.Instance.Format("settings.remote.service_started", BoundPort);
         RefreshIdentity();
@@ -291,6 +293,7 @@ public sealed partial class RemoteHostController : IDisposable
         }
         _mobileViewport.RestoreAllNow();
         IsRunning = false;
+        RunningStateChanged?.Invoke(false);
         BoundPort = 0;
         UpdateHostDiagState();
         StatusText = L10nService.Instance["common.idle"];
@@ -1384,6 +1387,7 @@ public sealed partial class RemoteHostController : IDisposable
     private void PushAgentHooksFeed()
     {
         if (!IsClientConnected || _bridge == null || _agentHooks == null) return;
+        _ = _agentHooks.ReconcileStaleWorkingSessions(notify: false);
         var items = _agentHooks.GetSessionsSnapshot()
             .Take(24)
             .Select(s => new AgentHookSessionWireDto
@@ -1392,6 +1396,7 @@ public sealed partial class RemoteHostController : IDisposable
                 Agent = s.Agent.CliIdentifier(),
                 AgentName = s.Agent.DisplayName(),
                 ProjectName = s.ProjectName,
+                SessionTitle = s.SessionTitle,
                 Cwd = s.Cwd,
                 Phase = s.Phase switch
                 {
@@ -1403,6 +1408,7 @@ public sealed partial class RemoteHostController : IDisposable
                 },
                 Headline = s.Headline,
                 Detail = s.Detail,
+                MarkdownBody = s.EffectiveMarkdown,
                 UpdatedAtMs = new DateTimeOffset(s.UpdatedAtUtc).ToUnixTimeMilliseconds()
             })
             .ToList();
@@ -1412,8 +1418,16 @@ public sealed partial class RemoteHostController : IDisposable
     private void NotifyMobileAgentAlert(AgentHookEvent ev)
     {
         if (!IsClientConnected || _bridge == null) return;
-        var body = ev.Detail.Length > 180 ? ev.Detail[..180] : ev.Detail;
-        _bridge.SendNotification("app.tally.agent", $"[{ev.Agent.DisplayName()}] {ev.Headline}", "", body, ev.TimestampMs);
+        var title = !string.IsNullOrWhiteSpace(ev.ProjectName) && ev.ProjectName != ev.Agent.DisplayName()
+            ? $"{ev.Agent.DisplayName()} · {ev.ProjectName}"
+            : ev.Agent.DisplayName();
+        var body = AgentHookNormalizer.FormatMarkdownForNotification(ev.MarkdownText, 2400);
+        _bridge.SendNotification(
+            "app.tally.agent",
+            title,
+            ev.Headline,
+            string.IsNullOrEmpty(body) ? ev.Headline : body,
+            ev.TimestampMs);
     }
 
     private static bool SafeIsSecureDesktopActive()

@@ -974,6 +974,8 @@
 "conn.state_requires_pro" = "Pro が必要";
 "conn.relay_requires_pro_title" = "P2P 不可のためクラウド中継 (Pro) が必要です";
 "conn.relay_requires_pro_body" = "LAN およびクロスネット P2P 接続を試行しましたが、対称型 NAT や厳格なファイアウォールにより直接到達できませんでした。LAN・Tailscale・P2P は無料ですが、クラウド中継には Pro が必要です。";
+"conn.error_host_offline" = "このコンピュータはオフラインです。電源が入っており、Tally Agent が起動しているか確認してください。";
+"conn.error_pro_relay_unavailable" = "直接接続できず、クラウド高速リレーを取得できませんでした。コンピュータがオンラインでネットワークが正常か確認して再試行してください。";
 "conn.upgrade_pro_relay" = "Pro にアップグレード";
 "conn.switch_tailscale" = "Tailscale で無料直結";
 "conn.ios_upgrade_desktop_hint" = "Tally デスクトップ版で Pro にアップグレードすると本機へ自動同期されます。または Tailscale をご利用ください。";

@@ -1996,6 +1996,26 @@ pub fn format_iroh_tunnel_ready_step(telemetry: &LinkTelemetry) -> String {
     }
 }
 
+/// Phase 1 lightweight QUIC+TLS reachability probe without sending `Hello`
+/// (hosts silently ignore `PreHandshakeClosed` with zero PIN lockout or UI noise).
+pub async fn probe_lan_host_reachable(
+    host_addr: SocketAddr,
+    expected_cert_fingerprint: Option<&str>,
+    timeout: Duration,
+) -> bool {
+    let expected = expected_cert_fingerprint
+        .map(str::trim)
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|s| s.to_ascii_lowercase());
+    match tokio::time::timeout(timeout, dial_host_pinned(host_addr, expected)).await {
+        Ok(Ok(dialed)) => {
+            dialed.close();
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Phase 1: Dial a direct QUIC (`ip:port`) transport without sending `Hello`.
 pub async fn dial_host_pinned(
     host_addr: SocketAddr,

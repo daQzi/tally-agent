@@ -1366,15 +1366,14 @@ async fn probe_reachable_relay_configs(
     if relays.is_empty() {
         return Vec::new();
     }
-    let builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(3500))
-        .connect_timeout(Duration::from_millis(2500))
-        .user_agent(concat!("Tally/", env!("CARGO_PKG_VERSION")))
-        .danger_accept_invalid_certs(allow_insecure_tls);
     let custom_ca = relay_ca(relays);
-    let Ok(client) = add_custom_ip_ca(builder, custom_ca).build() else {
+    let Ok(client) = pooled_http_client(
+        allow_insecure_tls,
+        false,
+        custom_ca,
+        Duration::from_millis(3500),
+        Duration::from_millis(2500),
+    ) else {
         return relays
             .iter()
             .cloned()
@@ -1511,12 +1510,13 @@ pub(crate) async fn execute_cloud_http_request(req: CloudHttpRequest) -> CloudHt
         }
     };
     let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(15_000).clamp(1_000, 60_000));
-    let builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
-        .connect_timeout(Duration::from_secs(6));
-    let client = match add_custom_ip_ca(builder, ip_ca_for(parsed_url.as_str())).build() {
+    let client = match pooled_http_client(
+        false,
+        false,
+        ip_ca_for(parsed_url.as_str()),
+        timeout,
+        Duration::from_secs(6),
+    ) {
         Ok(c) => c,
         Err(err) => {
             return CloudHttpResponse {
@@ -1594,12 +1594,13 @@ pub(crate) async fn check_network_endpoints(settings: &WanConfig) -> i32 {
         if base.trim().is_empty() {
             return false;
         }
-        let builder = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(3))
-            .connect_timeout(Duration::from_secs(2));
-        let Ok(client) = add_custom_ip_ca(builder, ip_ca_for(base)).build() else {
+        let Ok(client) = pooled_http_client(
+            false,
+            false,
+            ip_ca_for(base),
+            Duration::from_secs(3),
+            Duration::from_secs(2),
+        ) else {
             return false;
         };
         let Ok(response) = client.get(format!("{base}/health")).send().await else {
@@ -1666,12 +1667,13 @@ pub(crate) async fn fetch_selfhosted_bootstrap(coord_url: &str) -> serde_json::V
     };
     init_crypto();
     let base = parsed.as_str().trim_end_matches('/');
-    let builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(6))
-        .connect_timeout(Duration::from_secs(4));
-    let Ok(client) = add_custom_ip_ca(builder, ip_ca_for(base)).build() else {
+    let Ok(client) = pooled_http_client(
+        false,
+        false,
+        ip_ca_for(base),
+        Duration::from_secs(6),
+        Duration::from_secs(4),
+    ) else {
         return serde_json::json!({ "ok": false, "error": "tls_client_init_failed" });
     };
     let resp = match client.get(format!("{base}/v1/bootstrap")).send().await {
@@ -2082,33 +2084,85 @@ pub fn build_coord_signing_message(
     }
 }
 
-fn build_http_client(allow_insecure_tls: bool, custom_ca: Option<&[u8]>) -> Result<reqwest::Client> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct HttpClientPoolKey {
+    allow_insecure_tls: bool,
+    ipv4_only: bool,
+    custom_ca_hash: Option<[u8; 32]>,
+    timeout_ms: u64,
+    connect_timeout_ms: u64,
+}
+
+const MAX_HTTP_CLIENT_POOL_ENTRIES: usize = 32;
+
+fn http_client_pool() -> &'static Mutex<HashMap<HttpClientPoolKey, reqwest::Client>> {
+    static POOL: std::sync::OnceLock<Mutex<HashMap<HttpClientPoolKey, reqwest::Client>>> =
+        std::sync::OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn pooled_http_client(
+    allow_insecure_tls: bool,
+    ipv4_only: bool,
+    custom_ca: Option<&[u8]>,
+    timeout: Duration,
+    connect_timeout: Duration,
+) -> Result<reqwest::Client> {
+    let key = HttpClientPoolKey {
+        allow_insecure_tls,
+        ipv4_only,
+        custom_ca_hash: custom_ca.map(|pem| Sha256::digest(pem).into()),
+        timeout_ms: timeout.as_millis().min(u64::MAX as u128) as u64,
+        connect_timeout_ms: connect_timeout.as_millis().min(u64::MAX as u128) as u64,
+    };
+    if let Ok(guard) = http_client_pool().lock() {
+        if let Some(existing) = guard.get(&key) {
+            return Ok(existing.clone());
+        }
+    }
+
     init_crypto();
-    let builder = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .connect_timeout(Duration::from_secs(8))
+        .timeout(timeout)
+        .connect_timeout(connect_timeout)
         .user_agent(concat!("Tally/", env!("CARGO_PKG_VERSION")))
         .danger_accept_invalid_certs(allow_insecure_tls);
-    add_custom_ip_ca(builder, custom_ca)
+    if ipv4_only {
+        builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    }
+    let client = add_custom_ip_ca(builder, custom_ca)
         .build()
-        .map_err(|e| OpenUUError::Wan(format!("http client init failed: {e}")))
+        .map_err(|e| OpenUUError::Wan(format!("http client init failed: {e}")))?;
+
+    if let Ok(mut guard) = http_client_pool().lock() {
+        if guard.len() >= MAX_HTTP_CLIENT_POOL_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key, client.clone());
+    }
+    Ok(client)
+}
+
+fn build_http_client(allow_insecure_tls: bool, custom_ca: Option<&[u8]>) -> Result<reqwest::Client> {
+    pooled_http_client(
+        allow_insecure_tls,
+        false,
+        custom_ca,
+        Duration::from_secs(12),
+        Duration::from_secs(8),
+    )
 }
 
 fn build_http_client_v4(allow_insecure_tls: bool, custom_ca: Option<&[u8]>) -> Result<reqwest::Client> {
-    init_crypto();
-    let builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-        .timeout(Duration::from_secs(10))
-        .connect_timeout(Duration::from_secs(6))
-        .user_agent(concat!("Tally/", env!("CARGO_PKG_VERSION")))
-        .danger_accept_invalid_certs(allow_insecure_tls);
-    add_custom_ip_ca(builder, custom_ca)
-        .build()
-        .map_err(|e| OpenUUError::Wan(format!("http v4 client init failed: {e}")))
+    pooled_http_client(
+        allow_insecure_tls,
+        true,
+        custom_ca,
+        Duration::from_secs(10),
+        Duration::from_secs(6),
+    )
 }
 
 pub(crate) fn format_reqwest_error(e: &reqwest::Error) -> String {
@@ -2266,6 +2320,69 @@ pub async fn coord_register_heartbeat(
         .map_err(|e| OpenUUError::Wan(format!("coord register decode failed: {e}")))
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct CoordUnregisterReq {
+    device_code: String,
+    endpoint_id: String,
+    pubkey_hex: String,
+    timestamp_ms: u64,
+    signature_hex: String,
+}
+
+fn build_coord_unregister_signing_message(
+    device_code: &str,
+    endpoint_id: &str,
+    ts_ms: u64,
+) -> Vec<u8> {
+    format!("openuu-coord-unregister-v1:{device_code}:{endpoint_id}:{ts_ms}").into_bytes()
+}
+
+pub async fn coord_unregister(
+    coord_url: &str,
+    allow_insecure_tls: bool,
+    identity: &DeviceIdentity,
+) -> Result<()> {
+    let base = coord_url.trim().trim_end_matches('/');
+    let code = normalize_device_code(&identity.device_code);
+    if base.is_empty() || code.len() != 9 {
+        return Ok(());
+    }
+    let ts = now_epoch_ms();
+    let endpoint_id = identity.endpoint_id_str();
+    let pubkey_hex = hex::encode(identity.iroh_secret.public().as_bytes());
+    let msg = build_coord_unregister_signing_message(&code, &endpoint_id, ts);
+    let signature_hex = identity.sign_hex(&msg);
+
+    let req = CoordUnregisterReq {
+        device_code: code,
+        endpoint_id,
+        pubkey_hex,
+        timestamp_ms: ts,
+        signature_hex,
+    };
+
+    let url = format!("{base}/v1/unregister");
+    let client = pooled_http_client(
+        allow_insecure_tls,
+        false,
+        ip_ca_for(base),
+        Duration::from_millis(1500),
+        Duration::from_millis(1200),
+    )?;
+    let resp = client
+        .post(&url)
+        .json(&req)
+        .send()
+        .await
+        .map_err(|e| OpenUUError::Wan(format!("coord unregister failed: {}", format_reqwest_error(&e))))?;
+    let status = resp.status().as_u16();
+    // 404/405 mean the coordinator predates /v1/unregister; stay fully compatible.
+    if matches!(status, 200..=299 | 404 | 405) {
+        return Ok(());
+    }
+    Err(OpenUUError::Wan(format!("coord unregister HTTP {status}")))
+}
+
 pub async fn coord_resolve_code(
     client_endpoint: &str,
     coord_url: &str,
@@ -2419,17 +2536,13 @@ pub async fn coord_fetch_bootstrap(
     if base.is_empty() {
         return Err(OpenUUError::Wan("coord_url is empty".into()));
     }
-    init_crypto();
-    let builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(2500))
-        .connect_timeout(Duration::from_millis(2000))
-        .user_agent(concat!("Tally/", env!("CARGO_PKG_VERSION")))
-        .danger_accept_invalid_certs(allow_insecure_tls);
-    let client = add_custom_ip_ca(builder, ip_ca_for(base))
-        .build()
-        .map_err(|e| OpenUUError::Wan(format!("http client init failed: {e}")))?;
+    let client = pooled_http_client(
+        allow_insecure_tls,
+        false,
+        ip_ca_for(base),
+        Duration::from_millis(2500),
+        Duration::from_millis(2000),
+    )?;
 
     let url = format!("{base}/v1/bootstrap");
     let resp = client
@@ -2536,16 +2649,13 @@ pub(crate) fn build_coord_longpoll_client(
     allow_insecure_tls: bool,
     timeout: Duration,
 ) -> Result<reqwest::Client> {
-    init_crypto();
-    let builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
-        .connect_timeout(Duration::from_secs(6))
-        .danger_accept_invalid_certs(allow_insecure_tls);
-    add_custom_ip_ca(builder, ip_ca_for(coord_url))
-        .build()
-        .map_err(|e| OpenUUError::Wan(format!("coord longpoll http client failed: {e}")))
+    pooled_http_client(
+        allow_insecure_tls,
+        false,
+        ip_ca_for(coord_url),
+        timeout,
+        Duration::from_secs(6),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3444,5 +3554,76 @@ mod tests {
         assert!(c1.is_ok(), "build_http_client must ignore system proxy");
         assert!(c2.is_ok(), "build_http_client_v4 must ignore system proxy");
         assert!(c3.is_ok(), "build_coord_longpoll_client must ignore system proxy");
+    }
+
+    #[test]
+    fn pooled_http_clients_reuse_and_isolate_configs() {
+        let mut pool = HashMap::new();
+        let make_key = |insecure: bool, v4: bool, ca: Option<&[u8]>, t_ms: u64, ct_ms: u64| {
+            HttpClientPoolKey {
+                allow_insecure_tls: insecure,
+                ipv4_only: v4,
+                custom_ca_hash: ca.map(|pem| Sha256::digest(pem).into()),
+                timeout_ms: t_ms,
+                connect_timeout_ms: ct_ms,
+            }
+        };
+        let k1 = make_key(false, false, None, 12_000, 8_000);
+        let k1_dup = make_key(false, false, None, 12_000, 8_000);
+        let k_v4 = make_key(false, true, None, 12_000, 8_000);
+        let k_insecure = make_key(true, false, None, 12_000, 8_000);
+        let k_timeout = make_key(false, false, None, 3_000, 2_000);
+        let k_ca = make_key(false, false, Some(b"ca-pem"), 12_000, 8_000);
+
+        pool.insert(k1, 1);
+        pool.insert(k1_dup, 2);
+        assert_eq!(pool.len(), 1);
+        pool.insert(k_v4, 3);
+        pool.insert(k_insecure, 4);
+        pool.insert(k_timeout, 5);
+        pool.insert(k_ca, 6);
+        assert_eq!(pool.len(), 5);
+
+        let a = build_http_client(false, None).unwrap();
+        let b = build_http_client(false, None).unwrap();
+        let _ = (a, b);
+        let guard = http_client_pool().lock().unwrap();
+        assert!(guard.contains_key(&k1));
+        let same_key_count = guard.keys().filter(|k| **k == k1).count();
+        assert_eq!(same_key_count, 1);
+    }
+
+    #[tokio::test]
+    async fn coord_unregister_signs_and_tolerates_404() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let id = DeviceIdentity::ephemeral("Test-Host").expect("ephemeral id");
+        let msg = build_coord_unregister_signing_message(
+            &normalize_device_code(&id.device_code),
+            &id.endpoint_id_str(),
+            1_700_000_000_000,
+        );
+        let msg_str = String::from_utf8(msg).unwrap();
+        assert!(msg_str.starts_with("openuu-coord-unregister-v1:"));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            req_text
+        });
+
+        let res = coord_unregister(&format!("http://{addr}"), false, &id).await;
+        assert!(res.is_ok(), "404 must be tolerated for older coordinators: {res:?}");
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("POST /v1/unregister "));
+        assert!(raw_req.contains(&id.endpoint_id_str()));
+        assert!(raw_req.contains("\"signature_hex\""));
     }
 }

@@ -566,6 +566,33 @@ public struct DeviceProbeQueryModel: Codable, Sendable {
     public let mode: ConnectionMode
     public let peer_hint: String
     public let cert_fingerprint: String
+    public let endpoint_id: String
+    public let lan_address: String
+    public let lan_port: Int
+
+    public init(
+        id: String,
+        target: String,
+        pin: String,
+        port: Int,
+        mode: ConnectionMode,
+        peer_hint: String,
+        cert_fingerprint: String,
+        endpoint_id: String = "",
+        lan_address: String = "",
+        lan_port: Int = 0
+    ) {
+        self.id = id
+        self.target = target
+        self.pin = pin
+        self.port = port
+        self.mode = mode
+        self.peer_hint = peer_hint
+        self.cert_fingerprint = cert_fingerprint
+        self.endpoint_id = endpoint_id
+        self.lan_address = lan_address
+        self.lan_port = lan_port
+    }
 }
 
 public struct DeviceProbeResultModel: Codable, Sendable {
@@ -777,6 +804,7 @@ public struct ControlEventMessage: Codable, Sendable {
     public let title: String?
     public let subtitle: String?
     public let body: String?
+    public let timestamp_ms: UInt64?
     public let badge_text: String?
     public let kind: String?
     public let hotspot_x: Float?
@@ -2066,6 +2094,136 @@ public enum ConnectionStageState: String, Equatable, Sendable {
     }
 }
 
+public enum CloudConnectFailureKind: String, Sendable, Equatable {
+    case none
+    case hostOffline
+    case hostFrozen
+    case relayLeaseFailed
+    case sessionFailed
+}
+
+public enum RelayRequiresProResolution: Equatable, Sendable {
+    case showProUpgrade(RelayProPromptState)
+    case showError(reasonKey: String, markHostOffline: Bool)
+}
+
+public enum ConnectionFailurePolicy {
+    public static func classifyCloudError(
+        httpCode: Int,
+        responseBody: String,
+        matchedHostOnline: Bool,
+        isRelayLease: Bool
+    ) -> CloudConnectFailureKind {
+        let signal = extractErrorSignal(responseBody)
+        if signal.contains("host_offline")
+            || signal.contains("device_offline")
+            || signal.contains("not_online")
+            || signal.contains("offline")
+            || (!matchedHostOnline && [404, 409, 410, 422, 503].contains(httpCode)) {
+            return .hostOffline
+        }
+        if signal.contains("frozen") || signal.contains("suspended") || signal.contains("quota") {
+            return .hostFrozen
+        }
+        return isRelayLease ? .relayLeaseFailed : .sessionFailed
+    }
+
+    private static func extractErrorSignal(_ responseBody: String) -> String {
+        let trimmed = responseBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        var parts: [String] = []
+        if let data = trimmed.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for key in ["code", "error", "message"] {
+                if let val = obj[key] as? String, !val.isEmpty {
+                    parts.append(val)
+                }
+            }
+            if let detailStr = obj["detail"] as? String, !detailStr.isEmpty {
+                parts.append(detailStr)
+            } else if let detailObj = obj["detail"] as? [String: Any] {
+                for key in ["code", "error", "message"] {
+                    if let val = detailObj[key] as? String, !val.isEmpty {
+                        parts.append(val)
+                    }
+                }
+            }
+        }
+        if !parts.isEmpty {
+            return parts.joined(separator: " ").lowercased()
+        }
+        return trimmed.lowercased()
+    }
+
+    public static func resolveRelayRequiresPro(
+        rawReason: String,
+        isAlreadyPro: Bool,
+        cloudFailure: CloudConnectFailureKind,
+        probeOnline: Bool?,
+        deviceID: String,
+        targetLabel: String
+    ) -> RelayRequiresProResolution? {
+        guard let prompt = RelayProPromptState.parse(
+            fromFailureReason: rawReason,
+            deviceID: deviceID,
+            targetLabel: targetLabel
+        ) else {
+            return nil
+        }
+        if !isAlreadyPro && cloudFailure != .hostOffline {
+            return .showProUpgrade(prompt)
+        }
+        if cloudFailure == .hostOffline || probeOnline == false {
+            return .showError(reasonKey: "conn.error_host_offline", markHostOffline: true)
+        }
+        return .showError(reasonKey: "conn.error_pro_relay_unavailable", markHostOffline: false)
+    }
+
+    public static func classifyConnectionFailureKey(
+        rawReason: String,
+        cloudFailure: CloudConnectFailureKind = .none,
+        hasSavedPin: Bool = false,
+        isLanPairing: Bool = false,
+        localizedBadCodeOrPin: String = "",
+        localizedRateLimited: String = ""
+    ) -> String {
+        let lowered = rawReason.lowercased()
+        let authRejected = rawReason.contains("设备代码不存在或访问密码错误")
+            || (!localizedBadCodeOrPin.isEmpty && rawReason.contains(localizedBadCodeOrPin))
+            || lowered.contains("invalid pin")
+            || lowered.contains("wrong pin")
+        let rateLimited = rawReason.contains("尝试次数过多")
+            || (!localizedRateLimited.isEmpty && rawReason.contains(localizedRateLimited))
+            || lowered.contains("too many attempts")
+            || lowered.contains("rate limit")
+        if lowered.contains("host_offline") {
+            return "conn.error_host_offline"
+        }
+        if lowered.contains("tailscale unavailable") {
+            return "connection.tailscale_enable_phone"
+        }
+        if lowered.contains("invalid tailscale address") {
+            return "connection.tailscale_invalid"
+        }
+        if lowered.contains("select tailscale") {
+            return "connection.select_tailscale"
+        }
+        if rateLimited {
+            return "home.error_rate_limited"
+        }
+        if authRejected && cloudFailure == .hostOffline && !hasSavedPin {
+            return "conn.error_host_offline"
+        }
+        if authRejected {
+            return "home.error_bad_code_or_pin"
+        }
+        if isLanPairing {
+            return "pair.lan_failed"
+        }
+        return "pair.connection_failed"
+    }
+}
+
 public struct ConnectionProgressState: Equatable, Sendable {
     public var targetLabel: String
     public var resolve: ConnectionStageState = .pending
@@ -2080,11 +2238,14 @@ public struct ConnectionProgressState: Equatable, Sendable {
         self.targetLabel = targetLabel
     }
 
-    public func applyingProgressLine(_ raw: String) -> ConnectionProgressState {
+    public func applyingProgressLine(_ raw: String, isAlreadyPro: Bool = false) -> ConnectionProgressState {
         let stripped = raw.hasPrefix("progress|") ? String(raw.dropFirst("progress|".count)) : raw
         let fields = Self.parsePipeFields(stripped)
         let stage = (fields["stage"] ?? "").lowercased()
-        let state = ConnectionStageState.fromWire(fields["state"] ?? "")
+        let parsedState = ConnectionStageState.fromWire(fields["state"] ?? "")
+        let state: ConnectionStageState = (stage == "relay" && parsedState == .requiresPro && isAlreadyPro)
+            ? .failed
+            : parsedState
         var next = self
         if let v = fields["local_nat"], !v.isEmpty { next.localNat = v }
         if let v = fields["remote_nat"], !v.isEmpty { next.remoteNat = v }

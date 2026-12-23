@@ -211,6 +211,7 @@ public struct AgentHookEvent: Identifiable, Codable, Sendable, Equatable {
     public let sessionID: String
     public let cwd: String
     public let projectName: String
+    public let sessionTitle: String
     public let headline: String
     public let detail: String
     public let markdownBody: String
@@ -227,6 +228,7 @@ public struct AgentHookEvent: Identifiable, Codable, Sendable, Equatable {
         sessionID: String,
         cwd: String,
         projectName: String,
+        sessionTitle: String = "",
         headline: String,
         detail: String,
         markdownBody: String = "",
@@ -242,6 +244,7 @@ public struct AgentHookEvent: Identifiable, Codable, Sendable, Equatable {
         self.sessionID = sessionID
         self.cwd = cwd
         self.projectName = projectName
+        self.sessionTitle = sessionTitle
         self.headline = headline
         self.detail = detail
         self.markdownBody = markdownBody
@@ -276,9 +279,11 @@ public struct AgentSessionSnapshot: Identifiable, Sendable, Equatable {
     public let sessionID: String
     public let cwd: String
     public let projectName: String
+    public var sessionTitle: String
     public var phase: AgentHookPhase
     public var headline: String
     public var detail: String
+    public var markdownBody: String
     public var matchedPinID: UUID?
     public var matchedWindowID: UInt32?
     public var matchedPID: Int32?
@@ -286,15 +291,22 @@ public struct AgentSessionSnapshot: Identifiable, Sendable, Equatable {
     public var updatedAt: Date
     public var lastAlertAt: Date?
 
+    public var effectiveMarkdown: String {
+        let trimmed = markdownBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? detail : trimmed
+    }
+
     public init(
         id: String,
         agent: AgentKind,
         sessionID: String,
         cwd: String,
         projectName: String,
+        sessionTitle: String = "",
         phase: AgentHookPhase,
         headline: String,
         detail: String,
+        markdownBody: String = "",
         matchedPinID: UUID? = nil,
         matchedWindowID: UInt32? = nil,
         matchedPID: Int32? = nil,
@@ -307,15 +319,53 @@ public struct AgentSessionSnapshot: Identifiable, Sendable, Equatable {
         self.sessionID = sessionID
         self.cwd = cwd
         self.projectName = projectName
+        self.sessionTitle = sessionTitle
         self.phase = phase
         self.headline = headline
         self.detail = detail
+        self.markdownBody = markdownBody
         self.matchedPinID = matchedPinID
         self.matchedWindowID = matchedWindowID
         self.matchedPID = matchedPID
         self.ancestorPIDs = ancestorPIDs
         self.updatedAt = updatedAt
         self.lastAlertAt = lastAlertAt
+    }
+
+    /// Downgrades `.working` sessions with no heartbeat for `timeoutSeconds` to `.idle` without rewriting `updatedAt`.
+    public static func markStaleWorkingSessions(
+        _ sessions: [String: AgentSessionSnapshot],
+        now: Date,
+        timeoutSeconds: TimeInterval = 180
+    ) -> (updated: [String: AgentSessionSnapshot], changed: Bool) {
+        var copy = sessions
+        var changed = false
+        for (key, var session) in copy {
+            guard session.phase == .working,
+                  now.timeIntervalSince(session.updatedAt) >= timeoutSeconds else {
+                continue
+            }
+            session.phase = .idle
+            let subject: String = {
+                if !session.sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return session.sessionTitle
+                }
+                if !session.projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return session.projectName
+                }
+                return session.agent.displayName
+            }()
+            if let range = session.headline.range(of: " · 正在") {
+                session.headline = String(session.headline[..<range.lowerBound]) + " · 已暂停或等待中"
+            } else if let range = session.headline.range(of: " 正在") {
+                session.headline = String(session.headline[..<range.lowerBound]) + " · 已暂停或等待中"
+            } else {
+                session.headline = "\(subject) · 已暂停或等待中"
+            }
+            copy[key] = session
+            changed = true
+        }
+        return (copy, changed)
     }
 }
 

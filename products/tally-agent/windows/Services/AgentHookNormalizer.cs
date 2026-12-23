@@ -19,7 +19,10 @@ internal static class AgentHookNormalizer
         @"(?i)\b(password|passwd|api_key|apikey|token|secret)\s*([:=])\s*\S+",
         RegexOptions.Compiled);
 
-    internal static AgentHookEvent? Normalize(AgentHookRawPayload raw)
+    internal static AgentHookEvent? Normalize(
+        AgentHookRawPayload raw,
+        Func<string, string?>? existingSessionTitle = null,
+        string? transcriptAllowedRoot = null)
     {
         var agent = AgentKindExtensions.FromCliIdentifier(raw.Agent);
         using var doc = TryParseJson(raw.RawJson);
@@ -40,18 +43,31 @@ internal static class AgentHookNormalizer
 
         var phase = ParseExplicitPhase(raw.Phase) ?? InferPhase(agent, lowerEvent, root);
 
-        var cwd = FirstNonEmpty(
-            raw.Cwd ?? "",
+        var jsonCwd = FirstNonEmpty(
             StringField(root, "cwd", "workspace_root", "workspace", "project_dir", "workingDirectory"),
             NestedString(root, "session", "cwd"),
             NestedString(root, "properties", "cwd"),
             FirstStringElement(root, "workspacePaths"));
-        var projectName = ResolveProjectName(cwd, raw.Title, agent.DisplayName());
+        var fallbackRawCwd = (raw.Cwd ?? "").Trim();
+        var cwd = !string.IsNullOrEmpty(jsonCwd)
+            ? jsonCwd
+            : (!string.IsNullOrEmpty(fallbackRawCwd) && !IsHookConfigDirectory(fallbackRawCwd) ? fallbackRawCwd : "");
+
+        var toolName = FirstNonEmpty(
+            NestedString(root, "toolCall", "name"),
+            NestedString(root, "preToolUse", "toolName"),
+            StringField(root, "tool_name", "toolName"));
+        var rawTitle = FirstNonEmpty(
+            raw.Title ?? "",
+            StringField(root, "title", "tool_name", "toolName"),
+            NestedString(root, "preToolUse", "toolName"),
+            NestedString(root, "toolCall", "name"));
+        var projectName = ResolveProjectName(cwd, raw.Title, toolName);
 
         var sessionId = FirstNonEmpty(
             StringField(root, "session_id", "sessionId", "conversation_id", "conversationId", "thread_id", "threadId"),
             NestedString(root, "properties", "sessionID"),
-            $"{agent.CliIdentifier()}:{raw.Pid}:{(string.IsNullOrEmpty(cwd) ? projectName : cwd)}");
+            $"{agent.CliIdentifier()}:{raw.Pid}:{(string.IsNullOrEmpty(cwd) ? (string.IsNullOrEmpty(projectName) ? agent.DisplayName() : projectName) : cwd)}");
 
         var command = Sanitize(FirstNonEmpty(
             NestedString(root, "tool_input", "command"),
@@ -63,27 +79,53 @@ internal static class AgentHookNormalizer
             NestedString(root, "properties", "command"),
             StringField(root, "command")), 140);
 
-        var rawMessage = FirstNonEmpty(
+        var explicitAssistantMessage = FirstNonEmpty(
             raw.Message ?? "",
-            StringField(root, "message", "last_assistant_message", "last-assistant-message", "prompt_response", "reason", "error", "summary", "question", "lastUserInput"),
+            StringField(root, "last_assistant_message", "last-assistant-message", "prompt_response"));
+        var transcriptPath = StringField(root, "transcriptPath", "transcript_path");
+        var shouldReadReply = phase is AgentHookPhase.Completed or AgentHookPhase.Failed or AgentHookPhase.NeedsAttention &&
+            string.IsNullOrEmpty(explicitAssistantMessage);
+        var transcript = string.IsNullOrEmpty(transcriptPath)
+            ? AgentTranscriptExtract.Empty
+            : AgentTranscriptReader.Extract(transcriptPath, agent, shouldReadReply, transcriptAllowedRoot);
+
+        var sessionTitle = ResolveSessionTitle(
+            StringField(root, "conversation_title", "conversationTitle", "session_title", "sessionTitle", "thread_title", "threadTitle"),
+            transcript.FirstUserPrompt,
+            existingSessionTitle?.Invoke(sessionId),
+            StringField(root, "lastUserInput", "prompt", "user_prompt", "userPrompt"));
+
+        var explicitReply = FirstNonEmpty(explicitAssistantMessage, transcript.LatestAssistantReply ?? "");
+        var explicitNotice = FirstNonEmpty(
+            StringField(root, "message", "reason", "error", "summary", "question"),
             NestedString(root, "tool_input", "question"),
             NestedString(root, "toolInput", "question"),
             NestedString(root, "preToolUse", "parameters", "question"),
             NestedString(root, "parameters", "question"),
             NestedString(root, "properties", "error"),
             NestedString(root, "properties", "message"));
+        var userInput = FirstNonEmpty(
+            StringField(root, "lastUserInput", "prompt", "user_prompt", "userPrompt"),
+            transcript.LatestUserPrompt ?? "");
 
-        var rawTitle = FirstNonEmpty(
-            raw.Title ?? "",
-            StringField(root, "title", "tool_name", "toolName"),
-            NestedString(root, "preToolUse", "toolName"),
-            NestedString(root, "toolCall", "name"));
+        var rawMessage = phase switch
+        {
+            AgentHookPhase.Completed => FirstNonEmpty(explicitReply, explicitNotice, userInput),
+            AgentHookPhase.Failed => FirstNonEmpty(
+                StringField(root, "error", "reason"),
+                NestedString(root, "properties", "error"),
+                explicitReply,
+                explicitNotice,
+                userInput),
+            AgentHookPhase.NeedsAttention => FirstNonEmpty(explicitNotice, explicitReply, userInput),
+            _ => FirstNonEmpty(explicitNotice, userInput, explicitReply)
+        };
 
-        var headline = BuildHeadline(agent, phase, projectName, rawTitle, command, lowerEvent);
-        var detail = StripMarkdownForPreview(rawMessage, 240);
+        var headline = BuildHeadline(agent, phase, sessionTitle, projectName, rawTitle, toolName, command, lowerEvent);
+        var detail = StripMarkdownForPreview(rawMessage, 260);
         if (detail.Length == 0 && !string.IsNullOrEmpty(command))
             detail = $"命令：{command}";
-        var markdownBody = SanitizeMarkdown(rawMessage, 3200);
+        var markdownBody = SanitizeMarkdown(rawMessage, 12_000);
         if (markdownBody.Length == 0 && !string.IsNullOrEmpty(command))
             markdownBody = $"```sh\n{command}\n```";
 
@@ -101,7 +143,8 @@ internal static class AgentHookNormalizer
             raw.Pid,
             raw.AncestorPids ?? [],
             raw.TimestampMs,
-            markdownBody);
+            markdownBody,
+            sessionTitle);
     }
 
     private static AgentHookPhase InferPhase(AgentKind agent, string ev, JsonElement? root)
@@ -249,28 +292,140 @@ internal static class AgentHookNormalizer
         _ => null
     };
 
-    private static string BuildHeadline(AgentKind agent, AgentHookPhase phase, string projectName, string rawTitle, string? command, string rawEvent)
+    private static readonly string[] HookConfigDirSuffixes =
+    [
+        "/.gemini/config",
+        "/.claude",
+        "/.codex",
+        "/.workbuddy",
+        "/.dsh",
+        "/.cursor",
+        "/documents/cline/hooks",
+        "/.config/opencode/plugins",
+        "/.config/opencode",
+        "/.copilot/hooks",
+        "/.copilot",
+        "/.kimi-code",
+        "/.qoder",
+        "/.qwen",
+        "/.iflow",
+        "/.augment",
+        "/.codeium/windsurf",
+        "/.trae",
+        "/.factory",
+        "/.kiro/hooks",
+        "/.kiro"
+    ];
+
+    internal static bool IsHookConfigDirectory(string path)
     {
-        var prefix = string.IsNullOrWhiteSpace(projectName) ? agent.DisplayName() : projectName;
-        var candidate = phase switch
-        {
-            AgentHookPhase.NeedsAttention => !string.IsNullOrEmpty(command)
-                ? $"{prefix} 等待确认：{command}"
-                : (rawTitle.Equals("ask_question", StringComparison.OrdinalIgnoreCase) ||
-                   rawTitle.Equals("request_user_input", StringComparison.OrdinalIgnoreCase)
-                    ? $"{prefix} 等待你回答问题"
-                    : (!string.IsNullOrEmpty(rawTitle) ? $"{prefix} {rawTitle}" : $"{prefix} 正在等待你确认")),
-            AgentHookPhase.Completed => string.IsNullOrEmpty(rawTitle) ? $"{prefix} 已完成本轮任务" : $"{prefix} · {rawTitle}",
-            AgentHookPhase.Failed => !string.IsNullOrEmpty(rawTitle)
-                ? $"{prefix} · {rawTitle}"
-                : (rawEvent.Contains("interrupt", StringComparison.Ordinal) ? $"{prefix} 任务已中断" : $"{prefix} 执行出错"),
-            AgentHookPhase.Working => string.IsNullOrEmpty(rawTitle) ? $"{prefix} 正在执行中" : $"{prefix} · {rawTitle}",
-            _ => $"{prefix} 当前空闲"
-        };
-        return Sanitize(candidate, 80) ?? prefix;
+        var normalized = (path ?? "").Trim().Replace('\\', '/').ToLowerInvariant().TrimEnd('/');
+        if (normalized.Length == 0) return false;
+        return HookConfigDirSuffixes.Any(s => normalized.EndsWith(s, StringComparison.Ordinal));
     }
 
-    private static string ResolveProjectName(string cwd, string? title, string fallback)
+    private static readonly HashSet<string> KnownToolNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "run_command", "bash", "shell", "execute_command", "terminal",
+        "edit_file", "write_file", "replace_file_content", "multi_replace_file_content",
+        "write_to_file", "edit", "write", "multiedit",
+        "read_file", "view_file", "grep_search", "find_by_name", "search_web",
+        "read", "grep", "glob", "ls", "list_dir",
+        "ask_question", "request_user_input", "askuserquestion", "ask_followup_question",
+        "invoke_subagent", "send_message", "manage_task", "update_focus", "update_steps"
+    };
+
+    private static bool IsKnownToolName(string value)
+    {
+        var clean = (value ?? "").Trim();
+        if (clean.Length == 0) return false;
+        return clean.StartsWith("browser_", StringComparison.OrdinalIgnoreCase)
+            || clean.StartsWith("mcp_", StringComparison.OrdinalIgnoreCase)
+            || KnownToolNames.Contains(clean);
+    }
+
+    private static string? HumanizedToolAction(string toolName, string? command, AgentHookPhase phase)
+    {
+        var lower = (toolName ?? "").Trim().ToLowerInvariant();
+        if (lower.Length == 0) return null;
+        if (lower is "ask_question" or "request_user_input" or "askuserquestion" or "ask_followup_question")
+            return "等待你回答问题";
+        if (lower is "run_command" or "bash" or "shell" or "execute_command")
+        {
+            if (!string.IsNullOrEmpty(command))
+                return phase == AgentHookPhase.NeedsAttention ? $"等待确认：{command}" : $"正在执行命令：{command}";
+            return phase == AgentHookPhase.NeedsAttention ? "等待确认终端命令" : "正在执行终端命令";
+        }
+        if (lower is "edit_file" or "write_file" or "replace_file_content" or "multi_replace_file_content" or "write_to_file" or "edit" or "write")
+            return "正在修改代码";
+        if (lower is "read_file" or "view_file" or "grep_search" or "find_by_name" or "search_web" or "read" or "grep" or "glob")
+            return "正在查阅代码与资料";
+        if (lower == "invoke_subagent")
+            return "正在调度子任务";
+        if (lower.StartsWith("browser_", StringComparison.Ordinal))
+            return "正在操作浏览器";
+        return null;
+    }
+
+    private static string BuildHeadline(
+        AgentKind agent,
+        AgentHookPhase phase,
+        string sessionTitle,
+        string projectName,
+        string rawTitle,
+        string toolName,
+        string? command,
+        string rawEvent)
+    {
+        var rawSubject = FirstNonEmpty(sessionTitle, projectName, agent.DisplayName());
+        var subject = rawSubject.Length > 36 ? rawSubject[..36] : rawSubject;
+        var nonToolTitle = !string.IsNullOrEmpty(rawTitle) && !IsKnownToolName(rawTitle) &&
+            !rawTitle.Equals(toolName, StringComparison.OrdinalIgnoreCase)
+            ? rawTitle
+            : "";
+
+        string candidate;
+        switch (phase)
+        {
+            case AgentHookPhase.NeedsAttention:
+                if (!string.IsNullOrEmpty(command))
+                    candidate = $"{subject} · 等待确认：{command}";
+                else if (HumanizedToolAction(toolName, command, phase) is { } action &&
+                         (toolName.Contains("question", StringComparison.OrdinalIgnoreCase) ||
+                          toolName.Contains("input", StringComparison.OrdinalIgnoreCase)))
+                    candidate = $"{subject} · {action}";
+                else if (!string.IsNullOrEmpty(nonToolTitle))
+                    candidate = $"{subject} · {nonToolTitle}";
+                else
+                    candidate = $"{subject} · 等待你确认";
+                break;
+            case AgentHookPhase.Completed:
+                candidate = !string.IsNullOrEmpty(nonToolTitle) ? $"{subject} · {nonToolTitle}" : $"{subject} · 已完成回复";
+                break;
+            case AgentHookPhase.Failed:
+                if (rawEvent.Contains("interrupt", StringComparison.Ordinal))
+                    candidate = $"{subject} · 任务已中断";
+                else if (!string.IsNullOrEmpty(nonToolTitle))
+                    candidate = $"{subject} · {nonToolTitle}";
+                else
+                    candidate = $"{subject} · 执行出错";
+                break;
+            case AgentHookPhase.Working:
+                if (HumanizedToolAction(toolName, command, phase) is { } workAction)
+                    candidate = $"{subject} · {workAction}";
+                else if (!string.IsNullOrEmpty(nonToolTitle))
+                    candidate = $"{subject} · {nonToolTitle}";
+                else
+                    candidate = $"{subject} · 正在思考与执行";
+                break;
+            default:
+                candidate = $"{subject} · 当前空闲";
+                break;
+        }
+        return Sanitize(candidate, 96) ?? subject;
+    }
+
+    private static string ResolveProjectName(string cwd, string? title, string toolName)
     {
         if (!string.IsNullOrWhiteSpace(cwd))
         {
@@ -279,7 +434,30 @@ internal static class AgentHookNormalizer
                 return leaf[..Math.Min(40, leaf.Length)];
         }
         var trimmed = (title ?? "").Trim();
-        return trimmed.Length > 0 ? trimmed[..Math.Min(40, trimmed.Length)] : fallback;
+        if (trimmed.Length > 0 && !IsKnownToolName(trimmed) && !trimmed.Equals(toolName, StringComparison.OrdinalIgnoreCase))
+            return trimmed[..Math.Min(40, trimmed.Length)];
+        return "";
+    }
+
+    private static string ResolveSessionTitle(
+        string explicitTitle,
+        string? transcriptFirstPrompt,
+        string? existingTitle,
+        string fallbackUserInput)
+    {
+        var candidate = FirstNonEmpty(explicitTitle, transcriptFirstPrompt ?? "", existingTitle ?? "", fallbackUserInput);
+        if (candidate.Length == 0) return "";
+        var plain = StripMarkdownForPreview(candidate, 120);
+        if (plain.StartsWith('/'))
+        {
+            var sp = plain.IndexOf(' ');
+            if (sp > 0 && sp + 1 < plain.Length)
+            {
+                var rest = plain[(sp + 1)..].Trim();
+                if (rest.Length > 0) plain = rest;
+            }
+        }
+        return Sanitize(plain, 36) ?? "";
     }
 
     private static readonly Regex MarkdownLinkPattern = new(@"\[([^\]]+)\]\(([^)]+)\)", RegexOptions.Compiled);
@@ -314,7 +492,59 @@ internal static class AgentHookNormalizer
         return Sanitize(string.Join(" ", lines), maxLength) ?? "";
     }
 
-    internal static string SanitizeMarkdown(string input, int maxLength = 3200)
+    internal static string FormatMarkdownForNotification(string input, int maxLength = 2400)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return "";
+        var normalized = input.Replace("\r\n", "\n").Replace("\r", "\n");
+        var lines = new List<string>();
+        var lastWasBlank = true;
+        foreach (var rawLine in normalized.Split('\n'))
+        {
+            var trimmed = rawLine.Trim();
+            if (trimmed.Length == 0)
+            {
+                if (!lastWasBlank)
+                {
+                    lines.Add("");
+                    lastWasBlank = true;
+                }
+                continue;
+            }
+            if (trimmed.StartsWith("```", StringComparison.Ordinal) || TableDividerPattern.IsMatch(trimmed))
+                continue;
+            var line = HeadingPrefixPattern.Replace(trimmed, "");
+            line = QuotePrefixPattern.Replace(line, "");
+            line = MarkdownLinkPattern.Replace(line, "$1");
+            line = line
+                .Replace("**", "", StringComparison.Ordinal)
+                .Replace("__", "", StringComparison.Ordinal)
+                .Replace("~~", "", StringComparison.Ordinal)
+                .Replace("`", "", StringComparison.Ordinal);
+            if (line.StartsWith('|') || line.EndsWith('|'))
+                line = Regex.Replace(line.Replace("|", " ", StringComparison.Ordinal), @"\s{2,}", "  ");
+            line = line.Trim();
+            if (line.Length > 0)
+            {
+                lines.Add(line);
+                lastWasBlank = false;
+            }
+        }
+        while (lines.Count > 0 && lines[^1].Length == 0)
+            lines.RemoveAt(lines.Count - 1);
+
+        var current = RedactSecrets(string.Join("\n", lines));
+        if (current.Length > maxLength)
+        {
+            var cutoff = maxLength;
+            var lastNl = current.LastIndexOf('\n', cutoff - 1);
+            if (lastNl >= 0 && cutoff - lastNl < 160)
+                cutoff = lastNl;
+            current = current[..cutoff].TrimEnd() + "…";
+        }
+        return current;
+    }
+
+    internal static string SanitizeMarkdown(string input, int maxLength = 12_000)
     {
         var trimmed = (input ?? "").Replace("\r\n", "\n").Replace("\r", "\n").Trim();
         if (trimmed.Length == 0) return "";

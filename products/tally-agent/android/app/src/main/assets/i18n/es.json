@@ -80,6 +80,8 @@
   "common.save": "Guardar",
   "common.start": "Iniciar",
   "common.stop": "Detener",
+  "conn.error_host_offline": "Este equipo está desconectado. Comprueba que esté encendido y que Tally Agent esté en ejecución.",
+  "conn.error_pro_relay_unavailable": "La conexión directa está bloqueada y el relé en la nube Pro no está disponible temporalmente. Comprueba que el equipo esté en línea e inténtalo de nuevo.",
   "conn.ios_upgrade_desktop_hint": "Mejora a Pro en Tally de escritorio para sincronizarlo automáticamente, o usa Tailscale gratis.",
   "conn.nat_cone": "NAT cónico",
   "conn.nat_open": "Directo / Público",

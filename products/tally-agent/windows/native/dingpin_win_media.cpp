@@ -96,6 +96,10 @@ struct InputDesktopGuard {
 std::mutex g_scrollRemainderMutex;
 float g_scrollRemainderX = 0.0f;
 float g_scrollRemainderY = 0.0f;
+uint64_t g_lastScrollWarpHwnd = 0;
+float g_lastScrollWarpNx = -1.0f;
+float g_lastScrollWarpNy = -1.0f;
+ULONGLONG g_lastScrollWarpTickMs = 0;
 
 } // namespace
 
@@ -2865,12 +2869,26 @@ DP_WIN_API int32_t dp_win_inject_scroll_phased(
 ) {
     (void)momentum_phase;
     InputDesktopGuard deskGuard;
-    if (dp_win_inject_mouse(hwnd_val, nx, ny, 0, 0, 0, modifiers) != 0) return -1;
 
+    bool shouldWarp = false;
     int32_t sendDx = 0;
     int32_t sendDy = 0;
     {
         std::lock_guard<std::mutex> lock(g_scrollRemainderMutex);
+        const ULONGLONG nowMs = GetTickCount64();
+        const bool movedEnough = (g_lastScrollWarpNx < 0.0f) ||
+            (std::abs(nx - g_lastScrollWarpNx) > 0.004f) ||
+            (std::abs(ny - g_lastScrollWarpNy) > 0.004f);
+        shouldWarp = (scroll_phase == 1) ||
+            (hwnd_val != g_lastScrollWarpHwnd) ||
+            movedEnough ||
+            (nowMs - g_lastScrollWarpTickMs > 250ULL);
+        if (shouldWarp) {
+            g_lastScrollWarpHwnd = hwnd_val;
+            g_lastScrollWarpNx = nx;
+            g_lastScrollWarpNy = ny;
+            g_lastScrollWarpTickMs = nowMs;
+        }
         if (is_continuous == 0 || scroll_phase == 1) {
             g_scrollRemainderX = 0.0f;
             g_scrollRemainderY = 0.0f;
@@ -2883,6 +2901,8 @@ DP_WIN_API int32_t dp_win_inject_scroll_phased(
         g_scrollRemainderX = (is_continuous != 0) ? (accX - static_cast<float>(sendDx)) : 0.0f;
         g_scrollRemainderY = (is_continuous != 0) ? (accY - static_cast<float>(sendDy)) : 0.0f;
     }
+
+    if (shouldWarp && dp_win_inject_mouse(hwnd_val, nx, ny, 0, 0, 0, modifiers) != 0) return -1;
 
     if (sendDy != 0) {
         INPUT inp{};

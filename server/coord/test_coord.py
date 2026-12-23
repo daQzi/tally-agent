@@ -432,6 +432,167 @@ class CoordTests(unittest.TestCase):
             statuses.append(st_rl)
         self.assertIn(429, statuses)
 
+    def test_unregister_marks_offline_preserves_ownership_and_recovers(self) -> None:
+        priv = Ed25519PrivateKey.generate()
+        other_priv = Ed25519PrivateKey.generate()
+        code = "555666777"
+        pub_hex = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        other_pub_hex = other_priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        proof = _pin_proof(code, "112233")
+        now_ms = int(time.time() * 1000)
+
+        def sign_unregister(key: Ed25519PrivateKey, *, pub: str, ep: str, ts_ms: int) -> dict:
+            msg = f"openuu-coord-unregister-v1:{code}:{ep}:{ts_ms}".encode("utf-8")
+            return {
+                "device_code": code,
+                "endpoint_id": ep,
+                "pubkey_hex": pub,
+                "timestamp_ms": ts_ms,
+                "signature_hex": key.sign(msg).hex(),
+            }
+
+        # Register host
+        st_reg, _, _ = _asgi_request(
+            "POST",
+            "/v1/register",
+            json_body=_sign_register(
+                priv,
+                code=code,
+                device_id="dev-unreg",
+                device_name="Mac-Test",
+                ticket="openuu://ticket-unreg",
+                pin_proof_hex=proof,
+                ts_ms=now_ms,
+            ),
+        )
+        self.assertEqual(st_reg, 200)
+
+        # Simulate active punch polling so host_listening is True
+        self.punch_store._host_last_poll[pub_hex] = time.monotonic()
+        self.assertTrue(self.punch_store.is_host_listening(pub_hex))
+
+        # Before unregister: all resolve paths report online=True
+        _, _, r_code = _asgi_request("GET", f"/v1/resolve/{code}", headers={"X-OpenUU-Pin-Proof": proof})
+        _, _, r_ep = _asgi_request("GET", f"/v1/resolve-endpoint/{pub_hex}")
+        _, _, r_batch = _asgi_request(
+            "POST",
+            "/v1/resolve-batch",
+            json_body={"queries": [{"id": "q1", "endpoint_id": pub_hex}]},
+        )
+        self.assertTrue(r_code["online"])
+        self.assertTrue(r_ep["online"])
+        self.assertTrue(r_batch["items"][0]["online"])
+
+        # Bad signature -> 401
+        bad_sig = sign_unregister(other_priv, pub=pub_hex, ep=pub_hex, ts_ms=now_ms)
+        st_bad_sig, _, _ = _asgi_request("POST", "/v1/unregister", json_body=bad_sig)
+        self.assertEqual(st_bad_sig, 401)
+
+        # Stale timestamp -> 400
+        stale = sign_unregister(priv, pub=pub_hex, ep=pub_hex, ts_ms=now_ms - coord_app.MAX_CLOCK_SKEW_MS - 5000)
+        st_stale, _, _ = _asgi_request("POST", "/v1/unregister", json_body=stale)
+        self.assertEqual(st_stale, 400)
+
+        # Wrong key owning different pubkey -> 403
+        wrong_key = sign_unregister(other_priv, pub=other_pub_hex, ep=other_pub_hex, ts_ms=now_ms)
+        st_wrong_key, _, _ = _asgi_request("POST", "/v1/unregister", json_body=wrong_key)
+        self.assertEqual(st_wrong_key, 403)
+
+        # Valid unregister -> immediately offline everywhere, punch listener cleared
+        valid_unreg = sign_unregister(priv, pub=pub_hex, ep=pub_hex, ts_ms=int(time.time() * 1000))
+        st_unreg, _, body_unreg = _asgi_request("POST", "/v1/unregister", json_body=valid_unreg)
+        self.assertEqual(st_unreg, 200)
+        self.assertTrue(body_unreg["ok"])
+        self.assertFalse(self.punch_store.is_host_listening(pub_hex))
+
+        _, _, r_code_off = _asgi_request("GET", f"/v1/resolve/{code}", headers={"X-OpenUU-Pin-Proof": proof})
+        _, _, r_ep_off = _asgi_request("GET", f"/v1/resolve-endpoint/{pub_hex}")
+        _, _, r_batch_off = _asgi_request(
+            "POST",
+            "/v1/resolve-batch",
+            json_body={"queries": [{"id": "q1", "endpoint_id": pub_hex}]},
+        )
+        self.assertFalse(r_code_off["online"])
+        self.assertFalse(r_ep_off["online"])
+        self.assertFalse(r_batch_off["items"][0]["online"])
+
+        # Ownership protection remains intact after unregister (hijack attempt -> 403)
+        st_hijack, _, _ = _asgi_request(
+            "POST",
+            "/v1/register",
+            json_body=_sign_register(
+                other_priv,
+                code=code,
+                device_id="attacker",
+                device_name="Attacker",
+                ticket="openuu://bad",
+                pin_proof_hex=proof,
+                ts_ms=int(time.time() * 1000),
+            ),
+        )
+        self.assertEqual(st_hijack, 403)
+
+        # Re-registering with identical payload bypasses RAM throttle and restores online=True persistently
+        st_rereg, _, _ = _asgi_request(
+            "POST",
+            "/v1/register",
+            json_body=_sign_register(
+                priv,
+                code=code,
+                device_id="dev-unreg",
+                device_name="Mac-Test",
+                ticket="openuu://ticket-unreg",
+                pin_proof_hex=proof,
+                ts_ms=int(time.time() * 1000),
+            ),
+        )
+        self.assertEqual(st_rereg, 200)
+        _, _, r_back = _asgi_request("GET", f"/v1/resolve-endpoint/{pub_hex}")
+        self.assertTrue(r_back["online"])
+
+        reopened = coord_app.CoordStore(self.db_path, heartbeat_db_interval_ms=60_000)
+        try:
+            row = reopened.get_by_endpoint(pub_hex)
+            self.assertIsNotNone(row)
+            self.assertEqual(row["is_offline"], 0)
+        finally:
+            reopened.close()
+
+    def test_legacy_sqlite_migration_adds_is_offline(self) -> None:
+        import sqlite3
+
+        legacy_path = os.path.join(self.tmpdir.name, "legacy.sqlite")
+        conn = sqlite3.connect(legacy_path)
+        conn.execute(
+            """
+            CREATE TABLE devices (
+                device_code TEXT PRIMARY KEY,
+                device_id TEXT NOT NULL,
+                device_name TEXT NOT NULL,
+                endpoint_id TEXT NOT NULL,
+                pubkey_hex TEXT NOT NULL,
+                pin_proof_hex TEXT NOT NULL DEFAULT '',
+                ticket TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            """
+        )
+        now_ms = int(time.time() * 1000)
+        conn.execute(
+            "INSERT INTO devices VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("987654321", "legacy-dev", "Legacy", "aa" * 32, "aa" * 32, "", "openuu://legacy", now_ms),
+        )
+        conn.commit()
+        conn.close()
+
+        migrated = coord_app.CoordStore(legacy_path)
+        try:
+            row = migrated.get_by_code("987654321")
+            self.assertIsNotNone(row)
+            self.assertEqual(row["is_offline"], 0)
+        finally:
+            migrated.close()
+
 
 if __name__ == "__main__":
     unittest.main()

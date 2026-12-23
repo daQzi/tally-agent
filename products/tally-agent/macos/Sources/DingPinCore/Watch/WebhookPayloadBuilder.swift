@@ -28,11 +28,20 @@ public enum WebhookPayloadBuilder {
         let safePinTitle = alert.pinTitle
         let safeHeadline = hideDetails ? "有新的关注提醒" : alert.headline
         let safeExcerpt = hideDetails ? "" : alert.ocrExcerpt
+        let rawFullBody = hideDetails ? "" : (alert.markdownBody?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        let safeFullBody = hideDetails ? "" : (rawFullBody.isEmpty ? safeExcerpt : rawFullBody)
+        let plainFullBody = hideDetails ? "" : AgentHookNormalizer.formatMarkdownForNotification(safeFullBody, maxLength: 4000)
         let summary = "[\(safePinTitle)] \(safeHeadline)"
-        let detail = safeExcerpt.isEmpty ? summary : "\(summary)\n\(safeExcerpt)"
+        let hasDistinctFullPlain = !plainFullBody.isEmpty && plainFullBody != safeHeadline
+        let hasDistinctFullMarkdown = !safeFullBody.isEmpty && safeFullBody != safeHeadline
+        let detail = hasDistinctFullPlain
+            ? "\(summary)\n\n\(utf8Prefix(plainFullBody, maxBytes: 3600))"
+            : summary
 
         if config.provider == .ntfy {
-            var body = safeExcerpt.isEmpty ? safeHeadline : "\(safeHeadline)\n\(safeExcerpt)"
+            var body = hasDistinctFullPlain
+                ? "\(safeHeadline)\n\n\(utf8Prefix(plainFullBody, maxBytes: 3400))"
+                : safeHeadline
             var headers: [String: String] = [
                 "Content-Type": "text/plain; charset=utf-8",
                 "Title": "Tally · \(safePinTitle)"
@@ -75,8 +84,8 @@ public enum WebhookPayloadBuilder {
 
         case .wecom:
             var content = "**Tally · \(safePinTitle)**\n> \(safeHeadline)"
-            if !safeExcerpt.isEmpty {
-                content += "\n\n`\(safeExcerpt)`"
+            if hasDistinctFullMarkdown {
+                content += "\n\n\(utf8Prefix(safeFullBody, maxBytes: 3400))"
             }
             if let activeLink {
                 content += "\n\n[📱 打开手机远程操控](\(activeLink))"
@@ -91,7 +100,8 @@ public enum WebhookPayloadBuilder {
         case .bark:
             var dict: [String: Any] = [
                 "title": "Tally · \(safePinTitle)",
-                "body": safeExcerpt.isEmpty ? safeHeadline : "\(safeHeadline) — \(safeExcerpt)",
+                "subtitle": safeHeadline,
+                "body": plainFullBody.isEmpty ? safeHeadline : utf8Prefix(plainFullBody, maxBytes: 1500),
                 "group": "Tally"
             ]
             if let activeLink {
@@ -121,6 +131,7 @@ public enum WebhookPayloadBuilder {
                 "severity": alert.severity.rawValue,
                 "headline": safeHeadline,
                 "ocr_excerpt": safeExcerpt,
+                "markdown_body": safeFullBody,
                 "timestamp": iso
             ]
             if let activeLink {
@@ -142,5 +153,36 @@ public enum WebhookPayloadBuilder {
             headers: ["Content-Type": "application/json; charset=utf-8"],
             body: data
         )
+    }
+
+    static func utf8Prefix(_ text: String, maxBytes: Int) -> String {
+        guard maxBytes > 0, text.utf8.count > maxBytes else { return text }
+        let ellipsis = "…"
+        let budget = max(0, maxBytes - ellipsis.utf8.count)
+        var used = 0
+        var lastIndex = text.startIndex
+        var lastNewlineIndex: String.Index?
+        var bytesAtLastNewline = 0
+
+        for idx in text.indices {
+            let ch = text[idx]
+            let chBytes = ch.utf8.count
+            if used + chBytes > budget { break }
+            used += chBytes
+            let nextIdx = text.index(after: idx)
+            lastIndex = nextIdx
+            if ch == "\n" {
+                lastNewlineIndex = idx
+                bytesAtLastNewline = used
+            }
+        }
+
+        let cutoff: String.Index
+        if let nl = lastNewlineIndex, budget - bytesAtLastNewline <= 160 {
+            cutoff = nl
+        } else {
+            cutoff = lastIndex
+        }
+        return String(text[..<cutoff]).trimmingCharacters(in: .whitespacesAndNewlines) + ellipsis
     }
 }

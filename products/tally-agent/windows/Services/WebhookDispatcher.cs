@@ -20,7 +20,8 @@ internal static class WebhookDispatcher
         string excerpt,
         string severity,
         string? remoteUrl,
-        bool hideDetails)
+        bool hideDetails,
+        string? markdownBody = null)
     {
         if (provider == WebhookProviderKind.Disabled) return null;
         var cleanUrl = (endpointUrl ?? "").Trim();
@@ -31,12 +32,17 @@ internal static class WebhookDispatcher
         var safeTitle = string.IsNullOrWhiteSpace(pinTitle) ? "Tally" : pinTitle.Trim();
         var safeHeadline = hideDetails ? "有新的关注提醒" : headline;
         var safeExcerpt = hideDetails ? "" : excerpt;
+        var rawFullBody = hideDetails ? "" : (markdownBody ?? "").Trim();
+        var safeFullBody = hideDetails ? "" : (rawFullBody.Length > 0 ? rawFullBody : safeExcerpt);
+        var plainFullBody = hideDetails ? "" : AgentHookNormalizer.FormatMarkdownForNotification(safeFullBody, 4000);
+        var hasDistinctPlain = plainFullBody.Length > 0 && plainFullBody != safeHeadline;
+        var hasDistinctMarkdown = safeFullBody.Length > 0 && safeFullBody != safeHeadline;
         var summary = $"[{safeTitle}] {safeHeadline}";
-        var detail = string.IsNullOrWhiteSpace(safeExcerpt) ? summary : $"{summary}\n{safeExcerpt}";
+        var detail = hasDistinctPlain ? $"{summary}\n\n{Utf8Prefix(plainFullBody, 3600)}" : summary;
 
         if (provider == WebhookProviderKind.Ntfy)
         {
-            var body = string.IsNullOrWhiteSpace(safeExcerpt) ? safeHeadline : $"{safeHeadline}\n{safeExcerpt}";
+            var body = hasDistinctPlain ? $"{safeHeadline}\n\n{Utf8Prefix(plainFullBody, 3400)}" : safeHeadline;
             var headers = new Dictionary<string, string>
             {
                 ["Title"] = $"Tally · {safeTitle}",
@@ -65,7 +71,7 @@ internal static class WebhookDispatcher
             case WebhookProviderKind.WeCom:
             {
                 var content = $"**Tally · {safeTitle}**\n> {safeHeadline}";
-                if (!string.IsNullOrWhiteSpace(safeExcerpt)) content += $"\n\n`{safeExcerpt}`";
+                if (hasDistinctMarkdown) content += $"\n\n{Utf8Prefix(safeFullBody, 3400)}";
                 if (link != null) content += $"\n\n[📱 打开手机远程操控]({link})";
                 payload = new { msgtype = "markdown", markdown = new { content } };
                 break;
@@ -75,7 +81,8 @@ internal static class WebhookDispatcher
                 var dict = new Dictionary<string, object?>
                 {
                     ["title"] = $"Tally · {safeTitle}",
-                    ["body"] = string.IsNullOrWhiteSpace(safeExcerpt) ? safeHeadline : $"{safeHeadline} — {safeExcerpt}",
+                    ["subtitle"] = safeHeadline,
+                    ["body"] = plainFullBody.Length == 0 ? safeHeadline : Utf8Prefix(plainFullBody, 1500),
                     ["group"] = "Tally"
                 };
                 if (link != null) dict["url"] = link;
@@ -100,6 +107,7 @@ internal static class WebhookDispatcher
                     ["severity"] = severity,
                     ["headline"] = safeHeadline,
                     ["ocr_excerpt"] = safeExcerpt,
+                    ["markdown_body"] = safeFullBody,
                     ["timestamp"] = DateTimeOffset.UtcNow.ToString("O")
                 };
                 if (link != null) dict["remote_url"] = link;
@@ -117,7 +125,8 @@ internal static class WebhookDispatcher
         string headline,
         string excerpt,
         string severity,
-        string? remoteUrl)
+        string? remoteUrl,
+        string? markdownBody = null)
     {
         var req = BuildRequest(
             settings.WebhookProvider,
@@ -128,12 +137,41 @@ internal static class WebhookDispatcher
             excerpt,
             severity,
             remoteUrl,
-            settings.HideNotificationDetails);
+            settings.HideNotificationDetails,
+            markdownBody);
         if (req == null) return;
         _ = Task.Run(async () =>
         {
             try { await SendAsync(req).ConfigureAwait(false); } catch { }
         });
+    }
+
+    private static string Utf8Prefix(string text, int maxBytes)
+    {
+        if (maxBytes <= 0 || Encoding.UTF8.GetByteCount(text) <= maxBytes) return text;
+        const string ellipsis = "…";
+        var budget = Math.Max(0, maxBytes - Encoding.UTF8.GetByteCount(ellipsis));
+        var used = 0;
+        var lastIndex = 0;
+        var lastNewlineIndex = -1;
+        var bytesAtLastNewline = 0;
+        var enumerator = System.Globalization.StringInfo.GetTextElementEnumerator(text);
+        while (enumerator.MoveNext())
+        {
+            var elem = enumerator.GetTextElement();
+            var elemBytes = Encoding.UTF8.GetByteCount(elem);
+            if (used + elemBytes > budget) break;
+            used += elemBytes;
+            var elemStart = enumerator.ElementIndex;
+            lastIndex = elemStart + elem.Length;
+            if (elem == "\n")
+            {
+                lastNewlineIndex = elemStart;
+                bytesAtLastNewline = used;
+            }
+        }
+        var cutoff = (lastNewlineIndex >= 0 && budget - bytesAtLastNewline <= 160) ? lastNewlineIndex : lastIndex;
+        return text[..cutoff].TrimEnd() + ellipsis;
     }
 
     internal static async Task<string> SendAsync(WebhookHttpRequest req, CancellationToken ct = default)

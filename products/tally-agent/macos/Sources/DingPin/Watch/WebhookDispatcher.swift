@@ -146,7 +146,8 @@ public final class WebhookDispatcher: @unchecked Sendable {
 
         let tempFile = FileManager.default.temporaryDirectory
             .appendingPathComponent("dingpin-shortcut-\(UUID().uuidString).txt")
-        let content = "[\(alert.pinTitle)] \(alert.headline)\n\(alert.ocrExcerpt)"
+        let fullBody = (alert.markdownBody?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? alert.ocrExcerpt
+        let content = fullBody.isEmpty ? "[\(alert.pinTitle)] \(alert.headline)" : "[\(alert.pinTitle)] \(alert.headline)\n\n\(fullBody)"
         try? content.write(to: tempFile, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: tempFile) }
 

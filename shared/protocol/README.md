@@ -37,7 +37,7 @@ Active messages in **Tally Agent v2.0**:
 
 | `kind` | Direction | Payload & Purpose |
 |---|---|---|
-| `agent_hooks_feed` | Host → Mobile | Live list of up to 24 active Coding Agent hook sessions (`session_id`, `agent`, `agent_name`, `project_name`, `cwd`, `phase`, `headline`, `detail`, `updated_at_ms`) |
+| `agent_hooks_feed` | Host → Mobile | Live list of up to 24 active Coding Agent hook sessions (`session_id`, `agent`, `agent_name`, `project_name`, `session_title`, `cwd`, `phase`, `headline`, `detail`, `markdown_body`, `updated_at_ms`) |
 | `request_agent_hooks_feed` | Mobile → Host | Requests immediate push of `agent_hooks_feed` |
 | `agent_voice_reply` | Mobile → Host | Sends an editable mobile voice/text draft (`session_id`, `agent`, `text`, `submit`, `source`) to the matching desktop Coding Agent session |
 | `watch_pins_snapshot` | Host → Mobile | Minimal host status snapshot (`allowControl`, `pins: []`, `hostScreenLocked`, `keepAwakeActive`, `supportsVirtualDisplay`) |

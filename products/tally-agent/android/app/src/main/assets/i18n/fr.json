@@ -80,6 +80,8 @@
   "common.save": "Enregistrer",
   "common.start": "Démarrer",
   "common.stop": "Arrêter",
+  "conn.error_host_offline": "Cet ordinateur semble hors ligne. Vérifiez qu'il est allumé et que Tally Agent est en cours d'exécution.",
+  "conn.error_pro_relay_unavailable": "La connexion directe est bloquée et le relais cloud Pro est temporairement indisponible. Vérifiez que l'ordinateur est en ligne et réessayez.",
   "conn.ios_upgrade_desktop_hint": "Passez à Pro sur Tally ordinateur pour synchroniser automatiquement, ou utilisez Tailscale gratuitement.",
   "conn.nat_cone": "NAT conique",
   "conn.nat_open": "Direct / Public",

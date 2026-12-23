@@ -52,6 +52,7 @@ internal sealed class AgentHookService : IDisposable
     private readonly SettingsStore _settings;
     private readonly object _lock = new();
     private readonly Dictionary<string, AgentSessionSnapshot> _sessions = new(StringComparer.Ordinal);
+    private readonly System.Threading.Timer _staleSweepTimer;
     private volatile bool _disposed;
 
     internal Func<(bool HasConnectedMobile, string DeviceCode)>? RemotePresenceProvider { get; set; }
@@ -62,6 +63,36 @@ internal sealed class AgentHookService : IDisposable
     internal AgentHookService(SettingsStore settings)
     {
         _settings = settings;
+        _staleSweepTimer = new System.Threading.Timer(_ => ReconcileStaleWorkingSessions(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+    }
+
+    internal bool ReconcileStaleWorkingSessions(DateTime? nowUtc = null, double timeoutSeconds = 180, bool notify = true)
+    {
+        var now = nowUtc ?? DateTime.UtcNow;
+        var changed = false;
+        lock (_lock)
+        {
+            if (_disposed) return false;
+            foreach (var session in _sessions.Values)
+            {
+                if (session.Phase != AgentHookPhase.Working || (now - session.UpdatedAtUtc).TotalSeconds < timeoutSeconds)
+                    continue;
+                session.Phase = AgentHookPhase.Idle;
+                var subject = !string.IsNullOrWhiteSpace(session.SessionTitle)
+                    ? session.SessionTitle
+                    : (!string.IsNullOrWhiteSpace(session.ProjectName) ? session.ProjectName : session.Agent.DisplayName());
+                var idx = session.Headline.IndexOf(" · 正在", StringComparison.Ordinal);
+                if (idx >= 0)
+                    session.Headline = session.Headline[..idx] + " · 已暂停或等待中";
+                else if ((idx = session.Headline.IndexOf(" 正在", StringComparison.Ordinal)) >= 0)
+                    session.Headline = session.Headline[..idx] + " · 已暂停或等待中";
+                else
+                    session.Headline = $"{subject} · 已暂停或等待中";
+                changed = true;
+            }
+        }
+        if (changed && notify) SessionsChanged?.Invoke();
+        return changed;
     }
 
     internal IReadOnlyList<AgentSessionSnapshot> GetSessionsSnapshot()
@@ -181,7 +212,19 @@ internal sealed class AgentHookService : IDisposable
 
     internal void ReceiveAgentHookEvent(AgentHookRawPayload raw)
     {
-        var ev = AgentHookNormalizer.Normalize(raw);
+        string? existingTitle = null;
+        var probe = AgentHookNormalizer.Normalize(raw);
+        if (probe != null)
+        {
+            lock (_lock)
+            {
+                if (_sessions.TryGetValue(probe.SessionId, out var prev))
+                    existingTitle = prev.SessionTitle;
+            }
+        }
+        var ev = existingTitle != null
+            ? AgentHookNormalizer.Normalize(raw, _ => existingTitle)
+            : probe;
         if (ev == null) return;
         string? noticeTitle = null;
         AgentHookEvent? mobileAlert = null;
@@ -201,7 +244,15 @@ internal sealed class AgentHookService : IDisposable
                      ev.Cwd.StartsWith(clean + "/", StringComparison.OrdinalIgnoreCase));
             });
 
+            var previous = _sessions.GetValueOrDefault(ev.SessionId);
             var resolvedPid = ev.AncestorPids.Length > 0 ? (uint)ev.AncestorPids[0] : (uint)Math.Max(0, ev.Pid);
+            var resolvedSessionTitle = string.IsNullOrWhiteSpace(ev.SessionTitle)
+                ? (previous?.SessionTitle ?? "")
+                : ev.SessionTitle;
+            var resolvedMarkdownBody = string.IsNullOrWhiteSpace(ev.MarkdownBody) && ev.Phase != AgentHookPhase.Working
+                ? (previous?.MarkdownBody ?? "")
+                : ev.MarkdownBody;
+
             _sessions[ev.SessionId] = new AgentSessionSnapshot
             {
                 Id = ev.SessionId,
@@ -209,14 +260,16 @@ internal sealed class AgentHookService : IDisposable
                 SessionId = ev.SessionId,
                 Cwd = ev.Cwd,
                 ProjectName = ev.ProjectName,
+                SessionTitle = resolvedSessionTitle,
                 Phase = ev.Phase,
                 Headline = ev.Headline,
                 Detail = ev.Detail,
+                MarkdownBody = resolvedMarkdownBody,
                 MatchedPid = resolvedPid > 0 ? resolvedPid : null,
                 UpdatedAtUtc = DateTime.UtcNow,
                 LastAlertAtUtc = ev.Phase.ShouldNotify(cfg.NotifyOnCompletion)
                     ? DateTime.UtcNow
-                    : _sessions.GetValueOrDefault(ev.SessionId)?.LastAlertAtUtc
+                    : previous?.LastAlertAtUtc
             };
 
             if (_sessions.Count > 40)
@@ -242,17 +295,22 @@ internal sealed class AgentHookService : IDisposable
                 if (routing.DispatchExternalWebhook && cfg.BotExternalPushEnabled)
                 {
                     var severity = ev.Phase == AgentHookPhase.Failed ? "warning" : (ev.Phase == AgentHookPhase.Completed ? "success" : "warning");
+                    var richTitle = !string.IsNullOrWhiteSpace(ev.ProjectName) && ev.ProjectName != ev.Agent.DisplayName()
+                        ? $"{ev.Agent.DisplayName()} · {ev.ProjectName}"
+                        : ev.Agent.DisplayName();
                     WebhookDispatcher.DispatchBackground(
                         _settings.Current,
-                        string.IsNullOrWhiteSpace(ev.ProjectName) ? ev.Agent.DisplayName() : ev.ProjectName,
+                        richTitle,
                         ev.Headline,
                         ev.Detail,
                         severity,
-                        MakeExternalRemoteUrl());
+                        MakeExternalRemoteUrl(),
+                        ev.MarkdownText);
                 }
             }
         }
 
+        _ = ReconcileStaleWorkingSessions(notify: false);
         SessionsChanged?.Invoke();
         if (noticeTitle != null) DesktopNotice?.Invoke(noticeTitle);
         if (mobileAlert != null) MobileAlertTriggered?.Invoke(mobileAlert);
@@ -308,5 +366,6 @@ internal sealed class AgentHookService : IDisposable
     public void Dispose()
     {
         _disposed = true;
+        _staleSweepTimer.Dispose();
     }
 }

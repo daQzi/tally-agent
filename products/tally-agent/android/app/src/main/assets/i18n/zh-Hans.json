@@ -80,6 +80,8 @@
   "common.save": "保存",
   "common.start": "启动",
   "common.stop": "停止",
+  "conn.error_host_offline": "目标电脑当前离线，请确认电脑已开机并运行 Tally Agent。",
+  "conn.error_pro_relay_unavailable": "直连受限，且未能获取云端高速中继通道。请确认电脑在线、网络正常后重试。",
   "conn.ios_upgrade_desktop_hint": "可在 Tally 电脑端升级 Pro 会员并自动同步到本机，或切换至 Tailscale 免费直连。",
   "conn.nat_cone": "锥形 NAT",
   "conn.nat_open": "公网直连",

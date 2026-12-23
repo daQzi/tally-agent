@@ -80,6 +80,8 @@
   "common.save": "保存",
   "common.start": "開始",
   "common.stop": "停止",
+  "conn.error_host_offline": "このコンピュータはオフラインです。電源が入っており、Tally Agent が起動しているか確認してください。",
+  "conn.error_pro_relay_unavailable": "直接接続できず、クラウド高速リレーを取得できませんでした。コンピュータがオンラインでネットワークが正常か確認して再試行してください。",
   "conn.ios_upgrade_desktop_hint": "Tally デスクトップ版で Pro にアップグレードすると本機へ自動同期されます。または Tailscale をご利用ください。",
   "conn.nat_cone": "コーン NAT",
   "conn.nat_open": "パブリック直結",

@@ -421,7 +421,7 @@ public final class DeviceBookStore {
     public var autoReconnectLastHost: Bool {
         get {
             if UserDefaults.standard.object(forKey: Self.autoReconnectKey) == nil {
-                return true
+                return false
             }
             return UserDefaults.standard.bool(forKey: Self.autoReconnectKey)
         }

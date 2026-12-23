@@ -104,6 +104,26 @@ enum LiveWorkspaceReplay {
         precondition(progress.resolve == .success && progress.lan == .skipped && progress.p2p == .failed && progress.relay == .requiresPro)
         let proPrompt = RelayProPromptState.parse(fromFailureReason: "relay_requires_pro|local_nat=symmetric|remote_nat=cone", deviceID: "d1", targetLabel: "Studio Mac")
         precondition(proPrompt?.localNat == "symmetric" && proPrompt?.remoteNat == "cone")
+        // Verify Pro guard and host_offline classification
+        precondition(ConnectionFailurePolicy.classifyCloudError(httpCode: 409, responseBody: "{\"code\":\"host_offline\"}", matchedHostOnline: true, isRelayLease: false) == .hostOffline)
+        precondition(ConnectionFailurePolicy.classifyCloudError(httpCode: 404, responseBody: "{\"detail\":{\"error\":\"missing\"}}", matchedHostOnline: false, isRelayLease: false) == .hostOffline)
+        precondition(ConnectionFailurePolicy.classifyCloudError(httpCode: 403, responseBody: "{\"code\":\"host_quota_exceeded\"}", matchedHostOnline: true, isRelayLease: false) == .hostFrozen)
+        precondition(ConnectionFailurePolicy.classifyCloudError(httpCode: 503, responseBody: "{\"code\":\"relay_busy\"}", matchedHostOnline: true, isRelayLease: true) == .relayLeaseFailed)
+        precondition(ConnectionFailurePolicy.classifyCloudError(httpCode: 500, responseBody: "{\"code\":\"internal\"}", matchedHostOnline: true, isRelayLease: false) == .sessionFailed)
+        let proReason = "relay_requires_pro|local_nat=cone|remote_nat=cone"
+        if case .showProUpgrade? = ConnectionFailurePolicy.resolveRelayRequiresPro(rawReason: proReason, isAlreadyPro: false, cloudFailure: .none, probeOnline: true, deviceID: "d1", targetLabel: "Studio Mac") {
+        } else {
+            preconditionFailure("Expected Free online user to see Pro upgrade")
+        }
+        precondition(ConnectionFailurePolicy.resolveRelayRequiresPro(rawReason: proReason, isAlreadyPro: false, cloudFailure: .hostOffline, probeOnline: false, deviceID: "d1", targetLabel: "Studio Mac") == .showError(reasonKey: "conn.error_host_offline", markHostOffline: true))
+        precondition(ConnectionFailurePolicy.resolveRelayRequiresPro(rawReason: proReason, isAlreadyPro: true, cloudFailure: .hostOffline, probeOnline: true, deviceID: "d1", targetLabel: "Studio Mac") == .showError(reasonKey: "conn.error_host_offline", markHostOffline: true))
+        precondition(ConnectionFailurePolicy.resolveRelayRequiresPro(rawReason: proReason, isAlreadyPro: true, cloudFailure: .none, probeOnline: false, deviceID: "d1", targetLabel: "Studio Mac") == .showError(reasonKey: "conn.error_host_offline", markHostOffline: true))
+        precondition(ConnectionFailurePolicy.resolveRelayRequiresPro(rawReason: proReason, isAlreadyPro: true, cloudFailure: .relayLeaseFailed, probeOnline: true, deviceID: "d1", targetLabel: "Studio Mac") == .showError(reasonKey: "conn.error_pro_relay_unavailable", markHostOffline: false))
+        let proProgress = ConnectionProgressState(targetLabel: "Studio Mac").applyingProgressLine("progress|stage=relay|state=requires_pro|local_nat=cone|remote_nat=cone", isAlreadyPro: true)
+        precondition(proProgress.relay == .failed)
+        precondition(ConnectionFailurePolicy.classifyConnectionFailureKey(rawReason: "host_offline") == "conn.error_host_offline")
+        precondition(ConnectionFailurePolicy.classifyConnectionFailureKey(rawReason: "设备代码不存在或访问密码错误", cloudFailure: .hostOffline, hasSavedPin: false) == "conn.error_host_offline")
+        precondition(ConnectionFailurePolicy.classifyConnectionFailureKey(rawReason: "invalid pin", cloudFailure: .hostOffline, hasSavedPin: true) == "home.error_bad_code_or_pin")
         precondition(FullDesktopViewMode(rawValue: "auto_landscape") == .autoLandscape)
         precondition(FullDesktopViewMode(rawValue: "portrait_focus") == .portraitFocus)
 

@@ -974,6 +974,8 @@
 "conn.state_requires_pro" = "Нужен Pro";
 "conn.relay_requires_pro_title" = "Прямой P2P недоступен — ретрансляция требует Pro";
 "conn.relay_requires_pro_body" = "Ни LAN, ни P2P не смогли пройти через эту сеть (симметричный NAT или брандмауэр). LAN, Tailscale и P2P бесплатны; облачный ретранслятор требует Pro.";
+"conn.error_host_offline" = "Компьютер сейчас не в сети. Убедитесь, что он включён и на нём запущен Tally Agent.";
+"conn.error_pro_relay_unavailable" = "Прямое подключение заблокировано, а облачный ретранслятор Pro временно недоступен. Убедитесь, что компьютер в сети, и повторите попытку.";
 "conn.upgrade_pro_relay" = "Перейти на Pro";
 "conn.switch_tailscale" = "Использовать Tailscale";
 "conn.ios_upgrade_desktop_hint" = "Активируйте Pro в десктопном Tally для автосинхронизации или переключитесь на бесплатный Tailscale.";

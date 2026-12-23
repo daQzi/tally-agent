@@ -245,10 +245,12 @@ public struct MobileAgentHookSession: Codable, Sendable, Equatable, Identifiable
     public let agent: String
     public let agentName: String
     public let projectName: String
+    public let sessionTitle: String
     public let cwd: String
     public let phase: String
     public let headline: String
     public let detail: String
+    public let markdownBody: String
     public let updatedAtMs: Int64
 
     enum CodingKeys: String, CodingKey {
@@ -256,11 +258,39 @@ public struct MobileAgentHookSession: Codable, Sendable, Equatable, Identifiable
         case agent
         case agentName = "agent_name"
         case projectName = "project_name"
+        case sessionTitle = "session_title"
         case cwd
         case phase
         case headline
         case detail
+        case markdownBody = "markdown_body"
         case updatedAtMs = "updated_at_ms"
+    }
+
+    public init(
+        sessionID: String = UUID().uuidString,
+        agent: String = "agent",
+        agentName: String = "",
+        projectName: String = "",
+        sessionTitle: String = "",
+        cwd: String = "",
+        phase: String = "running",
+        headline: String = "",
+        detail: String = "",
+        markdownBody: String = "",
+        updatedAtMs: Int64 = 0
+    ) {
+        self.sessionID = sessionID
+        self.agent = agent
+        self.agentName = agentName.isEmpty ? agent : agentName
+        self.projectName = projectName
+        self.sessionTitle = sessionTitle
+        self.cwd = cwd
+        self.phase = phase
+        self.headline = headline
+        self.detail = detail
+        self.markdownBody = markdownBody
+        self.updatedAtMs = updatedAtMs
     }
 
     public init(from decoder: Decoder) throws {
@@ -269,15 +299,26 @@ public struct MobileAgentHookSession: Codable, Sendable, Equatable, Identifiable
         agent = try c.decodeIfPresent(String.self, forKey: .agent) ?? "agent"
         agentName = try c.decodeIfPresent(String.self, forKey: .agentName) ?? agent
         projectName = try c.decodeIfPresent(String.self, forKey: .projectName) ?? ""
+        sessionTitle = try c.decodeIfPresent(String.self, forKey: .sessionTitle) ?? ""
         cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
         phase = try c.decodeIfPresent(String.self, forKey: .phase) ?? "running"
         headline = try c.decodeIfPresent(String.self, forKey: .headline) ?? ""
         detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        markdownBody = try c.decodeIfPresent(String.self, forKey: .markdownBody) ?? ""
         updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
     }
 
+    public var fullReplyMarkdown: String {
+        let trimmed = markdownBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? detail.trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+    }
+
     public var needsAttention: Bool {
-        ["waiting_approval", "waiting_input", "error", "blocked"].contains(phase.lowercased())
+        ["needs_attention", "failed", "waiting_approval", "waiting_input", "error", "blocked"].contains(phase.lowercased())
+    }
+
+    public var isWorking: Bool {
+        ["working", "running", "busy"].contains(phase.lowercased())
     }
 }
 
@@ -664,10 +705,19 @@ public final class CloudAccountStore {
     public struct MobileCloudConnectAuth: Sendable {
         public let grantToken: String
         public let relayActive: Bool
+        public let failure: CloudConnectFailureKind
+        public let failureDetail: String
 
-        public init(grantToken: String = "", relayActive: Bool = false) {
+        public init(
+            grantToken: String = "",
+            relayActive: Bool = false,
+            failure: CloudConnectFailureKind = .none,
+            failureDetail: String = ""
+        ) {
             self.grantToken = grantToken
             self.relayActive = relayActive
+            self.failure = failure
+            self.failureDetail = failureDetail
         }
     }
 
@@ -711,42 +761,78 @@ public final class CloudAccountStore {
             let grant_token: String?
         }
 
-        guard let ses: SessionResp = try? await requestJSON(
+        let sessionWire = await requestAuthorizedJSONWire(
             method: "POST",
             path: "/v1/products/tally/sessions",
-            body: SessionReq(host_id: host.hostID, scope: "control", network_mode: canRelay ? "relay" : "direct"),
-            authorized: true
-        ) else { return MobileCloudConnectAuth() }
+            body: SessionReq(host_id: host.hostID, scope: "control", network_mode: canRelay ? "relay" : "direct")
+        )
+        guard (200..<300).contains(sessionWire.status) else {
+            if sessionWire.status == 401 {
+                clearSession()
+            }
+            return MobileCloudConnectAuth(
+                failure: ConnectionFailurePolicy.classifyCloudError(
+                    httpCode: sessionWire.status,
+                    responseBody: sessionWire.body,
+                    matchedHostOnline: host.online,
+                    isRelayLease: false
+                ),
+                failureDetail: sessionWire.error
+            )
+        }
+        guard let ses = try? JSONDecoder().decode(SessionResp.self, from: Data(sessionWire.body.utf8)) else {
+            return MobileCloudConnectAuth(failure: .sessionFailed)
+        }
 
         let grant = ses.grant_token ?? ""
         activeSessionID = ses.session_id
 
         var relayActive = false
-        if canRelay, let mobileEp = deviceIdentityProvider?().endpointID, mobileEp.count == 64 {
-            await leaseMobileRelayOnce(mobileEp: mobileEp, hostEp: host.endpointID, hostID: host.hostID, sessionID: ses.session_id)
-            relayActive = !activeRelayTicket.isEmpty
-            if relayActive {
-                relayLeaseTask = Task { @MainActor [weak self] in
-                    while let self, !Task.isCancelled, !self.activeSessionID.isEmpty {
-                        try? await Task.sleep(for: .seconds(35))
-                        if Task.isCancelled { break }
-                        struct EmptyResp: Decodable {}
-                        let _: EmptyResp? = try? await self.requestJSON(
-                            method: "POST",
-                            path: "/v1/products/tally/sessions/\(self.activeSessionID)/renew",
-                            authorized: true
-                        )
-                        await self.leaseMobileRelayOnce(
-                            mobileEp: mobileEp,
-                            hostEp: host.endpointID,
-                            hostID: host.hostID,
-                            sessionID: self.activeSessionID
-                        )
+        var leaseFailure: CloudConnectFailureKind = .none
+        var leaseDetail = ""
+        if canRelay {
+            if let mobileEp = deviceIdentityProvider?().endpointID, mobileEp.count == 64 {
+                let leaseResult = await leaseMobileRelayOnce(
+                    mobileEp: mobileEp,
+                    hostEp: host.endpointID,
+                    hostID: host.hostID,
+                    sessionID: ses.session_id,
+                    matchedHostOnline: host.online
+                )
+                relayActive = leaseResult.ok
+                leaseFailure = leaseResult.failure
+                leaseDetail = leaseResult.detail
+                if relayActive {
+                    relayLeaseTask = Task { @MainActor [weak self] in
+                        while let self, !Task.isCancelled, !self.activeSessionID.isEmpty {
+                            try? await Task.sleep(for: .seconds(35))
+                            if Task.isCancelled { break }
+                            struct EmptyResp: Decodable {}
+                            let _: EmptyResp? = try? await self.requestJSON(
+                                method: "POST",
+                                path: "/v1/products/tally/sessions/\(self.activeSessionID)/renew",
+                                authorized: true
+                            )
+                            _ = await self.leaseMobileRelayOnce(
+                                mobileEp: mobileEp,
+                                hostEp: host.endpointID,
+                                hostID: host.hostID,
+                                sessionID: self.activeSessionID,
+                                matchedHostOnline: host.online
+                            )
+                        }
                     }
                 }
+            } else {
+                leaseFailure = .relayLeaseFailed
             }
         }
-        return MobileCloudConnectAuth(grantToken: grant, relayActive: relayActive)
+        return MobileCloudConnectAuth(
+            grantToken: grant,
+            relayActive: relayActive,
+            failure: (canRelay && !relayActive) ? leaseFailure : .none,
+            failureDetail: (canRelay && !relayActive) ? leaseDetail : ""
+        )
     }
 
     public func startRelayLeaseIfEligible(hostID: String, hostEndpointID: String) async {
@@ -764,7 +850,13 @@ public final class CloudAccountStore {
         activeRelayTicket = ""
     }
 
-    private func leaseMobileRelayOnce(mobileEp: String, hostEp: String, hostID: String, sessionID: String) async {
+    private func leaseMobileRelayOnce(
+        mobileEp: String,
+        hostEp: String,
+        hostID: String,
+        sessionID: String,
+        matchedHostOnline: Bool
+    ) async -> (ok: Bool, failure: CloudConnectFailureKind, detail: String) {
         struct LeaseReq: Encodable {
             let endpoint: String
             let host: String
@@ -778,14 +870,33 @@ public final class CloudAccountStore {
             let relay_url: String
         }
         let renewTicket = activeRelayTicket.isEmpty ? nil : activeRelayTicket
-        guard let lease: LeaseResp = try? await requestJSON(
+        let wire = await requestAuthorizedJSONWire(
             method: "POST",
             path: "/v1/products/tally/relay/lease",
-            body: LeaseReq(endpoint: mobileEp, host: hostEp, host_id: hostID, session_id: sessionID, ticket: renewTicket),
-            authorized: true
-        ) else { return }
+            body: LeaseReq(endpoint: mobileEp, host: hostEp, host_id: hostID, session_id: sessionID, ticket: renewTicket)
+        )
+        guard (200..<300).contains(wire.status) else {
+            if wire.status == 401 {
+                clearSession()
+            }
+            return (
+                false,
+                ConnectionFailurePolicy.classifyCloudError(
+                    httpCode: wire.status,
+                    responseBody: wire.body,
+                    matchedHostOnline: matchedHostOnline,
+                    isRelayLease: true
+                ),
+                wire.error
+            )
+        }
+        guard let lease = try? JSONDecoder().decode(LeaseResp.self, from: Data(wire.body.utf8)) else {
+            return (false, .relayLeaseFailed, "")
+        }
         let leasedRelay = lease.relay_url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !leasedRelay.isEmpty else { return }
+        guard !leasedRelay.isEmpty else {
+            return (false, .relayLeaseFailed, "")
+        }
         let changed = (lease.ticket != activeRelayTicket) || (relayToken?.relayURL != leasedRelay)
         activeRelayTicket = lease.ticket
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
@@ -802,6 +913,32 @@ public final class CloudAccountStore {
         if changed {
             onRelayTokenUpdated?(token)
         }
+        return (true, .none, "")
+    }
+
+    private func requestAuthorizedJSONWire<B: Encodable>(
+        method: String,
+        path: String,
+        body: B?
+    ) async -> (status: Int, body: String, error: String) {
+        guard let token = accessToken, !token.isEmpty else {
+            return (401, "", "登录状态已失效，请重新登录")
+        }
+        var headers = ["Authorization": "Bearer \(token)"]
+        var bodyStr: String? = nil
+        if let body {
+            headers["Content-Type"] = "application/json"
+            if let data = try? JSONEncoder().encode(body) {
+                bodyStr = String(data: data, encoding: .utf8)
+            }
+        }
+        let wire = await DingPinTransportBridge.cloudHTTPRequest(
+            method: method,
+            url: config.cloudURL + path,
+            headers: headers,
+            body: bodyStr
+        )
+        return (wire.status, wire.body, wire.error)
     }
 
     // MARK: - Sync Helpers
