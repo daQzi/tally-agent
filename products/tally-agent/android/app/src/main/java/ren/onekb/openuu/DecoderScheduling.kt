@@ -36,6 +36,65 @@ internal class FramePacer {
     }
 }
 
+/** Only decoded outputs may replace one another. The codec still consumes every reference. */
+internal class LatestDecodedOutput {
+    private var index = -1
+    private var skipped = false
+
+    fun offer(next: Int): Int {
+        val old = index
+        index = next
+        if (old >= 0) skipped = true
+        return old
+    }
+
+    inline fun drain(render: (Int, Boolean) -> Unit) {
+        if (index < 0) return
+        val current = index
+        val catchUp = skipped
+        reset()
+        render(current, catchUp)
+    }
+
+    fun reset() { index = -1; skipped = false }
+}
+
+/** Display timestamps, not callback arrival times (some codecs batch callbacks). */
+internal class RenderWindow {
+    private var startNs = 0L
+    private var lastNs = 0L
+    private var frames = 0
+    private var maxGapNs = 0L
+    var fps = 0
+        private set
+    var worstGapMs = 0
+        private set
+
+    fun record(nowNs: Long) {
+        if (nowNs <= lastNs || nowNs == Long.MAX_VALUE) return
+        if (lastNs == 0L || nowNs - lastNs > 1_000_000_000L) {
+            reset()
+            startNs = nowNs
+        } else {
+            frames++
+            maxGapNs = maxOf(maxGapNs, nowNs - lastNs)
+        }
+        lastNs = nowNs
+        val elapsed = nowNs - startNs
+        if (elapsed >= 500_000_000L) {
+            fps = ((frames * 1_000_000_000L + elapsed / 2) / elapsed).toInt()
+            worstGapMs = (maxGapNs / 1_000_000L).toInt()
+            startNs = nowNs
+            frames = 0
+            maxGapNs = 0
+        }
+    }
+
+    fun reset() {
+        startNs = 0L; lastNs = 0L; frames = 0; maxGapNs = 0L; fps = 0; worstGapMs = 0
+    }
+}
+
 /** Zero-allocation linear Annex-B NALU scanner supporting 3-byte and 4-byte start codes. */
 internal inline fun scanAnnexBNalus(data: ByteArray, onNalu: (offset: Int, length: Int) -> Unit): Boolean {
     val n = data.size

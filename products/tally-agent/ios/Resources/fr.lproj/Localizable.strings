@@ -475,6 +475,15 @@
 "ws.video_decoding" = "Affichage de la première image";
 "ws.video_recovering" = "Restauration de la vidéo sur l’ordinateur";
 "ws.video_failed" = "Échec de la capture. Rouvrez la fenêtre.";
+"ws.retry_window" = "Réessayer";
+"ws.remote_busy" = "L’ordinateur ne répond pas. Réessayez.";
+"ws.window_timeout" = "Délai d’attente de la fenêtre dépassé.";
+"ws.picture_timeout" = "Délai d’attente vidéo dépassé.";
+"ws.stats_host" = "Capture %d · Encodage %d · Envoi %d FPS";
+"ws.stats_delay" = "Encodage %d ms · Attente d’envoi %d ms";
+"ws.stats_display" = "Décodage %d FPS (%d ms) · Rendu %d FPS";
+"ws.stats_queue" = "En attente %d · Ignorées %d · Intervalle max. %d ms";
+"ws.stats_layer" = "File d’affichage %d FPS · Attente %d ms · Resynchronisations %d";
 "ws.video_ready" = "Image affichée";
 "ws.waiting_keyframe" = "En attente d'image clé…";
 "ws.apps" = "Apps";

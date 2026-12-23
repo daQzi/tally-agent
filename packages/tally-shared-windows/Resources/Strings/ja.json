@@ -343,6 +343,7 @@
   "menubar.quit": "Tally を終了",
   "menubar.remote_status_connected": "スマホ連携 · 接続中",
   "menubar.remote_status_on": "スマホ連携 · 待機中",
+  "menubar.rescue_virtual_display": "ウィンドウを戻して仮想ディスプレイを閉じる",
   "menubar.resume_watch": "監視を再開",
   "menubar.settings": "環境設定…",
   "nav.agent_companion": "Agent コンパニオン",

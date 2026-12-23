@@ -9,6 +9,8 @@ pub(crate) enum VideoPath {
 
 pub(crate) struct PathSample {
     pub path: VideoPath,
+    pub rtt: Duration,
+    pub lan: bool,
     pub sent: u64,
     pub lost: u64,
     pub estimate_bps: Option<u64>,
@@ -23,6 +25,9 @@ pub(crate) struct VideoPacer {
     // Zero means leave the host's quality / RTT policy in charge.
     cap_kbps: u32,
     clean_intervals: u32,
+    floor_rtt: Option<Duration>,
+    delayed: u8,
+    clean_since: Option<Instant>,
 }
 
 impl VideoPacer {
@@ -55,22 +60,34 @@ impl VideoPacer {
     pub fn sample(&mut self, now: Instant, current: PathSample) {
         let pressure = std::mem::take(&mut self.pressure);
         let previous = self.previous.replace((now, current));
-        let Some((then, prev)) = previous else { return };
+        let Some((then, prev)) = previous else {
+            self.floor_rtt = self.previous.as_ref().map(|(_, p)| p.rtt);
+            return;
+        };
         let cur = &self.previous.as_ref().unwrap().1;
         let elapsed = now.duration_since(then);
-        if cur.path != prev.path
+        if cur.path != prev.path || cur.lan != prev.lan
             || elapsed > Duration::from_secs(3)
             || cur.sent < prev.sent
             || cur.lost < prev.lost
         {
             self.cap_kbps = 0;
+            self.floor_rtt = Some(cur.rtt);
+            self.delayed = 0;
+            self.clean_since = None;
             self.clean_intervals = 0;
             return;
         }
         let sent = cur.sent - prev.sent;
         let lost = cur.lost - prev.lost;
         let loss = sent >= 64 * 1024 && lost >= sent / 20;
-        if pressure >= 2 || loss {
+        let floor = self.floor_rtt.get_or_insert(cur.rtt);
+        *floor = (*floor).min(cur.rtt);
+        let rising = cur.lan && sent >= 32 * 1024 && cur.rtt >= Duration::from_millis(35)
+            && cur.rtt.saturating_sub(*floor) >= Duration::from_millis(20);
+        self.delayed = if rising { self.delayed.saturating_add(1) } else { 0 };
+        if pressure >= 2 || loss || self.delayed >= 2 {
+            self.clean_since = None;
             self.clean_intervals = 0;
             // Reserve 15% for audio, controls and fluctuations. The byte delta
             // includes retransmissions; it is a proxy, not an ACKed video rate.
@@ -85,6 +102,11 @@ impl VideoPacer {
                 self.cap_kbps = target;
             }
         } else if self.cap_kbps != 0 {
+            if cur.lan {
+                if rising { self.clean_since = None; return; }
+                let since = self.clean_since.get_or_insert(now);
+                if now.duration_since(*since) < Duration::from_secs(3) { return; }
+            }
             self.clean_intervals += 1;
             if self.clean_intervals >= 2 {
                 // Probe gradually instead of immediately undoing the downshift.
@@ -104,6 +126,8 @@ mod tests {
     fn path(sent: u64, lost: u64) -> PathSample {
         PathSample {
             path: VideoPath::Direct(1),
+            rtt: Duration::from_millis(8),
+            lan: false,
             sent,
             lost,
             estimate_bps: None,
@@ -149,6 +173,27 @@ mod tests {
             },
         );
         assert_eq!(p.cap_kbps, 0);
+    }
+
+    #[test]
+    fn lan_rtt_inflation_needs_confirmation_and_clean_recovery() {
+        let mut p = VideoPacer::default();
+        let t = Instant::now();
+        let sample = |i: u64, ms| PathSample {
+            rtt: Duration::from_millis(ms), lan: true, ..path(i * 200_000, 0)
+        };
+        for (i, ms) in [8, 110, 9, 65].into_iter().enumerate() {
+            p.sample(t + Duration::from_millis(250 * i as u64), sample(i as u64, ms));
+            assert_eq!(p.cap_kbps, 0);
+        }
+        p.sample(t + Duration::from_secs(1), sample(4, 100));
+        assert_eq!(p.cap_kbps, 5440);
+        for i in 5..17 {
+            p.sample(t + Duration::from_millis(250 * i), sample(i, 10));
+            assert_eq!(p.cap_kbps, 5440);
+        }
+        for i in 17..=18 { p.sample(t + Duration::from_millis(250 * i), sample(i, 10)); }
+        assert!(p.cap_kbps > 5440);
     }
 
     #[test]

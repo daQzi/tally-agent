@@ -521,6 +521,7 @@
 "menubar.remote_status_on" = "Asistente Móvil · Listo";
 "menubar.remote_status_connected" = "Asistente Móvil · Conectado";
 "menubar.privacy_curtain" = "Cortina negra";
+"menubar.rescue_virtual_display" = "Devolver ventanas y cerrar pantalla virtual";
 "menubar.settings" = "Preferencias…";
 "menubar.quit" = "Salir de Tally";
 "home.pins_empty_title" = "No hay monitores activos";

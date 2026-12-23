@@ -521,6 +521,7 @@
 "menubar.remote_status_on" = "Мобильный помощник · Готов";
 "menubar.remote_status_connected" = "Мобильный помощник · Подключён";
 "menubar.privacy_curtain" = "Чёрный экран";
+"menubar.rescue_virtual_display" = "Вернуть окна и закрыть виртуальный экран";
 "menubar.settings" = "Настройки…";
 "menubar.quit" = "Выйти из Tally";
 "home.pins_empty_title" = "Нет активных задач";

@@ -80,6 +80,85 @@ public struct PlacedMobileWindowRecord: Codable, Sendable, Equatable {
     }
 }
 
+/// Computes safe physical-screen restoration targets using real display `visibleFrame` bounds
+/// (in CoreGraphics top-left coordinates) without arbitrary insets that reject edge-snapped or
+/// full-width windows (e.g. `x=0, w=1470` on a `1470x956` laptop screen).
+public enum PhysicalDisplayRestoreGeometry {
+    public struct TargetFrame: Equatable, Sendable {
+        public let origin: CGPoint
+        public let size: CGSize
+
+        public init(origin: CGPoint, size: CGSize) {
+            self.origin = origin
+            self.size = size
+        }
+    }
+
+    public static func cocoaVisibleFrameToCG(_ visibleFrame: CGRect, primaryScreenHeight: CGFloat) -> CGRect {
+        CGRect(
+            x: visibleFrame.minX,
+            y: primaryScreenHeight - visibleFrame.maxY,
+            width: visibleFrame.width,
+            height: visibleFrame.height
+        )
+    }
+
+    public static func needsPreMoveShrink(
+        currentSize: CGSize,
+        targetSize: CGSize,
+        destinationVisibleFrame: CGRect
+    ) -> Bool {
+        currentSize.width > destinationVisibleFrame.width
+            || currentSize.height > destinationVisibleFrame.height
+            || currentSize.width > targetSize.width + 24
+            || currentSize.height > targetSize.height + 24
+    }
+
+    public static func resolveTarget(
+        originalFrame: CGRect,
+        targetSize: CGSize,
+        physicalVisibleFrames: [CGRect],
+        fallbackVisibleFrame: CGRect
+    ) -> TargetFrame {
+        let validScreens = physicalVisibleFrames.filter { $0.width >= 60 && $0.height >= 60 }
+        let fallback = (fallbackVisibleFrame.width >= 60 && fallbackVisibleFrame.height >= 60)
+            ? fallbackVisibleFrame
+            : CGRect(x: 0, y: 0, width: max(200, targetSize.width), height: max(200, targetSize.height))
+        let origCenter = CGPoint(x: originalFrame.midX, y: originalFrame.midY)
+
+        let matchedScreen: CGRect? = validScreens.first(where: { $0.contains(origCenter) })
+            ?? validScreens
+                .filter { $0.intersects(originalFrame) }
+                .max(by: { lhs, rhs in
+                    let li = lhs.intersection(originalFrame)
+                    let ri = rhs.intersection(originalFrame)
+                    return (li.width * li.height) < (ri.width * ri.height)
+                })
+        let targetScreen = matchedScreen ?? fallback
+
+        let clampedWidth = min(max(targetSize.width, 60), targetScreen.width)
+        let clampedHeight = min(max(targetSize.height, 60), targetScreen.height)
+        let clampedSize = CGSize(width: clampedWidth, height: clampedHeight)
+
+        let rawOrigin: CGPoint
+        if matchedScreen != nil {
+            rawOrigin = originalFrame.origin
+        } else {
+            rawOrigin = CGPoint(
+                x: targetScreen.minX + max(0, (targetScreen.width - clampedWidth) * 0.5),
+                y: targetScreen.minY + max(0, (targetScreen.height - clampedHeight) * 0.5)
+            )
+        }
+        let maxX = max(targetScreen.minX, targetScreen.maxX - clampedWidth)
+        let maxY = max(targetScreen.minY, targetScreen.maxY - clampedHeight)
+        let clampedOrigin = CGPoint(
+            x: min(max(rawOrigin.x, targetScreen.minX), maxX),
+            y: min(max(rawOrigin.y, targetScreen.minY), maxY)
+        )
+        return TargetFrame(origin: clampedOrigin, size: clampedSize)
+    }
+}
+
 public enum ZoomAppCategory: String, Codable, Sendable, Equatable {
     case ideOrTerminal = "ide_or_terminal"
     case browserOrWebApp = "browser_or_web"

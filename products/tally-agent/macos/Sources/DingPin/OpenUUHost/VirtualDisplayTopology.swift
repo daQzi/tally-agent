@@ -158,12 +158,27 @@ final class VirtualDisplayRetirement<Handle: AnyObject> {
     private var retry: Task<Void, Never>?
 
     var parkedID: CGDirectDisplayID? { parked?.id }
+    var onParkedStateChanged: (@MainActor () -> Void)?
 
     func reuse() -> (id: CGDirectDisplayID, handle: Handle)? {
         retry?.cancel()
         retry = nil
-        defer { parked = nil }
-        return parked
+        let previous = parked
+        parked = nil
+        if previous != nil { onParkedStateChanged?() }
+        return previous
+    }
+
+    func retireImmediately(invalidate: @escaping (Handle) -> Void) {
+        retry?.cancel()
+        retry = nil
+        guard let current = parked else { return }
+        parked = nil
+        onParkedStateChanged?()
+        let topology = VirtualDisplayTopology.shared
+        topology.willChange()
+        invalidate(current.handle)
+        topology.didChange(current.id, online: false)
     }
 
     func retire(
@@ -173,6 +188,7 @@ final class VirtualDisplayRetirement<Handle: AnyObject> {
         afterRemoval: (@MainActor () async -> Void)? = nil
     ) {
         parked = (id, handle)
+        onParkedStateChanged?()
         retry = Task { @MainActor [weak self] in
             while !VirtualDisplayTopology.canRetire(id) {
                 try? await Task.sleep(for: .seconds(2))
@@ -184,6 +200,7 @@ final class VirtualDisplayRetirement<Handle: AnyObject> {
             if let handle = self.parked?.handle { invalidate(handle) }
             self.parked = nil
             self.retry = nil
+            self.onParkedStateChanged?()
             topology.didChange(id, online: false)
             await topology.waitForSettlement()
             await afterRemoval?()

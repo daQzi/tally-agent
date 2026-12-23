@@ -118,7 +118,8 @@ final class MultiWindowCaptureManager {
     private var followedWindowID: UInt32?
     private var popoverEngines: Set<UInt32> = []
     private var engines: [UInt32: ScreenCaptureEngine] = [:]
-    private var isSyncingAppWindows = false
+    private var syncingGeneration: UInt64?
+    private var startingEngines = Set<ObjectIdentifier>()
     private var needsResyncAppWindows = false
     private var pendingResyncForcePublish = false
     private var syncGeneration: UInt64 = 0
@@ -339,6 +340,12 @@ final class MultiWindowCaptureManager {
         }
     }
 
+    func takeVideoMetrics(windowID: UInt32) -> (captureFPS: Int, encodedFPS: Int, encodeMs: Int)? {
+        guard !popoverEngines.contains(windowID), !shouldPauseEncoding(windowID),
+              let engine = engines[windowID], engine.canPublish else { return nil }
+        return engine.takeMetrics()
+    }
+
     func handleCongestion(windowID: UInt32) {
         if windowID != 0, let engine = engines[windowID] {
             engine.handleCongestion()
@@ -363,6 +370,8 @@ final class MultiWindowCaptureManager {
         suppressedWindows = suppressedWindows.filter { !$0.value.bundleID.isEmpty && $0.value.bundleID != bundleID }
         minimizedWindows = minimizedWindows.filter { $0.value.bundleID != bundleID }
         sharedBundleIDs.insert(bundleID)
+        // Do not encode every sibling while the phone waits for the first topology.
+        if requestedWindowID != 0 { setMobileFocusWindow(requestedWindowID) }
         // In Virtual Display mode, keep main desktop untouched (avoid foreground activation or window raising on host)
         // and prepare the virtual display BEFORE capturing/syncing windows.
         let isolateOnVD = useVirtualDisplayMode && !isRelocationPaused
@@ -447,7 +456,15 @@ final class MultiWindowCaptureManager {
             engine.activate()
             engine.setRemoteEncodingPaused(shouldPauseEncoding(Self.fullDesktopWindowID))
             publishTopology(from: lastAppWindows, force: true)
-            try await engine.startDesktopCapture(display: display, windowID: Self.fullDesktopWindowID)
+            startingEngines.insert(ObjectIdentifier(engine))
+            defer { startingEngines.remove(ObjectIdentifier(engine)) }
+            do {
+                try await engine.startDesktopCapture(display: display, windowID: Self.fullDesktopWindowID)
+            } catch {
+                // stopAll leaves an in-progress start responsible for its own cleanup.
+                if engines[Self.fullDesktopWindowID] !== engine { await engine.stopCapture() }
+                throw error
+            }
             guard !Task.isCancelled, generation == desktopGeneration, engines[Self.fullDesktopWindowID] === engine else {
                 engine.retire()
                 await engine.stopCapture()
@@ -611,7 +628,7 @@ final class MultiWindowCaptureManager {
             desktopGeneration &+= 1
             isSharingFullDesktop = false
             if let engine = removeEngine(Self.fullDesktopWindowID) {
-                await engine.stopCapture()
+                releaseRetired(engine, id: windowID)
             }
             publishTopology(from: lastAppWindows, force: true)
             onStatus?(OpenUUL10n.t("log.host_desktop_stopped"))
@@ -633,7 +650,7 @@ final class MultiWindowCaptureManager {
             suppressedAtContentClickSeq: contentClickSeqByBundle[stoppedBundle] ?? 0
         )
         if let engine = removeEngine(windowID) {
-            await engine.stopCapture()
+            releaseRetired(engine, id: windowID)
         }
         popoverEngines.remove(windowID)
         windowContentInsets.removeValue(forKey: windowID)
@@ -662,7 +679,7 @@ final class MultiWindowCaptureManager {
             suppressedWindows = suppressedWindows.filter { $0.value.bundleID != bid }
             for win in lastAppWindows where resolvedSharedBundleID(for: win, pidToSharedBundle: pidMapSnapshot) == bid {
                 if let eng = removeEngine(win.windowID) {
-                    await eng.stopCapture()
+                    releaseRetired(eng, id: win.windowID)
                 }
                 popoverEngines.remove(win.windowID)
                 windowContentInsets.removeValue(forKey: win.windowID)
@@ -697,7 +714,10 @@ final class MultiWindowCaptureManager {
     }
 
     func requestKeyframe(windowID: UInt32) {
-        if windowID != 0, let engine = engines[windowID] {
+        if windowID == 0, let focus = mobileFocusWindowID, let engine = engines[focus] {
+            if !lastTopology.isEmpty { onTopologyChanged?(lastTopology) }
+            engine.requestKeyframe()
+        } else if windowID != 0, let engine = engines[windowID] {
             engine.requestKeyframe()
         } else {
             requestAllKeyframes()
@@ -822,7 +842,21 @@ final class MultiWindowCaptureManager {
         }
     }
 
-    func stopAll() async {
+    // Retiring cuts publication immediately. A slow system stop must not hold the
+    // session queue or another subscriber to the same window hostage.
+    private func releaseRetired(_ engine: ScreenCaptureEngine, id: UInt32) {
+        guard !startingEngines.contains(ObjectIdentifier(engine)) else { return }
+        let watchdog = Task {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            OpenUULogger.shared.warn("CAPTURE", "slow capture release win=\(id)")
+        }
+        Task {
+            defer { watchdog.cancel() }
+            await engine.stopCapture()
+        }
+    }
+
+    func stopAll() {
         cancelWindowFollow()
         syncGeneration &+= 1
         desktopGeneration &+= 1
@@ -839,7 +873,7 @@ final class MultiWindowCaptureManager {
         axObserver.stopAll()
         interactionSyncTask?.cancel()
         interactionSyncTask = nil
-        let stoppedEngines = Array(engines.values)
+        let stoppedEngines = engines
         engines.removeAll()
         mobileFocusWindowID = nil
         lastInteractedWindowID = 0
@@ -861,9 +895,7 @@ final class MultiWindowCaptureManager {
         isSharingFullDesktop = false
         windowIconStates.removeAll()
         lastTopology = []
-        for engine in stoppedEngines {
-            await engine.stopCapture()
-        }
+        for (id, engine) in stoppedEngines { releaseRetired(engine, id: id) }
     }
 
     private func ensurePolling() {
@@ -930,9 +962,12 @@ final class MultiWindowCaptureManager {
         let engine = configuredEngine(id)
         engines[id] = engine
         engine.activate()
+        startingEngines.insert(ObjectIdentifier(engine))
+        defer { startingEngines.remove(ObjectIdentifier(engine)) }
         do {
             try await engine.startCapture(window: window, treatAsFloatingPopover: !isNormalWindow)
         } catch {
+            if engines[id] !== engine { await engine.stopCapture() }
             recover(id, replacing: engine)
             throw error
         }
@@ -1488,16 +1523,26 @@ final class MultiWindowCaptureManager {
 
     private func syncAppWindows(forcePublish: Bool) async {
         guard !displaySleeping else { return }
-        if isSyncingAppWindows {
+        let generation = syncGeneration
+        if syncingGeneration == generation {
             needsResyncAppWindows = true
             pendingResyncForcePublish = pendingResyncForcePublish || forcePublish
             return
         }
-        isSyncingAppWindows = true
+        syncingGeneration = generation
         defer {
-            isSyncingAppWindows = false
-            needsResyncAppWindows = false
-            pendingResyncForcePublish = false
+            if syncingGeneration == generation {
+                syncingGeneration = nil
+                let retry = needsResyncAppWindows && pendingResyncForcePublish
+                needsResyncAppWindows = false
+                pendingResyncForcePublish = false
+                if retry {
+                    Task { [weak self] in
+                        guard let self, self.syncGeneration == generation else { return }
+                        await self.syncAppWindows(forcePublish: true)
+                    }
+                }
+            }
         }
 
         var currentForce = forcePublish
@@ -1505,7 +1550,7 @@ final class MultiWindowCaptureManager {
             needsResyncAppWindows = false
             pendingResyncForcePublish = false
             await performSyncAppWindows(forcePublish: currentForce)
-            if !needsResyncAppWindows || Task.isCancelled {
+            if generation != syncGeneration || !needsResyncAppWindows || Task.isCancelled {
                 break
             }
             currentForce = pendingResyncForcePublish
@@ -1910,7 +1955,8 @@ final class MultiWindowCaptureManager {
         // 2. Start engines for newly opened windows across all shared apps, and sync size for existing windows
         //    (including floating popovers such as WeChat's search dropdown, which expands dynamically while typing).
         var startedAny = false
-        for win in appWindows {
+        let ordered = appWindows.sorted { $0.windowID == mobileFocusWindowID && $1.windowID != mobileFocusWindowID }
+        for win in ordered {
             guard gen == syncGeneration, !Task.isCancelled else { return }
             if trackedIDs.contains(win.windowID) {
                 let scaleHint = Self.backingScaleFactor(for: win.frame, virtualDisplayManager: virtualDisplayManager)
@@ -1940,8 +1986,9 @@ final class MultiWindowCaptureManager {
 
         // A topology refresh alone is not a decoder reset. New WAN encoders
         // already start with an IDR and the client can request one per surface.
+        guard gen == syncGeneration, !Task.isCancelled else { return }
         if forcePublish && networkTier == .lan {
-            for engine in engines.values {
+            for (id, engine) in engines where !shouldPauseEncoding(id) {
                 engine.requestKeyframe()
             }
         }

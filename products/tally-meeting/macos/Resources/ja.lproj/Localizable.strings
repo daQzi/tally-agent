@@ -521,6 +521,7 @@
 "menubar.remote_status_on" = "スマホ連携 · 待機中";
 "menubar.remote_status_connected" = "スマホ連携 · 接続中";
 "menubar.privacy_curtain" = "プライバシー黒画面";
+"menubar.rescue_virtual_display" = "ウィンドウを戻して仮想ディスプレイを閉じる";
 "menubar.settings" = "環境設定…";
 "menubar.quit" = "Tally を終了";
 "home.pins_empty_title" = "監視中のアプリはありません";

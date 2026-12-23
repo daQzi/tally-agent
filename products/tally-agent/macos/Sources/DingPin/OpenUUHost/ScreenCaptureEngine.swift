@@ -157,9 +157,30 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         var lastSample: TimeInterval = 0
         var submitted = 0
         var deferred = 0
-        var accepted = 0
     }
     private var motion = MotionStats()
+    private var lanBudget = LANStreamBudget()
+    private var nextBudgetUpdate: TimeInterval = 0
+    // Only the capture queue mutates motion. VT completion counters are shared.
+    private var acceptedFrames = 0
+    private var metricsStart = ProcessInfo.processInfo.systemUptime
+    private var captured = 0
+    private var encoded = 0
+    private var encodingSeconds: TimeInterval = 0
+
+    func takeMetrics() -> (captureFPS: Int, encodedFPS: Int, encodeMs: Int) {
+        lifecycleLock.withLock {
+            let now = ProcessInfo.processInfo.systemUptime
+            let elapsed = max(0.25, now - metricsStart)
+            let snapshot = (Int((Double(captured) / elapsed).rounded()), Int((Double(encoded) / elapsed).rounded()),
+                            Int((encodingSeconds * 1000 / Double(max(1, encoded))).rounded()))
+            metricsStart = now
+            captured = 0
+            encoded = 0
+            encodingSeconds = 0
+            return snapshot
+        }
+    }
     private var resizeDropBudget: Int = 0
     private var expectedCaptureWidth: Int = 0
     private var expectedCaptureHeight: Int = 0
@@ -262,7 +283,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         var tierCap: Int
         switch networkTier {
         case .lan:
-            tierCap = congestionLevel > 0 ? min(baseFPS, 60) : baseFPS
+            tierCap = min(baseFPS, lanBudget.level.fps, congestionLevel > 0 || pathMaxKbps > 0 ? 60 : 120)
         case .tailscale, .wanDirect:
             let highRefreshAllowed = linkRTTMs > 0 && linkRTTMs < 20 && congestionLevel == 0 && baseFPS > 60
             let directCap = highRefreshAllowed ? min(baseFPS, 90) : directProfile.maxFPS
@@ -732,11 +753,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             guard let self else { return }
             let previousTier = self.networkTier
             let previousProfile = self.directProfile
-            let previousRTT = self.linkRTTMs
             self.networkTier = tier
             self.linkRTTMs = rttMs
 
             if previousTier != tier {
+                self.lanBudget = LANStreamBudget()
+                self.nextBudgetUpdate = 0
                 let needsKeyframe = self.pendingKeyframe != nil
                 self.clearWANTimers()
                 self.directRTT = nil
@@ -755,8 +777,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 self.directRTT = profile
                 guard profile != previousProfile else { return }
             } else {
-                func bucket(_ ms: UInt32) -> Int { ms >= 140 ? 2 : (ms >= 65 ? 1 : 0) }
-                guard bucket(previousRTT) != bucket(rttMs) else { return }
+                guard self.updateLANBudget(now: ProcessInfo.processInfo.systemUptime) else { return }
             }
             self.reconcileLiveStreamParameters()
         }
@@ -785,6 +806,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             }
             self.requestKeyframeOnQueue(urgent: self.networkTier == .wanDirect || self.networkTier == .tailscale)
         }
+    }
+
+    private func updateLANBudget(now: TimeInterval) -> Bool {
+        guard networkTier == .lan else { return false }
+        nextBudgetUpdate = now + 0.25
+        return lanBudget.update(rttMs: linkRTTMs, congested: congestionLevel > 0 || pathMaxKbps > 0, now: now)
     }
 
     private func reconcileLiveStreamParameters() {
@@ -908,6 +935,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         if clientQuality.maxBitrateKbps > 0 {
             bps = min(bps, max(350_000, clientQuality.maxBitrateKbps * 1_000))
         }
+        if networkTier == .lan { bps = min(bps, lanBudget.level.bitrateCeiling) }
         if pathMaxKbps > 0 { bps = min(bps, pathMaxKbps * 1_000) }
         return max(350_000, bps)
     }
@@ -980,6 +1008,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let winID = targetWindowID
         let outW = encodedWidth
         let outH = encodedHeight
+        let submittedAt = ProcessInfo.processInfo.systemUptime
         let status = VTCompressionSessionEncodeFrame(
             session,
             imageBuffer: imageBuffer,
@@ -990,7 +1019,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         ) { [weak self] status, _, sampleBuffer in
             guard status == noErr, let sampleBuffer, let self else { return }
             let allowed = self.lifecycleLock.withLock {
-                self.activeEncoderGenerationMirror == generation && !self.pausedMirror && self.lifecycle.canPublish
+                guard self.activeEncoderGenerationMirror == generation, !self.pausedMirror, self.lifecycle.canPublish else { return false }
+                self.encoded += 1
+                self.encodingSeconds += ProcessInfo.processInfo.systemUptime - submittedAt
+                return true
             }
             guard allowed else { return }
             // Emit directly from VideoToolbox's high-priority callback thread (zero extra captureQueue hop).
@@ -1239,6 +1271,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let now = ProcessInfo.processInfo.systemUptime
         if now - motion.lastSample > 1 || motion.start == 0 {
             motion = MotionStats(start: now)
+            lifecycleLock.withLock { acceptedFrames = 0 }
         }
         motion.lastSample = now
         let elapsed = now - motion.start
@@ -1247,8 +1280,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let target = effectiveTargetFPS(baseFPS: currentFPS, encodedPixels: pixels)
         let submitted = Int((Double(motion.submitted) / elapsed).rounded())
         let acceptedCount = lifecycleLock.withLock { () -> Int in
-            let v = motion.accepted
-            motion.accepted = 0
+            let v = acceptedFrames
+            acceptedFrames = 0
             return v
         }
         let accepted = Int((Double(acceptedCount) / elapsed).rounded())
@@ -1270,10 +1303,20 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             return
         }
 
-        if !isFloatingPopover { recordMotionSample() }
+        if !isFloatingPopover {
+            if !ignoreIdleStatus { lifecycleLock.withLock { captured += 1 } }
+            let now = ProcessInfo.processInfo.systemUptime
+            if networkTier == .lan, now >= nextBudgetUpdate, updateLANBudget(now: now) {
+                reconcileLiveStreamParameters()
+            }
+            recordMotionSample()
+        }
         if !isFloatingPopover, let budget = videoEncodeBudget?(targetWindowID) {
             if budget.maxKbps != pathMaxKbps, let session = compressionSession {
                 pathMaxKbps = budget.maxKbps
+                if networkTier == .lan, updateLANBudget(now: ProcessInfo.processInfo.systemUptime) {
+                    reconcileLiveStreamParameters()
+                }
                 applyDynamicBitrateProperties(
                     session: session,
                     width: activeEncoderWidth,
@@ -1746,7 +1789,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             guard lifecycle.canPublish,
                   onEncodedFrame?(wireCodec, flags, windowID, ptsUS, width, height, payload) == true
             else { return (false, false) }
-            motion.accepted += 1
+            acceptedFrames += 1
             return (lifecycle.markSent(), true)
         }
         if first { onFirstFrame?() }

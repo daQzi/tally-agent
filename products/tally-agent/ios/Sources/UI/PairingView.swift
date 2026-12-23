@@ -325,12 +325,8 @@ public struct PairingView: View {
                 badgeText: quotaBadge,
                 metal: metal,
                 canRefresh: !isConnecting,
-                refreshing: viewModel.isDiscoveringNearby && !savedDevices.isEmpty,
-                onRefresh: {
-                    viewModel.refreshDiscovery()
-                    viewModel.probeSavedDevicesOnline()
-                    Task { await viewModel.cloudAccount.refreshAll() }
-                }
+                refreshing: viewModel.isRefreshingDevices,
+                onRefresh: viewModel.refreshDevices
             )
 
             if let progress = viewModel.connectionProgress, (isConnecting || viewModel.relayProPrompt != nil) {
@@ -649,7 +645,7 @@ public struct PairingView: View {
         metal: BrushedReelTokens.Palette,
         isConnecting: Bool
     ) -> some View {
-        let isScanning = viewModel.isDiscoveringNearby
+        let isScanning = viewModel.isNearbyScanStarting
         let savedDevices = viewModel.savedDevices
         let nearbyPeers = viewModel.discoveredPeers.filter { !isPeerInDeviceBook($0, savedDevices: savedDevices) }
 

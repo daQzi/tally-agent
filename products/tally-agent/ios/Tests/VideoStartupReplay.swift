@@ -5,6 +5,7 @@ enum VideoStartupReplay {
         windowsFrameWithoutUsableFormat()
         sampleQueuedBeforePictureIsReady()
         switchAndReconnect()
+        overloadedReceiver()
         var gate = MobileLayoutGate()
         func visible(_ width: Int, _ height: Int, at time: Int) -> Bool {
             gate.ready(width: width, height: height, canvasWidth: 400, canvasHeight: 800, elapsed: time)
@@ -14,10 +15,30 @@ enum VideoStartupReplay {
         precondition(visible(812, 1600, at: 1250))
         precondition(visible(1440, 900, at: 2400))
         RemoteViewportReplay.run()
-        print("Video startup replay: 5 cases passed.")
+        print("Video startup replay: 6 cases passed.")
     }
 
     private static func tick(_ milliseconds: UInt64) -> UInt64 { milliseconds * 1_000_000 }
+
+    private static func overloadedReceiver() {
+        var inbox = VideoBacklog<Int>(windowID: 9, selection: 1)
+        precondition(!inbox.push(0, windowID: 3, key: true, at: 0))
+        precondition(inbox.push(1, windowID: 9, key: true, at: 0))
+        for i in 2...10 { precondition(!inbox.push(i, windowID: 9, key: false, at: tick(UInt64(i)))) }
+        guard case .resync = inbox.take(selection: 1, at: tick(20)) else { preconditionFailure() }
+        precondition(!inbox.push(11, windowID: 9, key: false, at: tick(21)))
+        guard case .resync = inbox.take(selection: 1, at: tick(111)) else { preconditionFailure() }
+        for attempt in 2...51 {
+            let id = UInt64(attempt)
+            inbox = VideoBacklog(windowID: 9, selection: id)
+            precondition(inbox.push(1, windowID: 9, key: false, at: 0))
+            precondition(!inbox.push(2, windowID: 9, key: true, at: tick(4)))
+            guard case nil = inbox.take(selection: id - 1, at: tick(5)),
+                  case .frame(2, 3) = inbox.take(selection: id, at: tick(7)),
+                  case nil = inbox.take(selection: id, at: tick(8)) else { preconditionFailure() }
+            precondition(inbox.push(3, windowID: 9, key: false, at: tick(10)))
+        }
+    }
 
     private static func noPicturePacket() {
         var trace = VideoStartupTrace()

@@ -110,6 +110,13 @@ public final class AppState {
             return
         }
 
+        // Always rescue any crash-leftover windows from previous virtual-display or viewport runs,
+        // even when autoStartRemoteHost is disabled.
+        if permissionManager.hasAccessibilityAccess() {
+            VirtualDisplayManager().restoreCrashLeftoversOnStartup()
+            MobileViewportCoordinator().restoreCrashLeftoversOnStartup()
+        }
+
         if let data = UserDefaults.standard.data(forKey: Self.requiredUpdateKey),
            let cached = try? JSONDecoder().decode(MacUpdateRelease.self, from: data),
            let minimum = cached.minimumVersion.flatMap(SemanticVersion.init(parsing:)),
@@ -172,7 +179,7 @@ public final class AppState {
         homeWindowController.close()
         permissionGuideWindow.close()
         companionPanelController.close()
-        companionController?.stop()
+        companionController?.stop(synchronousForShutdown: true)
         agentHooks.stop()
         cloudAccount.stopBackgroundLifecycle()
         speechNotifier.stop()
@@ -197,6 +204,16 @@ public final class AppState {
         powerManager.onWake = { [weak self] in
             guard let self, self.canUseMainFeatures else { return }
             self.companionController?.remoteDisplayDidWake()
+        }
+
+        powerManager.onSystemSleep = { [weak self] in
+            self?.companionController?.remoteSystemDidSleep()
+        }
+
+        powerManager.onSystemWake = { [weak self] in
+            guard let self, self.canUseMainFeatures else { return }
+            self.companionController?.remoteSystemDidWake()
+            self.cloudAccount.refreshAfterSystemWake()
         }
 
         powerManager.onScreenParametersChanged = { [weak self] in
@@ -731,8 +748,12 @@ public final class AppState {
         return controller.enablePrivacyCurtainLocally(lockOnDisconnect: lockOnDisconnect)
     }
 
+    public var needsRemoteWindowOrVirtualDisplayRescue: Bool {
+        companionController?.needsWindowOrVirtualDisplayRescue ?? false
+    }
+
     public func restoreAllRemoteHostWindows() {
-        guard let controller = companionController else { return }
+        let controller = ensureCompanionController()
         Task { @MainActor in await controller.restoreAllRemoteHostWindows() }
     }
 
@@ -878,7 +899,7 @@ public final class AppState {
 
     private func suspendMainFeaturesForUpdate() {
         hotkeyManager.unregisterAll()
-        companionController?.stop()
+        companionController?.stop(synchronousForShutdown: true)
         studioDrawer?.close()
     }
 

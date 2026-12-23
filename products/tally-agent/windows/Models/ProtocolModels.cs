@@ -74,6 +74,8 @@ public sealed class ControlEventEnvelope
     [JsonPropertyName("hevc_unsupported")] public bool? HevcUnsupported { get; set; }
     [JsonPropertyName("link_mode")] public string? LinkMode { get; set; }
     [JsonPropertyName("rtt_ms")] public uint? RttMs { get; set; }
+    [JsonPropertyName("write_fps")] public uint? WriteFps { get; set; }
+    [JsonPropertyName("queue_ms")] public uint? QueueMs { get; set; }
     [JsonPropertyName("remote_addr")] public string? RemoteAddr { get; set; }
     [JsonPropertyName("peer_os")] public string? PeerOs { get; set; }
     [JsonPropertyName("audio_enabled")] public bool? AudioEnabled { get; set; }

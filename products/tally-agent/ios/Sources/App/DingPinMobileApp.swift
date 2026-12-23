@@ -152,6 +152,9 @@ public struct DingPinMobileApp: App {
                     viewModel.handleSceneDidEnterBackground()
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+                viewModel.handleAppWillTerminate()
+            }
             .sheet(isPresented: Binding(
                 get: { viewModel.introComplete && viewModel.launchCheckComplete &&
                     (viewModel.requiredUpdate != nil || viewModel.launchUpdate != nil) },

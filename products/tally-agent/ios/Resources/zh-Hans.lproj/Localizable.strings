@@ -475,6 +475,15 @@
 "ws.video_decoding" = "正在显示首帧";
 "ws.video_recovering" = "电脑正在恢复画面";
 "ws.video_failed" = "电脑采集失败，请重新打开此窗口";
+"ws.retry_window" = "重试";
+"ws.remote_busy" = "电脑暂时无响应，请重试";
+"ws.window_timeout" = "等待窗口信息超时";
+"ws.picture_timeout" = "等待画面超时";
+"ws.stats_host" = "采集 %d · 编码 %d · 发送 %d FPS";
+"ws.stats_delay" = "编码 %d ms · 发送排队 %d ms";
+"ws.stats_display" = "解码 %d FPS（%d ms）· 渲染 %d FPS";
+"ws.stats_queue" = "待解码 %d · 跳过 %d · 最大帧间隔 %d ms";
+"ws.stats_layer" = "提交显示 %d FPS · 排队 %d ms · 重新同步 %d 次";
 "ws.video_ready" = "画面已显示";
 "ws.waiting_keyframe" = "正在等待远端视频关键帧...";
 "ws.apps" = "应用监控";

@@ -152,6 +152,47 @@ public enum StreamQualityMode: UInt32, Sendable, Equatable {
     }
 }
 
+/// Keep cursor response ahead of detail when LAN queues grow. Recovery waits
+/// for a clean interval; the caller samples on the capture queue, including
+/// when the link monitor has suppressed near-identical RTT updates.
+public struct LANStreamBudget: Sendable {
+    public enum Level: Int, Sendable {
+        case fast, normal, busy, slow, stalled
+        public var fps: Int { [120, 60, 60, 45, 30][rawValue] }
+        public var bitrateCeiling: Int { [22_000_000, 10_000_000, 5_500_000, 3_600_000, 2_000_000][rawValue] }
+    }
+    public private(set) var level: Level = .normal
+    private var improvementSince: TimeInterval?
+    private var fastSince: TimeInterval?
+    public init() {}
+
+    @discardableResult
+    public mutating func update(rttMs: UInt32, congested: Bool, now: TimeInterval) -> Bool {
+        let next: Level = switch rttMs {
+        case 0...15: congested ? .busy : .fast
+        case 16..<35: congested ? .busy : .normal
+        case 35..<65: .busy
+        case 65...120: .slow
+        default: .stalled
+        }
+        if next == .fast { fastSince = fastSince ?? now } else { fastSince = nil }
+        if next.rawValue < level.rawValue {
+            if improvementSince == nil { improvementSince = now }
+            guard let since = improvementSince, now - since >= 3 else { return false }
+        }
+        improvementSince = nil
+        guard next != level else { return false }
+        // Three seconds better than a stall need not be three seconds fast enough for 120 Hz.
+        if next == .fast, let fastSince, now - fastSince < 3 {
+            level = .normal
+            improvementSince = fastSince
+        } else {
+            level = next
+        }
+        return true
+    }
+}
+
 public enum RemoteStreamPolicy {
     /// Trade frame rate down to 1 fps before losing spatial detail under Locked Original mode.
     public static func lockedOriginalFPS(baseFPS: Int, bitrateBps: Int, encodedPixels: Int) -> Int {

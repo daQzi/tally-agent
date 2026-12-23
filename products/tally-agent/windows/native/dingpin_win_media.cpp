@@ -1841,7 +1841,12 @@ bool TryInitEncoderGpuPipeline(DpWinEncoder* enc, IMFTransform* mft, int evenW, 
     return true;
 }
 
-void PumpAsyncEncoderEvents(DpWinEncoder* enc, DWORD maxWaitMs, bool stopOnNeedInput, bool stopOnHaveOutput) {
+void PumpAsyncEncoderEventsUntil(
+    DpWinEncoder* enc,
+    std::chrono::steady_clock::time_point deadline,
+    bool stopOnNeedInput,
+    bool stopOnHaveOutput
+) {
     if (!enc || !enc->isAsync || !enc->eventGen) return;
     if (enc->asyncCallbackArmed) {
         std::unique_lock<std::mutex> evLock(enc->eventMutex);
@@ -1850,17 +1855,12 @@ void PumpAsyncEncoderEvents(DpWinEncoder* enc, DWORD maxWaitMs, bool stopOnNeedI
                 (stopOnNeedInput && enc->pendingNeedInput > 0) ||
                 (stopOnHaveOutput && enc->pendingHaveOutput > 0);
         };
-        if (!ready() && maxWaitMs > 0) {
-            enc->eventCv.wait_until(
-                evLock,
-                std::chrono::steady_clock::now() + std::chrono::milliseconds(maxWaitMs),
-                ready
-            );
+        if (!ready()) {
+            enc->eventCv.wait_until(evLock, deadline, ready);
         }
         return;
     }
 
-    const ULONGLONG deadline = GetTickCount64() + maxWaitMs;
     while (true) {
         bool drainedAny = false;
         while (true) {
@@ -1887,12 +1887,15 @@ void PumpAsyncEncoderEvents(DpWinEncoder* enc, DWORD maxWaitMs, bool stopOnNeedI
             if (stopOnNeedInput && enc->pendingNeedInput > 0) break;
             if (stopOnHaveOutput && enc->pendingHaveOutput > 0) break;
         }
-        if (maxWaitMs == 0) break;
-
-        const ULONGLONG now = GetTickCount64();
+        const auto now = std::chrono::steady_clock::now();
         if (now >= deadline) break;
         Sleep(drainedAny ? 0 : 1);
     }
+}
+
+void PumpAsyncEncoderEvents(DpWinEncoder* enc, DWORD maxWaitMs, bool stopOnNeedInput, bool stopOnHaveOutput) {
+    PumpAsyncEncoderEventsUntil(enc, std::chrono::steady_clock::now() + std::chrono::milliseconds(maxWaitMs),
+                               stopOnNeedInput, stopOnHaveOutput);
 }
 
 void ConfigureMftLowLatency(ICodecAPI* codecApi, int fps, int bitrateKbps) {
@@ -2316,6 +2319,8 @@ DP_WIN_API int32_t dp_win_encoder_encode_bgra(
     std::lock_guard<std::mutex> lock(enc->mutex);
     *out_len = 0;
     *out_is_keyframe = 0;
+    const DWORD frameBudgetMs = static_cast<DWORD>((std::max)(1, 1000 / (std::max)(1, enc->fps)));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(frameBudgetMs);
 
     if (force_keyframe) enc->needsKeyframe = true;
 
@@ -2373,7 +2378,7 @@ DP_WIN_API int32_t dp_win_encoder_encode_bgra(
     };
 
     if (enc->isAsync) {
-        PumpAsyncEncoderEvents(enc, 40, true, false);
+        PumpAsyncEncoderEventsUntil(enc, deadline, true, true);
         bool hasNeedInput = false;
         {
             std::lock_guard<std::mutex> evLock(enc->eventMutex);
@@ -2385,12 +2390,12 @@ DP_WIN_API int32_t dp_win_encoder_encode_bgra(
         if (!hasNeedInput) {
             inSample->Release();
             // Do not treat busy async queue as fatal error; let caller drain any pending output cleanly.
-            PumpAsyncEncoderEvents(enc, 0, false, false);
+            PumpAsyncEncoderEventsUntil(enc, std::chrono::steady_clock::now(), false, false);
         } else {
             HRESULT hr = feedInputSample(inSample);
             if (FAILED(hr) && hr != MF_E_NOTACCEPTING) return -4;
         }
-        PumpAsyncEncoderEvents(enc, 40, false, true);
+        PumpAsyncEncoderEventsUntil(enc, deadline, false, true);
         {
             std::lock_guard<std::mutex> evLock(enc->eventMutex);
             if (enc->pendingHaveOutput <= 0) {
@@ -2447,7 +2452,7 @@ DP_WIN_API int32_t dp_win_encoder_encode_bgra(
             }
             enc->mft->GetOutputStreamInfo(0, &streamInfo);
             if (enc->isAsync) {
-                PumpAsyncEncoderEvents(enc, 20, false, true);
+                PumpAsyncEncoderEventsUntil(enc, deadline, false, true);
                 std::lock_guard<std::mutex> evLock(enc->eventMutex);
                 if (enc->pendingHaveOutput <= 0) {
                     break;

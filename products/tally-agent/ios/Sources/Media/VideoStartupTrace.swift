@@ -2,7 +2,69 @@ enum RemoteVideoStage: String, Sendable {
     case waiting, decoding, adapting, ready, recovering, failed
     case inTransit = "in_transit"
 
-    var labelKey: String { "ws.video_" + rawValue }
+    case windowTimeout, pictureTimeout, busy
+
+    var isError: Bool { [.windowTimeout, .pictureTimeout, .busy, .failed].contains(self) }
+    var labelKey: String {
+        switch self {
+        case .windowTimeout: return "ws.window_timeout"
+        case .pictureTimeout: return "ws.picture_timeout"
+        case .busy: return "ws.remote_busy"
+        default: return "ws.video_" + rawValue
+        }
+    }
+}
+
+/// Serialized by the pipeline's input lock. Compressed deltas depend on earlier frames;
+/// under pressure abandon the broken chain and resume only at an independent picture.
+struct VideoBacklog<Packet> {
+    enum Work {
+        case frame(Packet, waitMs: Int)
+        case resync
+    }
+
+    let windowID: UInt32
+    let selection: UInt64
+    private var pending: [(packet: Packet, key: Bool, tick: UInt64)] = []
+    private var needsResync = false
+    private var scheduled = false
+
+    init(windowID: UInt32, selection: UInt64) {
+        self.windowID = windowID
+        self.selection = selection
+    }
+
+    // Returning true transfers responsibility for draining to one queue job.
+    mutating func push(_ packet: Packet, windowID: UInt32, key: Bool, at tick: UInt64) -> Bool {
+        guard windowID != 0, windowID == self.windowID else { return false }
+        if key {
+            pending.removeAll(keepingCapacity: true)
+            needsResync = false
+        } else if pending.count >= 8 {
+            pending.removeAll(keepingCapacity: true)
+            needsResync = true
+        }
+        if !needsResync { pending.append((packet, key, tick)) }
+        guard !scheduled else { return false }
+        scheduled = true
+        return true
+    }
+
+    mutating func take(selection: UInt64, at tick: UInt64) -> Work? {
+        guard self.selection == selection else { return nil }
+        if needsResync {
+            needsResync = false
+            return .resync
+        }
+        guard let first = pending.first else { scheduled = false; return nil }
+        let wait = Int((tick >= first.tick ? tick - first.tick : 0) / 1_000_000)
+        if !first.key && wait >= 90 {
+            pending.removeAll(keepingCapacity: true)
+            return .resync
+        }
+        pending.removeFirst()
+        return .frame(first.packet, waitMs: wait)
+    }
 }
 
 /// Tracks the first picture for one selected window. Callers serialize events on

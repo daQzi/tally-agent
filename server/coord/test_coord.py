@@ -498,11 +498,23 @@ class CoordTests(unittest.TestCase):
         st_wrong_key, _, _ = _asgi_request("POST", "/v1/unregister", json_body=wrong_key)
         self.assertEqual(st_wrong_key, 403)
 
+        # Out-of-order stale unregister (older than latest register timestamp) must NOT flip device offline
+        older_unreg = sign_unregister(priv, pub=pub_hex, ep=pub_hex, ts_ms=now_ms - 500)
+        st_old_unreg, _, body_old_unreg = _asgi_request("POST", "/v1/unregister", json_body=older_unreg)
+        self.assertEqual(st_old_unreg, 200)
+        self.assertTrue(body_old_unreg["ok"])
+        self.assertFalse(body_old_unreg["offline"])
+        self.assertTrue(self.punch_store.is_host_listening(pub_hex))
+        _, _, r_still_on = _asgi_request("GET", f"/v1/resolve-endpoint/{pub_hex}")
+        self.assertTrue(r_still_on["online"])
+
         # Valid unregister -> immediately offline everywhere, punch listener cleared
-        valid_unreg = sign_unregister(priv, pub=pub_hex, ep=pub_hex, ts_ms=int(time.time() * 1000))
+        valid_unreg_ts = int(time.time() * 1000) + 10
+        valid_unreg = sign_unregister(priv, pub=pub_hex, ep=pub_hex, ts_ms=valid_unreg_ts)
         st_unreg, _, body_unreg = _asgi_request("POST", "/v1/unregister", json_body=valid_unreg)
         self.assertEqual(st_unreg, 200)
         self.assertTrue(body_unreg["ok"])
+        self.assertTrue(body_unreg["offline"])
         self.assertFalse(self.punch_store.is_host_listening(pub_hex))
 
         _, _, r_code_off = _asgi_request("GET", f"/v1/resolve/{code}", headers={"X-OpenUU-Pin-Proof": proof})
@@ -533,6 +545,7 @@ class CoordTests(unittest.TestCase):
         self.assertEqual(st_hijack, 403)
 
         # Re-registering with identical payload bypasses RAM throttle and restores online=True persistently
+        rereg_ts = valid_unreg_ts + 100
         st_rereg, _, _ = _asgi_request(
             "POST",
             "/v1/register",
@@ -543,18 +556,28 @@ class CoordTests(unittest.TestCase):
                 device_name="Mac-Test",
                 ticket="openuu://ticket-unreg",
                 pin_proof_hex=proof,
-                ts_ms=int(time.time() * 1000),
+                ts_ms=rereg_ts,
             ),
         )
         self.assertEqual(st_rereg, 200)
         _, _, r_back = _asgi_request("GET", f"/v1/resolve-endpoint/{pub_hex}")
         self.assertTrue(r_back["online"])
 
+        # Delayed unregister from prior host generation (< rereg_ts) must still be ignored
+        self.punch_store._host_last_poll[pub_hex] = time.monotonic()
+        st_delayed, _, body_delayed = _asgi_request("POST", "/v1/unregister", json_body=valid_unreg)
+        self.assertEqual(st_delayed, 200)
+        self.assertFalse(body_delayed["offline"])
+        self.assertTrue(self.punch_store.is_host_listening(pub_hex))
+        _, _, r_still_back = _asgi_request("GET", f"/v1/resolve-endpoint/{pub_hex}")
+        self.assertTrue(r_still_back["online"])
+
         reopened = coord_app.CoordStore(self.db_path, heartbeat_db_interval_ms=60_000)
         try:
             row = reopened.get_by_endpoint(pub_hex)
             self.assertIsNotNone(row)
             self.assertEqual(row["is_offline"], 0)
+            self.assertEqual(row["last_register_client_ts_ms"], rereg_ts)
         finally:
             reopened.close()
 

@@ -36,6 +36,8 @@ tests/WindowsBots/bin/
 tests/WindowsBots/obj/
 tests/WindowsListen/bin/
 tests/WindowsListen/obj/
+tests/WindowsRemote/bin/
+tests/WindowsRemote/obj/
 products/tally-agent/windows/native/build/
 products/tally-agent/windows/native/out/
 

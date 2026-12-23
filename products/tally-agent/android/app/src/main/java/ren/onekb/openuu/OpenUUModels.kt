@@ -603,7 +603,21 @@ data class WindowTopologyItem(
     }
 }
 
+internal val String.isRemoteStartupError: Boolean
+    get() = this == "ws.video_failed" || this == "ws.window_timeout" ||
+        this == "ws.picture_timeout" || this == "ws.remote_busy"
+
 internal data class RemoteWindowTarget(val bundleId: String, val windowId: Int = 0) {
+    val isDesktop get() = windowId == OpenUUConstants.FULL_DESKTOP_WINDOW_ID &&
+        bundleId == OpenUUConstants.FULL_DESKTOP_BUNDLE_ID
+
+    fun canResume(): Boolean = isDesktop || (windowId != 0 && bundleId.isNotBlank() &&
+        windowId != OpenUUConstants.FULL_DESKTOP_WINDOW_ID && bundleId != OpenUUConstants.FULL_DESKTOP_BUNDLE_ID)
+
+    fun stillListed(apps: List<RemoteAppSummary>): Boolean = isDesktop || apps.any { app ->
+        app.bundleId.equals(bundleId, true) && app.windows.any { it.windowId == windowId || windowId == 0 }
+    }
+
     fun findIn(windows: List<WindowTopologyItem>, apps: List<RemoteAppSummary>): WindowTopologyItem? {
         val candidates = windows.filter { window ->
             window.kind != 2 && (window.bundleId.isBlank() || bundleId.isBlank() ||
@@ -872,6 +886,14 @@ data class DeviceProbeResult(
     }
 }
 
+data class HostVideoStats(
+    val captureFps: Int,
+    val encodeFps: Int,
+    val encodeMs: Int,
+    val writeFps: Int,
+    val queueMs: Int
+)
+
 data class VideoTelemetry(
     val codec: String = "-",
     val fps: Int = 0,
@@ -880,7 +902,13 @@ data class VideoTelemetry(
     val height: Int = 0,
     val actualWidth: Int = 0,
     val actualHeight: Int = 0,
-    val decodedFrames: Long = 0L
+    val decodedFrames: Long = 0L,
+    val decodeFps: Int = 0,
+    val decodeMs: Int = 0,
+    val worstGapMs: Int = 0,
+    val skippedFrames: Long = 0L,
+    val pendingFrames: Int = 0,
+    val generation: Long = 0L
 )
 
 data class RemoteNotificationBanner(

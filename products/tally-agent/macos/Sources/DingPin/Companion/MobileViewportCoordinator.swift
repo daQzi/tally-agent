@@ -34,10 +34,16 @@ final class MobileViewportCoordinator {
     private var pendingDisconnectRestoreTask: Task<Void, Never>?
     private var inFlightFitWindows: Set<UInt32> = []
     private var pendingRespecByWindow: [UInt32: (spec: MobileViewportRequestSpec, fontZoomDelta: Int, allowRigidMinWidthBypass: Bool)] = [:]
+    private var zoomRestoreAttemptsByWindow: [UInt32: Int] = [:]
     private var zoomBook = MobileZoomBook()
     private var lastTelemetryByWindow: [UInt32: ViewportAdaptTelemetry] = [:]
 
     var onWindowFitted: ((UInt32) -> Void)?
+
+    var hasTrackedWindows: Bool {
+        _ = loadLedgerIfNeeded()
+        return !placedRecords.isEmpty
+    }
 
     func lastTelemetry(for windowID: UInt32) -> ViewportAdaptTelemetry? {
         lastTelemetryByWindow[windowID]
@@ -161,6 +167,7 @@ final class MobileViewportCoordinator {
         let windows = Array(placedRecords.keys)
         var result = WindowRestoreResult(pending: Set(windows))
         for windowID in windows {
+            guard !Task.isCancelled else { break }
             guard activeTargetWindowID != windowID else { continue }
             if await restoreTrackedWindow(windowID, forceRestoreGeometry: forceRestoreGeometry) {
                 result.markRestored(windowID)
@@ -178,25 +185,30 @@ final class MobileViewportCoordinator {
         _ = await restoreTrackedWindow(windowID, forceRestoreGeometry: forceRestoreGeometry)
     }
 
-    func scheduleDisconnectRestore(onAfterRestore: (@MainActor () -> Void)? = nil) {
+    func scheduleDisconnectRestore(onAfterRestore: (@MainActor () async -> Void)? = nil) {
         stopSheetObservation()
 
         cancelDisconnectRestore()
         guard !placedRecords.isEmpty || (activeSpec?.enabled == true) else {
-            onAfterRestore?()
+            if let onAfterRestore {
+                pendingDisconnectRestoreTask = Task { @MainActor in
+                    await onAfterRestore()
+                }
+            }
             return
         }
         let grace = min(activeSpec?.disconnectGraceSecs ?? 0, 120)
-        if grace == 0 {
-            restoreAllNow(reason: "disconnect")
-            onAfterRestore?()
-            return
-        }
         pendingDisconnectRestoreTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Int(grace)))
+            if grace > 0 {
+                try? await Task.sleep(for: .seconds(Int(grace)))
+            }
             guard !Task.isCancelled, let self else { return }
-            self.restoreAllNow(reason: "disconnect_grace_\(grace)s")
-            onAfterRestore?()
+            await self.restoreAllNowVerified(
+                reason: grace == 0 ? "disconnect" : "disconnect_grace_\(grace)s",
+                forceRestoreGeometry: true
+            )
+            guard !Task.isCancelled else { return }
+            await onAfterRestore?()
         }
     }
 
@@ -794,55 +806,112 @@ final class MobileViewportCoordinator {
             wasFullScreen: rec.wasFullScreen,
             isCurrentlyFullScreen: AXWindowLookup.isFullScreen(axWin)
         )
-        let targetOrigin = VirtualDisplayManager.safePhysicalOrigin(
+        let target = VirtualDisplayManager.safePhysicalTarget(
             for: rec.originalFrame,
             targetSize: rec.originalFrame.size,
             excluding: virtualDisplayIDProvider()
         )
-        return (shouldRestore, targetOrigin, rec.originalFrame.size)
+        return (shouldRestore, target.origin, target.size)
     }
 
-    private func beginRestore(_ windowID: UInt32) -> (PlacedMobileWindowRecord, AXUIElement)? {
+    private func pruneDeadWindowIfGone(_ windowID: UInt32, record: PlacedMobileWindowRecord) -> Bool {
+        guard VirtualDisplayManager.isWindowDefinitivelyGone(
+            pid: record.pid,
+            windowID: CGWindowID(windowID),
+            launchDate: record.processLaunchDate,
+            bundleID: record.bundleID
+        ) else {
+            return false
+        }
+        let ok = checkpoint(nil, windowID: windowID)
+        if ok {
+            pendingRecoveryWindows.remove(windowID)
+            zoomRestoreAttemptsByWindow.removeValue(forKey: windowID)
+            OpenUULogger.shared.info("MOBILE_VP", "pruned dead window=\(windowID) pid=\(record.pid)")
+        }
+        return ok
+    }
+
+    private func beginRestore(_ windowID: UInt32) -> (record: PlacedMobileWindowRecord, element: AXUIElement?, pruned: Bool)? {
         guard let record = placedRecords[windowID], !restoringWindows.contains(windowID) else { return nil }
         pendingRecoveryWindows.insert(windowID)
-        guard AXIsProcessTrusted(),
-              let app = NSRunningApplication(processIdentifier: record.pid),
+        guard AXIsProcessTrusted() else { return nil }
+        guard let app = NSRunningApplication(processIdentifier: record.pid),
               record.matchesProcess(pid: app.processIdentifier, bundleID: app.bundleIdentifier ?? "", launchDate: app.launchDate),
               let axWin = AXWindowLookup.find(pid: record.pid, windowID: CGWindowID(windowID),
                                              frame: AXWindowLookup.cgBounds(of: CGWindowID(windowID)))
-        else { return nil }
+        else {
+            if pruneDeadWindowIfGone(windowID, record: record) {
+                return (record, nil, true)
+            }
+            return nil
+        }
 
-        return (record, axWin)
+        return (record, axWin, false)
     }
 
-    private func finishRestore(_ record: PlacedMobileWindowRecord, axWin: AXUIElement, restoreMinimized: Bool) -> Bool {
+    private func finishRestore(
+        _ record: PlacedMobileWindowRecord,
+        axWin: AXUIElement,
+        restoreMinimized: Bool,
+        allowFocusForZoom: Bool = true
+    ) -> Bool {
         var remaining = record
         remaining.geometryRestored = true
         guard checkpoint(remaining, windowID: record.windowID) else { return false }
-        if remaining.appliedZoomSteps != 0,
-           AXWindowLookup.focusedOrMainWindowID(pid: record.pid) == CGWindowID(record.windowID) {
-            let steps = remaining.appliedZoomSteps
-            remaining.appliedZoomSteps = 0
-            // Zoom is a relative keystroke and cannot be acknowledged by AX. Clear the
-            // saved delta first so a later retry cannot send the same inverse twice.
-            guard checkpoint(remaining, windowID: record.windowID) else { return false }
-            sendFontZoomSteps(-steps, toPID: record.pid)
+        if remaining.appliedZoomSteps != 0 {
+            var focused = AXWindowLookup.focusedOrMainWindowID(pid: record.pid) == CGWindowID(record.windowID)
+            let isHidden = NSRunningApplication(processIdentifier: record.pid)?.isHidden ?? true
+            if !focused && allowFocusForZoom && !isHidden {
+                AXWindowLookup.activateProcess(record.pid, windowID: CGWindowID(record.windowID))
+                AXWindowLookup.raise(axWin)
+                usleep(45_000)
+                focused = AXWindowLookup.focusedOrMainWindowID(pid: record.pid) == CGWindowID(record.windowID)
+            }
+            if focused {
+                let steps = remaining.appliedZoomSteps
+                remaining.appliedZoomSteps = 0
+                // Zoom is a relative keystroke and cannot be acknowledged by AX. Clear the
+                // saved delta first so a later retry cannot send the same inverse twice.
+                guard checkpoint(remaining, windowID: record.windowID) else { return false }
+                sendFontZoomSteps(-steps, toPID: record.pid)
+                zoomRestoreAttemptsByWindow.removeValue(forKey: record.windowID)
+            } else {
+                let attempts = (zoomRestoreAttemptsByWindow[record.windowID] ?? 0) + 1
+                zoomRestoreAttemptsByWindow[record.windowID] = attempts
+                if attempts >= 2 || isHidden {
+                    OpenUULogger.shared.warn(
+                        "MOBILE_VP",
+                        "clearing unrestorable zoom delta win=\(record.windowID) steps=\(remaining.appliedZoomSteps) attempts=\(attempts) hidden=\(isHidden)"
+                    )
+                    remaining.appliedZoomSteps = 0
+                    zoomRestoreAttemptsByWindow.removeValue(forKey: record.windowID)
+                    guard checkpoint(remaining, windowID: record.windowID) else { return false }
+                }
+            }
         }
         if restoreMinimized {
             _ = AXUIElementSetAttributeValue(axWin, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
             guard AXWindowLookup.isMinimized(axWin) else { return false }
         }
-        // Keep the zoom delta for a later retry if another window in the app owns keyboard focus.
         guard remaining.appliedZoomSteps == 0, checkpoint(nil, windowID: record.windowID) else { return false }
         pendingRecoveryWindows.remove(record.windowID)
+        zoomRestoreAttemptsByWindow.removeValue(forKey: record.windowID)
         return true
     }
 
     private func restoreTrackedWindowNow(_ windowID: UInt32) -> Bool {
-        guard let (record, axWin) = beginRestore(windowID) else { return false }
+        guard let started = beginRestore(windowID) else { return false }
+        if started.pruned { return true }
+        guard let axWin = started.element else { return false }
+        let record = started.record
         let resolved = resolvedRestoreTarget(for: record, axWin: axWin, forceRestoreGeometry: true)
         if record.geometryRestored != true, resolved.shouldRestore {
             if AXWindowLookup.isMinimized(axWin) { AXWindowLookup.unminimize(axWin) }
+            if let current = AXWindowLookup.frame(of: axWin),
+               (current.width > resolved.originalSize.width + 4 || current.height > resolved.originalSize.height + 4) {
+                _ = AXWindowLookup.setSize(axWin, resolved.originalSize)
+            }
             _ = AXWindowLookup.setPosition(axWin, resolved.targetOrigin)
             _ = AXWindowLookup.setSize(axWin, resolved.originalSize)
             _ = AXWindowLookup.setPosition(axWin, resolved.targetOrigin)
@@ -854,7 +923,10 @@ final class MobileViewportCoordinator {
     }
 
     private func restoreTrackedWindow(_ windowID: UInt32, forceRestoreGeometry: Bool) async -> Bool {
-        guard let (record, axWin) = beginRestore(windowID) else { return false }
+        guard let started = beginRestore(windowID) else { return false }
+        if started.pruned { return true }
+        guard let axWin = started.element else { return false }
+        let record = started.record
         restoringWindows.insert(windowID)
         defer {
             restoringWindows.remove(windowID)
@@ -866,12 +938,20 @@ final class MobileViewportCoordinator {
            (record.hasPlacedGeometry == true || forceRestoreGeometry) {
             if AXWindowLookup.isMinimized(axWin) { AXWindowLookup.unminimize(axWin) }
             guard await VirtualDisplayManager.applyFrameVerified(
-                axWin: axWin, targetOrigin: resolved.targetOrigin, targetSize: resolved.originalSize,
+                axWin: axWin,
+                targetOrigin: resolved.targetOrigin,
+                targetSize: resolved.originalSize,
+                virtualDisplayID: virtualDisplayIDProvider(),
                 shouldContinue: { self.activeTargetWindowID != windowID }
             ) else { return false }
         }
         guard !Task.isCancelled, activeTargetWindowID != windowID else { return false }
-        return finishRestore(record, axWin: axWin, restoreMinimized: record.wasMinimized && resolved.shouldRestore)
+        return finishRestore(
+            record,
+            axWin: axWin,
+            restoreMinimized: record.wasMinimized && resolved.shouldRestore,
+            allowFocusForZoom: forceRestoreGeometry
+        )
     }
 
     private func sendFontZoomSteps(_ steps: Int, toPID pid: pid_t) {

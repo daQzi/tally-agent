@@ -143,7 +143,8 @@ fun PairingScreen(viewModel: OpenUUViewModel) {
     val scanBindConflict by viewModel.pendingScanBindConflict.collectAsState()
     val cloudUi by viewModel.cloudUiState.collectAsState()
     val discoveredPeers by viewModel.discoveredPeers.collectAsState()
-    val isDiscoveringNearby by viewModel.isDiscoveringNearby.collectAsState()
+    val isNearbyScanStarting by viewModel.isNearbyScanStarting.collectAsState()
+    val isRefreshingDevices by viewModel.isRefreshingDevices.collectAsState()
     val deviceBook by viewModel.deviceBook.collectAsState()
     val probeResults by viewModel.probeResults.collectAsState()
     val savedTarget by viewModel.savedTargetInput.collectAsState()
@@ -496,11 +497,8 @@ fun PairingScreen(viewModel: OpenUUViewModel) {
                                 metal = metal,
                                 isDark = colors.isDark,
                                 canRefresh = !isConnecting,
-                                refreshing = isDiscoveringNearby && deviceBook.isNotEmpty(),
-                                onRefresh = {
-                                    viewModel.refreshDiscoveryAndProbes()
-                                    viewModel.cloudAccount.refreshAllAsync()
-                                }
+                                refreshing = isRefreshingDevices && deviceBook.isNotEmpty(),
+                                onRefresh = viewModel::refreshDevices
                             )
 
                             val progressSnapshot = connectionProgress
@@ -620,7 +618,7 @@ fun PairingScreen(viewModel: OpenUUViewModel) {
                             } else {
                                 NearbyDiscoveryFooter(
                                     hasSavedDevices = deviceBook.isNotEmpty(),
-                                    isDiscovering = isDiscoveringNearby,
+                                    isDiscovering = isNearbyScanStarting,
                                     isDark = colors.isDark,
                                     metal = metal
                                 )

@@ -887,6 +887,18 @@
     "pt-BR": "Cortina privada",
     "ru": "Чёрный экран"
   },
+  "menubar.rescue_virtual_display": {
+    "en": "Return Windows & Close Virtual Display",
+    "zh-Hans": "收回远程窗口并关闭虚拟屏",
+    "zh-Hant": "收回遠端視窗並關閉虛擬螢幕",
+    "ja": "ウィンドウを戻して仮想ディスプレイを閉じる",
+    "ko": "창 복원 및 가상 디스플레이 닫기",
+    "de": "Fenster zurückholen & virtuelles Display schließen",
+    "es": "Devolver ventanas y cerrar pantalla virtual",
+    "fr": "Rappeler les fenêtres et fermer l’écran virtuel",
+    "pt-BR": "Trazer janelas e fechar tela virtual",
+    "ru": "Вернуть окна и закрыть виртуальный экран"
+  },
   "menubar.settings": {
     "en": "Preferences…",
     "zh-Hans": "偏好设置…",

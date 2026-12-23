@@ -429,6 +429,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     private var runtimeHandle: Long = 0L
     private var nearbyDiscoveryJob: Job? = null
+    private var nearbyScanHintJob: Job? = null
+    private var deviceRefreshHintJob: Job? = null
     private var peerReprobeJob: Job? = null
     private var savedDeviceMonitorJob: Job? = null
     private var lastPeerSignature: String = ""
@@ -472,12 +474,16 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile
     private var activeWindowIdAtomic: Int = 0
     private var pendingWindowTarget: RemoteWindowTarget? = null
-    private var lostWindowId: Int? = null
     private var pendingWindowTimeout: Job? = null
     private var knownNormalWindowIds: Set<Int> = emptySet()
     private var previousWindowId: Int = 0
     private val popoverWindowIds = ConcurrentHashMap.newKeySet<Int>()
     private var dragTargetWindowId: Int = 0
+    private var backgroundReleaseJob: Job? = null
+    private var pausedRemoteTargetForBackground: RemoteWindowTarget? = null
+    private var openGeneration = 0L
+    private var openStartedMs = 0L
+    private var catalogRevision = 0L
     private var dragPoint = Offset.Zero
     private var dragButton = 0
     private var dragTargetRelX: Float = 0f
@@ -507,6 +513,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     val discoveredPeers: StateFlow<List<DiscoveredPeer>> = _discoveredPeers.asStateFlow()
     private val _isDiscoveringNearby = MutableStateFlow(false)
     val isDiscoveringNearby = _isDiscoveringNearby.asStateFlow()
+    private val _isNearbyScanStarting = MutableStateFlow(false)
+    val isNearbyScanStarting = _isNearbyScanStarting.asStateFlow()
+    private val _isRefreshingDevices = MutableStateFlow(false)
+    val isRefreshingDevices = _isRefreshingDevices.asStateFlow()
 
     private val _deviceBook = MutableStateFlow<List<DeviceBookEntry>>(emptyList())
     val deviceBook: StateFlow<List<DeviceBookEntry>> = _deviceBook.asStateFlow()
@@ -560,7 +570,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     private val _videoStage = MutableStateFlow("ws.video_waiting")
     val videoStage: StateFlow<String> = _videoStage.asStateFlow()
     private var startupRetry: Job? = null
-    private var decoderGeneration = 0L
+    @Volatile private var decoderGeneration = 0L
+    private val _hostVideoStats = MutableStateFlow<HostVideoStats?>(null)
+    val hostVideoStats = _hostVideoStats.asStateFlow()
     private val _videoTelemetry = MutableStateFlow(VideoTelemetry())
     val videoTelemetry: StateFlow<VideoTelemetry> = _videoTelemetry.asStateFlow()
 
@@ -809,7 +821,11 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     private val mainVideoDecoder = VideoDecoderSurface(
         isPopover = false,
-        onTelemetry = { telemetry -> _videoTelemetry.value = telemetry },
+        onTelemetry = { telemetry ->
+            synchronized(videoRouteLock) {
+                if (telemetry.generation == decoderGeneration && activeWindowIdAtomic != 0) _videoTelemetry.value = telemetry
+            }
+        },
         onHevcFailure = { generation ->
             val failedWindow = activeWindowIdAtomic
             viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -848,7 +864,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 delay(60)
             }
             if (generation != decoderGeneration || id != _activeWindowId.value || !_inRemoteWorkspace.value) return@launch
+            startupRetry?.cancel()
             _videoStage.value = "ws.video_ready"
+            val elapsed = android.os.SystemClock.elapsedRealtime() - openStartedMs
+            android.util.Log.i("TallyRemote", "picture ready win=$id elapsedMs=$elapsed")
             val bundle = _activeAdaptState.value.bundleId
             if (_remoteApps.value.any { it.bundleId.equals(bundle, true) && it.windows.any { w -> w.windowId == id } }) {
                 prefs.edit().putInt(lastWindowKey(bundle), id).apply()
@@ -885,7 +904,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 val activeId = activeWindowIdAtomic
                 if (activeId == 0) return
                 if (windowId == activeId) {
-                    if (data.isNotEmpty() && _videoStage.value != "ws.video_ready" && _videoStage.value != "ws.video_adapting") _videoStage.value = "ws.video_decoding"
+                    if (data.isNotEmpty() && !_videoStage.value.isRemoteStartupError && _videoStage.value != "ws.video_ready" && _videoStage.value != "ws.video_adapting") _videoStage.value = "ws.video_decoding"
                     mainVideoDecoder.submitFrame(codec, flags, timestampUs, width, height, data)
                 } else if (windowId in popoverWindowIds && _windowTopology.value.any {
                     it.windowId == windowId && it.parentWindowId == activeId
@@ -1294,6 +1313,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             val nativeBrowsing = OpenUUNativeBridge.nativeStartDiscovery(runtimeHandle) == 0
             startNsdDiscoveryIfNeeded()
             _isDiscoveringNearby.value = true
+            showNearbyScanStarting()
             nearbyDiscoveryJob = viewModelScope.launch {
                 var tick = 0
                 while (isActive && appIsVisible && _connectionPhase.value is ConnectionPhase.Idle) {
@@ -1313,7 +1333,36 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         probeSavedDevices()
     }
 
+    private fun showNearbyScanStarting() {
+        nearbyScanHintJob?.cancel()
+        _isNearbyScanStarting.value = true
+        nearbyScanHintJob = viewModelScope.launch {
+            delay(3_000L)
+            _isNearbyScanStarting.value = false
+            nearbyScanHintJob = null
+        }
+    }
+
+    fun refreshDevices() {
+        _isRefreshingDevices.value = true
+        deviceRefreshHintJob?.cancel()
+        deviceRefreshHintJob = viewModelScope.launch {
+            delay(2_000L)
+            _isRefreshingDevices.value = false
+            deviceRefreshHintJob = null
+        }
+        if (_isDiscoveringNearby.value) showNearbyScanStarting()
+        refreshDiscoveryAndProbes()
+        cloudAccount.refreshAllAsync()
+    }
+
     private fun finishNearbyDiscovery() {
+        nearbyScanHintJob?.cancel()
+        nearbyScanHintJob = null
+        _isNearbyScanStarting.value = false
+        deviceRefreshHintJob?.cancel()
+        deviceRefreshHintJob = null
+        _isRefreshingDevices.value = false
         peerReprobeJob?.cancel()
         peerReprobeJob = null
         nearbyDiscoveryJob?.cancel()
@@ -1408,6 +1457,19 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onAppStarted() {
         appIsVisible = true
+        backgroundReleaseJob?.cancel()
+        backgroundReleaseJob = null
+        if (_connectionPhase.value.isConnected) {
+            acquireLowLatencyWifiLock()
+            val paused = pausedRemoteTargetForBackground
+            if (paused != null) {
+                pausedRemoteTargetForBackground = null
+                if (_inRemoteWorkspace.value && runtimeHandle != 0L) {
+                    reopenTarget(paused)
+                    requestDingPinSnapshot()
+                }
+            }
+        }
         startSavedDeviceMonitor()
     }
 
@@ -1416,8 +1478,25 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         savedDeviceMonitorJob?.cancel()
         savedDeviceMonitorJob = null
         finishNearbyDiscovery()
-        if (!_connectionPhase.value.isConnected) {
-            releaseLowLatencyWifiLockIfIdle(force = true)
+        // Never hold the low-latency Wi-Fi lock indefinitely in background (it kept QUIC keepalives
+        // running forever and trapped the Mac host's virtual display + window after leaving the app).
+        releaseLowLatencyWifiLockIfIdle(force = true)
+        if (_inRemoteWorkspace.value && _connectionPhase.value.isConnected && runtimeHandle != 0L) {
+            backgroundReleaseJob?.cancel()
+            backgroundReleaseJob = viewModelScope.launch {
+                delay(5_000L)
+                if (!appIsVisible && _inRemoteWorkspace.value && _connectionPhase.value.isConnected && runtimeHandle != 0L) {
+                    val target = currentRemoteTarget()
+                    if (!target.canResume()) {
+                        exitRemoteToMonitor()
+                        return@launch
+                    }
+                    pausedRemoteTargetForBackground = target
+                    clearPendingWindowSelection()
+                    resetRemoteWindowState()
+                    OpenUUNativeBridge.nativeStopRemoteSession(runtimeHandle, 0)
+                }
+            }
         }
     }
 
@@ -1823,6 +1902,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun disconnect() {
+        backgroundReleaseJob?.cancel()
+        backgroundReleaseJob = null
+        pausedRemoteTargetForBackground = null
         val wasConnected = _connectionPhase.value.isConnected
         if (_connectionPhase.value.isConnecting) connectionDebugLog.record("取消连接")
         dismissPairingPinPrompt()
@@ -1878,6 +1960,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun resetRemoteSessionState() {
+        pausedRemoteTargetForBackground = null
+        backgroundReleaseJob?.cancel()
         closeRefresh?.cancel()
         _inRemoteWorkspace.value = false
         clearPendingWindowSelection()
@@ -1885,10 +1969,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun clearPendingWindowSelection() {
+        openGeneration++
         pendingWindowTimeout?.cancel()
         pendingWindowTimeout = null
         pendingWindowTarget = null
-        lostWindowId = null
         _pendingRemoteTitle.value = null
         _pendingRemotePinId.value = null
     }
@@ -1913,6 +1997,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         sendCurrentStreamQuality()
         clearPendingWindowSelection()
         resetRemoteWindowState()
+        val generation = openGeneration
+        openStartedMs = android.os.SystemClock.elapsedRealtime()
+        _videoStage.value = "ws.video_waiting"
         pendingWindowTarget = target
         _pendingRemoteTitle.value = title
         _activeSplitFocus.value = DingPinSplitFocus.RIGHT_CHAT
@@ -1924,9 +2011,69 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         )
         _inRemoteWorkspace.value = true
         pendingWindowTimeout = viewModelScope.launch {
-            delay(10_000L)
-            showRemoteWindowUnavailable()
+            fun waiting() = generation == openGeneration && pendingWindowTarget == target &&
+                _inRemoteWorkspace.value && _connectionPhase.value.isConnected && runtimeHandle != 0L
+            delay(2_000L)
+            if (!waiting()) return@launch
+            val revision = catalogRevision
+            requestHostAppLibrary(includeInstalled = false)
+            // Zero asks the host to republish its topology, even without an active decoder.
+            OpenUUNativeBridge.nativeRequestKeyframe(runtimeHandle, 0)
+            delay(3_000L)
+            if (!waiting()) return@launch
+            if (pinId == null && (target.isDesktop || catalogRevision != revision) && target.stillListed(_remoteApps.value)) {
+                val exact = if (target.windowId != 0) target.windowId else _remoteApps.value
+                    .firstOrNull { it.bundleId.equals(target.bundleId, true) }?.windows?.singleOrNull()?.windowId
+                if (exact != null && exact != 0) {
+                    OpenUUNativeBridge.nativeStartRemoteSession(runtimeHandle, target.bundleId, exact)
+                }
+            }
+            delay(5_000L)
+            if (waiting()) startupFailed("ws.window_timeout")
         }
+    }
+
+    private fun currentRemoteTarget(): RemoteWindowTarget {
+        pendingWindowTarget?.let { return it }
+        val id = activeWindowIdAtomic
+        if (id == OpenUUConstants.FULL_DESKTOP_WINDOW_ID) return RemoteWindowTarget(OpenUUConstants.FULL_DESKTOP_BUNDLE_ID, id)
+        val bundle = _windowTopology.value.firstOrNull { it.windowId == id }?.bundleId.orEmpty()
+            .ifBlank { _activeAdaptState.value.bundleId }
+        return RemoteWindowTarget(bundle, id)
+    }
+
+    private fun startupFailed(stage: String) {
+        pendingWindowTimeout?.cancel()
+        startupRetry?.cancel()
+        layoutWait?.cancel()
+        _videoStage.value = stage
+        android.util.Log.w("TallyRemote", "startup failed stage=$stage win=${currentRemoteTarget().windowId}")
+    }
+
+    private fun reopenTarget(target: RemoteWindowTarget) {
+        if (target.isDesktop) {
+            openFullDesktopFallback()
+            return
+        }
+        if (target.bundleId.isBlank() || target.bundleId == OpenUUConstants.FULL_DESKTOP_BUNDLE_ID) {
+            exitRemoteToMonitor()
+            return
+        }
+        val app = _remoteApps.value.firstOrNull { it.bundleId.equals(target.bundleId, true) }
+        if (app == null && !target.canResume()) {
+            exitRemoteToMonitor()
+            return
+        }
+        openHostApp(app ?: RemoteAppSummary(target.bundleId, target.bundleId), target.windowId)
+    }
+
+    fun retryRemoteWindow() {
+        if (!_inRemoteWorkspace.value || !_videoStage.value.isRemoteStartupError ||
+            !_connectionPhase.value.isConnected || runtimeHandle == 0L) return
+        val pin = _pendingRemotePinId.value
+        val target = currentRemoteTarget()
+        OpenUUNativeBridge.nativeStopRemoteSession(runtimeHandle, 0)
+        if (pin != null) openWatchedPinRemoteById(pin) else reopenTarget(target)
     }
 
     private fun selectPendingRemoteWindow() {
@@ -2161,6 +2308,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun exitRemoteToMonitor() {
+        backgroundReleaseJob?.cancel()
+        backgroundReleaseJob = null
+        pausedRemoteTargetForBackground = null
         val wasRemote = _inRemoteWorkspace.value
         val wasDesktop = activeWindowIdAtomic == OpenUUConstants.FULL_DESKTOP_WINDOW_ID ||
             pendingWindowTarget?.windowId == OpenUUConstants.FULL_DESKTOP_WINDOW_ID
@@ -2477,7 +2627,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         }.toString()
         val rc = OpenUUNativeBridge.nativeSendDingPinExt(runtimeHandle, "start_watch_pin_remote", payload)
         if (rc != 0) {
-            showRemoteWindowUnavailable()
+            startupFailed("ws.remote_busy")
             return
         }
         if (target.windowId == 0 && _remoteApps.value.none { it.bundleId.equals(target.bundleId, ignoreCase = true) && it.windows.isNotEmpty() }) {
@@ -2499,7 +2649,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             OpenUUConstants.FULL_DESKTOP_WINDOW_ID
         )
         if (rc != 0) {
-            showRemoteWindowUnavailable()
+            startupFailed("ws.remote_busy")
             return
         }
     }
@@ -2512,11 +2662,13 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             activeWindowIdAtomic = windowId
             _videoStage.value = stage
             _videoTelemetry.value = VideoTelemetry()
+            _hostVideoStats.value = null
         }
         if (windowId == 0 || stage == "ws.video_failed") {
             pendingVisit = null
             return
         }
+        val generation = decoderGeneration
         startupRetry = viewModelScope.launch {
             // Only probe early if the selected stream is completely silent. Keep the
             // existing 2s/5s recovery deadlines for packets already in the decoder.
@@ -2529,6 +2681,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 if (activeWindowIdAtomic != windowId || _videoStage.value == "ws.video_ready") break
                 if (_videoStage.value != "ws.video_recovering") requestKeyframeForWindow(windowId)
             }
+            delay(5_000L)
+            if (generation == decoderGeneration && activeWindowIdAtomic == windowId && _inRemoteWorkspace.value &&
+                _videoStage.value != "ws.video_ready") startupFailed("ws.picture_timeout")
         }
     }
 
@@ -2917,7 +3072,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             sendDisplayConfig(wantsDedicatedDisplay)
         }
         if (OpenUUNativeBridge.nativeStartRemoteSession(runtimeHandle, app.bundleId, windowId) != 0) {
-            showRemoteWindowUnavailable()
+            startupFailed("ws.remote_busy")
             return
         }
     }
@@ -2941,18 +3096,26 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         sendCurrentStreamQuality()
     }
 
+    private val displayFps by lazy {
+        val display = appContext.getSystemService(android.hardware.display.DisplayManager::class.java)
+            ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        val max = display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 60f
+        when { max >= 119f -> 120; max >= 89f -> 90; else -> 60 }
+    }
+
     private fun sendCurrentStreamQuality() {
         if (runtimeHandle == 0L) return
         val resolved = _streamQualityPreset.value.resolveForLink(
             _linkQuality.value,
-            highRefreshEnabled = _highRefreshEnabled.value
+            highRefreshEnabled = _highRefreshEnabled.value && displayFps > 60
         )
-        mainVideoDecoder.setTargetFrameRate(resolved.maxFps)
+        val fps = resolved.maxFps.coerceAtMost(displayFps)
+        mainVideoDecoder.setTargetFrameRate(fps)
         OpenUUNativeBridge.nativeSendStreamQuality(
             runtimeHandle,
             resolved.qualityMode,
             resolved.maxLongEdge,
-            resolved.maxFps,
+            fps,
             resolved.maxBitrateKbps,
             resolved.preferHevc,
             hevcFailedThisSession || !hasHevcDecoder
@@ -3765,26 +3928,14 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     private fun handleControlEvent(event: ControlEvent) {
         when (event) {
             is ControlEvent.ListAppsResp -> {
+                catalogRevision++
                 _remoteApps.value = RemoteAppSummary.grouped(event.apps)
                 decodeIconsFromApps(event.apps)
-                val lost = lostWindowId
-                val target = pendingWindowTarget
-                if (lost != null && target != null && target.bundleId.isNotBlank()) {
-                    val app = _remoteApps.value.firstOrNull { it.bundleId.equals(target.bundleId, true) }
-                    if (app == null || app.windows.isEmpty()) {
-                        _selectedPinId.value = null
-                        exitRemoteToMonitor()
-                        return
-                    }
-                    if (app.windows.none { it.windowId == lost }) {
-                        openHostApp(app)
-                        return
-                    }
-                }
+                // A partial app list during an exit/reopen is not a close notification.
                 selectPendingRemoteWindow()
             }
             is ControlEvent.WindowTopology -> {
-                if (!_inRemoteWorkspace.value) return
+                if (!_inRemoteWorkspace.value || pausedRemoteTargetForBackground != null) return
                 val prevActive = activeWindowIdAtomic
                 val previousTopologyWindow = _windowTopology.value.firstOrNull { it.windowId == prevActive }
                 val normalizedWindows = event.windows.map { item ->
@@ -3827,10 +3978,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 _newWindowBanner.value = transition.followBanner
                 if (transition.nextActiveWindowId != prevActive) {
                     if (transition.nextActiveWindowId == 0) {
-                        val bundleId = previousTopologyWindow?.bundleId.orEmpty()
-                        // Verify disappearance against the host catalog before leaving the app.
+                        val bundleId = previousTopologyWindow?.bundleId.orEmpty().ifBlank { _activeAdaptState.value.bundleId }
+                        // Wait for the same window or an explicit close from the host.
                         awaitRemoteWindow(RemoteWindowTarget(bundleId, prevActive), previousTopologyWindow?.displayTitle)
-                        lostWindowId = prevActive
                         requestHostAppLibrary(includeInstalled = false)
                         return
                     }
@@ -3921,7 +4071,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     return
                 }
-                showRemoteWindowUnavailable()
+                if (response.optBoolean("closed")) showRemoteWindowUnavailable() else startupFailed("ws.remote_busy")
             }
             "watch_pins_snapshot" -> {
                 val snap = runCatching {
@@ -4027,6 +4177,14 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 _privacyCurtainEnabled.value = state.privacyEnabled
                 _privacyLockOnExit.value = state.lockOnExit
                 _privacyStatusMessage.value = state.message
+            }
+            "video_stats" -> {
+                val sample = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return
+                if (activeWindowIdAtomic == 0 || sample.optLong("windowId").toInt() != activeWindowIdAtomic) return
+                _hostVideoStats.value = HostVideoStats(
+                    sample.optInt("captureFps"), sample.optInt("encodeFps"), sample.optInt("encodeMs"),
+                    sample.optInt("writeFps"), sample.optInt("queueMs")
+                )
             }
             "capture_state" -> {
                 val state = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return
@@ -4185,6 +4343,11 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        backgroundReleaseJob?.cancel()
+        backgroundReleaseJob = null
+        if (runtimeHandle != 0L && _inRemoteWorkspace.value) {
+            runCatching { OpenUUNativeBridge.nativeStopRemoteSession(runtimeHandle, 0) }
+        }
         onAppStopped()
         nsdResolveQueue.close()
         stopNsdDiscovery()

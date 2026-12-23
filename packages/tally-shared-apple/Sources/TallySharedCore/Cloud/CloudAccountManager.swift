@@ -147,12 +147,36 @@ public final class CloudAccountManager {
             if self.isAuthenticated {
                 await self.syncAccountStateSilently()
             }
+            var tick = 0
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(120))
+                try? await Task.sleep(for: .seconds(60))
                 if Task.isCancelled { break }
-                if self.isAuthenticated && !self.isActivelyStreamingVideo {
+                tick &+= 1
+                guard self.isAuthenticated else { continue }
+                // Keep lightweight host heartbeat alive during active remote sessions so tally-cloud
+                // never marks a connected host offline; defer heavier full account sync until idle.
+                if self.isHostRunningProvider?() ?? false {
+                    await self.sendBoundHostHeartbeatIfBound()
+                }
+                if tick.isMultiple(of: 2) && !self.isActivelyStreamingVideo {
                     await self.syncAccountStateSilently()
                 }
+            }
+        }
+    }
+
+    public func refreshAfterSystemWake() {
+        guard isFeatureEnabled, isAuthenticated else { return }
+        Task { [weak self] in
+            guard let self, self.isAuthenticated else { return }
+            if self.isHostRunningProvider?() ?? false {
+                await self.sendBoundHostHeartbeatIfBound()
+                if self.entitlementPayload.features.proRelay && !self.boundHostID.isEmpty {
+                    await self.leaseOrRenewHostRelayOnce()
+                }
+            }
+            if !self.isActivelyStreamingVideo {
+                await self.syncAccountStateSilently()
             }
         }
     }

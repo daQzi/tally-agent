@@ -521,6 +521,7 @@
 "menubar.remote_status_on" = "手机伴侣 · 就绪";
 "menubar.remote_status_connected" = "手机伴侣 · 已连接";
 "menubar.privacy_curtain" = "熄屏防窥";
+"menubar.rescue_virtual_display" = "收回远程窗口并关闭虚拟屏";
 "menubar.settings" = "偏好设置…";
 "menubar.quit" = "退出 Tally";
 "home.pins_empty_title" = "暂无监控任务";

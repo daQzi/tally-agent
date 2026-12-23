@@ -254,7 +254,7 @@ impl DirectQuicUpgradeHandle {
 
         let _ = quic_ctrl_tx.set_priority(10);
 
-        // Direct control stream writer
+        // Direct control stream writer (bounded timeout so dead NAT paths fall back promptly)
         let alive_tx = Arc::clone(&alive);
         let conn_tx = conn.clone();
         tokio::spawn(async move {
@@ -262,8 +262,14 @@ impl DirectQuicUpgradeHandle {
                 if !alive_tx.load(Ordering::Relaxed) {
                     break;
                 }
-                if quic_ctrl_tx.write_all(&framed).await.is_err() {
-                    break;
+                match tokio::time::timeout(
+                    Duration::from_millis(1500),
+                    quic_ctrl_tx.write_all(&framed),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    _ => break,
                 }
             }
             alive_tx.store(false, Ordering::Relaxed);
@@ -2451,5 +2457,102 @@ mod tests {
         assert_eq!(c_sess.link_telemetry().mode, LinkMode::Lan);
         c_sess.close();
         h_sess.close();
+    }
+
+    #[tokio::test]
+    async fn direct_quic_control_writer_marks_dead_on_closed_peer() {
+        let host_id = DeviceIdentity::ephemeral("Host-DirectDead").unwrap();
+        let key = [0x99u8; 32];
+        let nonce = 0x1122_3344_5566_7788u64;
+
+        let h_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let c_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let h_addr = h_sock.local_addr().unwrap();
+        let c_addr = c_sock.local_addr().unwrap();
+
+        let (h_res, c_res) = tokio::join!(
+            punch_single_socket_loop(
+                h_sock,
+                vec![c_addr],
+                key,
+                nonce,
+                1,
+                Duration::from_millis(800),
+                true,
+            ),
+            punch_single_socket_loop(
+                c_sock,
+                vec![h_addr],
+                key,
+                nonce,
+                1,
+                Duration::from_millis(800),
+                true,
+            ),
+        );
+        let (h_win, h_peer) = h_res.expect("host punch");
+        let (c_win, c_peer) = c_res.expect("client punch");
+
+        let (h_ctrl_tx, _h_ctrl_rx) = mpsc::channel(8);
+        let (h_vid_tx, _h_vid_rx) = mpsc::channel(8);
+        let (h_aud_tx, _h_aud_rx) = mpsc::channel(8);
+        let (h_in_tx, _h_in_rx) = mpsc::channel(8);
+        let h_diag = Arc::new(RwLock::new(HostDiagSnapshot::default()));
+        let h_waiters: DiagWaiterMap = Arc::new(std::sync::Mutex::new(HashMap::new()));
+
+        let (c_ctrl_tx, _c_ctrl_rx) = mpsc::channel(8);
+        let (c_vid_tx, _c_vid_rx) = mpsc::channel(8);
+        let (c_aud_tx, _c_aud_rx) = mpsc::channel(8);
+        let (c_in_tx, _c_in_rx) = mpsc::channel(8);
+        let c_diag = Arc::new(RwLock::new(HostDiagSnapshot::default()));
+        let c_waiters: DiagWaiterMap = Arc::new(std::sync::Mutex::new(HashMap::new()));
+
+        let expected_fp = host_id.cert_fingerprint.clone();
+        let (host_accept, client_connect) = tokio::join!(
+            accept_direct_quic_on_punched_sockets(
+                &host_id,
+                vec![(h_win, h_peer, 1)],
+                h_ctrl_tx,
+                h_vid_tx,
+                h_aud_tx,
+                h_in_tx,
+                h_diag,
+                h_waiters,
+            ),
+            async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                connect_direct_quic_on_punched_socket(
+                    c_win,
+                    c_peer,
+                    Some(expected_fp),
+                    1,
+                    c_ctrl_tx,
+                    c_vid_tx,
+                    c_aud_tx,
+                    c_in_tx,
+                    c_diag,
+                    c_waiters,
+                )
+                .await
+            }
+        );
+
+        let h_handle = host_accept.expect("host direct accept");
+        let c_handle = client_connect.expect("client direct connect");
+        assert!(h_handle.is_alive());
+        c_handle.shutdown();
+
+        let ping_env = pb::ControlEnvelope {
+            seq: 1,
+            payload: Some(pb::control_envelope::Payload::Ping(pb::Ping { timestamp_us: 1 })),
+        };
+        let framed = Bytes::from(encode_control(&ping_env).unwrap());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline && h_handle.is_alive() {
+            let _ = h_handle.try_send_control(framed.clone());
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!h_handle.is_alive(), "direct handle must mark dead when peer closes");
+        assert!(!h_handle.try_send_control(framed));
     }
 }

@@ -328,6 +328,23 @@ public sealed class MobileViewportCoordinator
         }
     }
 
+    // Leave placement intact during a quick return. An explicit session stop
+    // has a short grace independent of the user's disconnect grace setting.
+    public void ScheduleSessionRestore()
+    {
+        lock (_sync)
+        {
+            _activeEnabled = false;
+            _activeTargetWindowId = 0;
+            foreach (var id in _placedRecords.Keys) ScheduleSwitchRestoreLocked(id, 1200);
+        }
+    }
+
+    public void ResumeWindow(uint id)
+    {
+        lock (_sync) CancelSwitchRestoreLocked(id);
+    }
+
     public void ScheduleDisconnectRestore()
     {
         lock (_sync)
@@ -349,9 +366,9 @@ public sealed class MobileViewportCoordinator
                 try
                 {
                     await Task.Delay(TimeSpan.FromSeconds(grace), ct).ConfigureAwait(false);
-                    if (!ct.IsCancellationRequested)
+                    lock (_sync)
                     {
-                        RestoreAllNow();
+                        if (!ct.IsCancellationRequested && _disconnectRestoreCts == cts) RestoreAllNowLocked();
                     }
                 }
                 catch (OperationCanceledException)
@@ -407,7 +424,9 @@ public sealed class MobileViewportCoordinator
                 if (ct.IsCancellationRequested) return;
                 lock (_sync)
                 {
+                    if (ct.IsCancellationRequested || !_switchRestoreCts.TryGetValue(oldId, out var owner) || owner != cts) return;
                     _switchRestoreCts.Remove(oldId);
+                    cts.Dispose();
                     if (_activeEnabled && _activeTargetWindowId == oldId) return;
                     if (_placedRecords.Remove(oldId, out var rec))
                     {

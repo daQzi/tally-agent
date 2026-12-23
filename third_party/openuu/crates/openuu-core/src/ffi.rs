@@ -73,7 +73,6 @@ pub type OpenUUAudioCallback = extern "C" fn(
 );
 
 type AudioCbSlot = Arc<Mutex<Option<(OpenUUAudioCallback, SendPtr)>>>;
-type ControlCbSlot = Arc<Mutex<Option<(OpenUUControlCallback, SendPtr)>>>;
 
 #[derive(Clone, Copy)]
 struct SendPtr(usize);
@@ -452,6 +451,7 @@ struct SharedIrohState {
     runtime_refs: AtomicUsize,
     network_change: watch::Sender<Option<Instant>>,
     network_change_notify: Arc<tokio::sync::Notify>,
+    relay_rotation: watch::Sender<u64>,
 }
 
 impl SharedIrohState {
@@ -464,7 +464,15 @@ impl SharedIrohState {
             runtime_refs: AtomicUsize::new(0),
             network_change: watch::channel(None).0,
             network_change_notify: Arc::new(tokio::sync::Notify::new()),
+            relay_rotation: watch::channel(0).0,
         }
+    }
+
+    fn current_relay_key(&self) -> Option<RelayBindKey> {
+        self.entry
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().filter(|e| !e.endpoint.is_closed()).map(|e| e.relay_key.clone()))
     }
 
     fn network_changed_since(&self, start: Instant) -> bool {
@@ -645,6 +653,16 @@ fn recent_relay_peer(peer: &TrustedPeer, endpoint_id: &str, now_ms: u64) -> bool
 struct SessionSlot {
     current: Mutex<Option<Arc<PeerSession>>>,
     lifecycle: Mutex<()>,
+    ended_notify: Arc<tokio::sync::Notify>,
+}
+
+impl SessionSlot {
+    fn has_active(&self) -> bool {
+        self.current
+            .lock()
+            .ok()
+            .is_some_and(|g| g.is_some())
+    }
 }
 
 pub struct OpenUURuntime {
@@ -663,7 +681,6 @@ pub struct OpenUURuntime {
     pending_diag_abort: Mutex<Option<tokio::task::AbortHandle>>,
     host_diag_state: Arc<std::sync::RwLock<HostDiagSnapshot>>,
     audio_cb: AudioCbSlot,
-    host_control_cb: ControlCbSlot,
     host_ticket: Arc<Mutex<String>>,
     coord_status: Arc<Mutex<String>>,
     host_running: Arc<AtomicBool>,
@@ -719,6 +736,69 @@ async fn acquire_shared_iroh_for_host(
         });
     }
     Ok((ep, stun))
+}
+
+/// Rotate the host's shared `iroh::Endpoint` in-place when relay credentials change,
+/// without unregistering from coord or tearing down the LAN Quinn listener.
+/// Returns `Ok((ep, stun, true))` if rotation had to be deferred because another lease is active.
+async fn rotate_shared_iroh_for_host(
+    shared: &Arc<SharedIrohState>,
+    identity_arc: &Arc<Mutex<DeviceIdentity>>,
+    preferred_port: u16,
+) -> crate::error::Result<(iroh::Endpoint, StunProbeOutcome, bool)> {
+    let _guard = shared.init_lock.lock().await;
+    let cur_id = identity_arc.lock().unwrap().clone();
+    let want_key = RelayBindKey::from_wan(&cur_id.wan_config);
+    let client_in_use = shared.client_leases.load(Ordering::SeqCst) > 0;
+    let other_host_in_use = shared.host_leases.load(Ordering::SeqCst) > 1;
+
+    let old_to_close = if let Ok(mut entry_guard) = shared.entry.lock() {
+        if let Some(existing) = entry_guard.as_ref() {
+            if !existing.endpoint.is_closed() {
+                if existing.relay_key == want_key {
+                    return Ok((existing.endpoint.clone(), existing.measured_stun(shared), false));
+                }
+                if client_in_use || other_host_in_use {
+                    return Ok((existing.endpoint.clone(), existing.measured_stun(shared), true));
+                }
+                entry_guard.take().map(|e| e.endpoint)
+            } else {
+                entry_guard.take();
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some(old_ep) = old_to_close {
+        old_ep.close().await;
+    }
+
+    let probe_started = Instant::now();
+    let (ep, stun) = match bind_iroh_endpoint_with_port(&cur_id, false, true, preferred_port).await {
+        Ok(res) => res,
+        Err(first_err) => {
+            // Give the OS socket table a brief window to release the preferred UDP port.
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            bind_iroh_endpoint_with_port(&cur_id, false, true, preferred_port)
+                .await
+                .map_err(|_| first_err)?
+        }
+    };
+    if let Ok(mut entry_guard) = shared.entry.lock() {
+        *entry_guard = Some(SharedIrohEntry {
+            endpoint: ep.clone(),
+            stun: stun.clone(),
+            probe_started,
+            forwarding_hint: None,
+            relay_key: want_key,
+            preferred_port,
+        });
+    }
+    Ok((ep, stun, false))
 }
 
 async fn acquire_shared_iroh_for_client(
@@ -1111,6 +1191,11 @@ enum ControlEventJson {
     },
     CongestionHint {
         window_id: u32,
+    },
+    VideoDelivery {
+        window_id: u32,
+        write_fps: u32,
+        queue_ms: u32,
     },
     ResizeWindow {
         window_id: u32,
@@ -1558,7 +1643,23 @@ fn attach_session_callbacks(
     let current_ctrl = current.clone();
     tokio::spawn(async move {
         let _iroh_client_lease = iroh_client_lease;
-        while let Some(env) = channels.control_rx.recv().await {
+        loop {
+            // A video producer can hold the host's capture lock across the FFI call.
+            // Deliver local feedback here, never inline on that producer's stack.
+            let env = tokio::select! {
+                biased;
+                event = channels.control_rx.recv() => match event {
+                    Some(env) => env,
+                    None => break,
+                },
+                Some((window_id, lifetime)) = channels.congestion_rx.recv() => {
+                    if !current_ctrl(&active_for_ctrl) { break; }
+                    if lifetime.has_changed().is_ok() {
+                        emit_control_json(on_control, ctx, &ControlEventJson::CongestionHint { window_id });
+                    }
+                    continue;
+                }
+            };
             if let Some(pb::control_envelope::Payload::StopSession(req)) = &env.payload {
                 session_for_ctrl.stop_video_window(req.window_id);
             }
@@ -1595,6 +1696,7 @@ fn attach_session_callbacks(
             })
             .unwrap_or(false);
         if was_active {
+            active_for_ctrl.ended_notify.notify_waiters();
             let status = if disconnect_msg == "disconnected from host" && session_for_ctrl.timed_out() {
                 "disconnected from host: timeout"
             } else {
@@ -1606,6 +1708,8 @@ fn attach_session_callbacks(
 
     let received_video = Arc::new(AtomicBool::new(false));
     let video_seen = Arc::clone(&received_video);
+    let video_received_once = Arc::new(AtomicBool::new(false));
+    let first_video = Arc::clone(&video_received_once);
     let active_for_video = Arc::clone(&active_session);
     let current_video = current.clone();
     tokio::spawn(async move {
@@ -1614,6 +1718,7 @@ fn attach_session_callbacks(
                 break;
             }
             video_seen.store(true, Ordering::Relaxed);
+            first_video.store(true, Ordering::Relaxed);
             if let Some(cb) = on_video {
                 cb(
                     ctx.as_ptr(),
@@ -1657,6 +1762,8 @@ fn attach_session_callbacks(
     tokio::spawn(async move {
         let mut last_mode = initial_link.mode;
         let mut last_rtt = initial_link.rtt_ms;
+        let mut delivery_start = Instant::now();
+        let mut was_streaming = false;
         let mut last_refresh: Option<Instant> = None;
         loop {
             let mut paths_opt = session
@@ -1666,10 +1773,12 @@ fn attach_session_callbacks(
                     let was_relay = last_mode == LinkMode::WanRelay;
                     (conn.paths_stream(), was_relay)
                 });
-            // Wake on a selected relay/IP change without increasing the
-            // background RTT polling rate. Ignore standby paths.
+            // Keep the idle polling interval; only accelerate during LAN video.
+            let streaming = session.video_active() || received_video.swap(false, Ordering::Relaxed);
+            let fast = last_mode == LinkMode::Lan && (streaming || was_streaming);
+            was_streaming = streaming;
             let (network_changed, paths_closed) = tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(2)) => (false, false),
+                _ = tokio::time::sleep(Duration::from_millis(if fast { 250 } else { 2000 })) => (false, false),
                 _ = async {
                     match &network_change {
                         Some(notify) => notify.notified().await,
@@ -1700,11 +1809,21 @@ fn attach_session_callbacks(
             }
             if network_changed {
                 session.request_holepunch_retry();
-                if received_video.load(Ordering::Relaxed)
+                if video_received_once.load(Ordering::Relaxed)
                     && last_refresh.is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
                     && session.refresh_video_after_network_change().is_ok()
                 {
                     last_refresh = Some(Instant::now());
+                }
+            }
+            let elapsed = delivery_start.elapsed();
+            if elapsed >= Duration::from_secs(1) {
+                delivery_start = Instant::now();
+                for (window_id, write_fps, queue_ms) in session.take_video_delivery(elapsed) {
+                    if !is_current_session(&active_for_link.current, &Arc::downgrade(&session)) { break; }
+                    emit_control_json(on_control, ctx, &ControlEventJson::VideoDelivery {
+                        window_id, write_fps, queue_ms,
+                    });
                 }
             }
             let cur = session.link_telemetry();
@@ -1865,7 +1984,6 @@ pub unsafe extern "C" fn openuu_runtime_create(device_name: *const c_char) -> *m
             pending_diag_abort: Mutex::new(None),
             host_diag_state: Arc::new(std::sync::RwLock::new(HostDiagSnapshot::default())),
             audio_cb: Arc::new(Mutex::new(None)),
-            host_control_cb: Arc::new(Mutex::new(None)),
             host_ticket: Arc::new(Mutex::new(String::new())),
             coord_status: Arc::new(Mutex::new("未启动".to_string())),
             host_running: Arc::new(AtomicBool::new(false)),
@@ -1927,7 +2045,6 @@ pub unsafe extern "C" fn openuu_runtime_create_with_dir(
             pending_diag_abort: Mutex::new(None),
             host_diag_state: Arc::new(std::sync::RwLock::new(HostDiagSnapshot::default())),
             audio_cb: Arc::new(Mutex::new(None)),
-            host_control_cb: Arc::new(Mutex::new(None)),
             host_ticket: Arc::new(Mutex::new(String::new())),
             coord_status: Arc::new(Mutex::new("未启动".to_string())),
             host_running: Arc::new(AtomicBool::new(false)),
@@ -1947,6 +2064,12 @@ pub unsafe extern "C" fn openuu_runtime_destroy(rt: *mut OpenUURuntime) {
         boxed.cancel_in_flight_diag();
         boxed.host_running.store(false, Ordering::SeqCst);
         boxed.signal_host_stop_and_release_lease();
+        if let Ok(mut guard) = boxed.active_session.current.lock() {
+            if let Some(session) = guard.take() {
+                session.close();
+            }
+        }
+        boxed.active_session.ended_notify.notify_waiters();
         let prev_refs = boxed
             .shared_iroh
             .runtime_refs
@@ -2123,6 +2246,9 @@ pub unsafe extern "C" fn openuu_set_runtime_relay_auth_json(
         rt.shared_iroh.network_change_notify.notify_waiters();
     }
     if relay_changed {
+        rt.shared_iroh
+            .relay_rotation
+            .send_modify(|v| *v = v.wrapping_add(1));
         let shared = Arc::clone(&rt.shared_iroh);
         rt.tokio_rt.spawn(async move {
             close_shared_iroh_if_idle(&shared).await;
@@ -2298,6 +2424,9 @@ fn update_wan_config(rt: &OpenUURuntime, update: impl FnOnce(&WanConfig) -> WanC
     // Only reset the shared iroh endpoint when relay settings actually changed AND no host or
     // active client session is currently using it (avoids evicting our own host from the relay).
     if relay_changed {
+        rt.shared_iroh
+            .relay_rotation
+            .send_modify(|v| *v = v.wrapping_add(1));
         let shared = Arc::clone(&rt.shared_iroh);
         rt.tokio_rt.spawn(async move {
             close_shared_iroh_if_idle(&shared).await;
@@ -2829,9 +2958,6 @@ unsafe fn start_host(
     }
 
     let ctx = SendPtr::new(user_ctx);
-    if let Ok(mut cb_guard) = rt.host_control_cb.lock() {
-        *cb_guard = on_control.map(|cb| (cb, ctx));
-    }
     emit_status(
         on_status,
         ctx,
@@ -2975,287 +3101,9 @@ unsafe fn start_host(
             if let Ok(mut st) = coord_status_slot.lock() {
                 *st = "正在连接跨网打洞/中继网络...".to_string();
             }
-            let mut network_hb = shared_iroh_wan.network_change.subscribe();
-            let (iroh_ep, stun_init) = match acquire_shared_iroh_for_host(
-                &shared_iroh_wan,
-                &identity_arc_wan,
-                preferred_iroh_port,
-            )
-            .await
-            {
-                Ok(res) => res,
-                Err(e) => {
-                    if let Ok(mut st) = coord_status_slot.lock() {
-                        *st = format!("跨网组件启动失败: {e}");
-                    }
-                    return;
-                }
-            };
-            if *stop_rx.borrow() || !host_running.load(Ordering::SeqCst) {
-                close_shared_iroh_if_idle(&shared_iroh_wan).await;
-                return;
-            }
-            let init_nat = stun_init.nat_type_code().to_string();
-            let init_nat_unknown = init_nat == "unknown";
-            let init_env = crate::wan::detect_local_network_env();
-            if let Ok(mut g) = host_diag_wan.write() {
-                g.host_name = init_id.device_name.clone();
-                g.host_nat_type = init_nat;
-                apply_local_net_env(&mut g, &init_env);
-            }
-
-            // Publish initial ticket immediately (already includes STUN external IPv4 + LAN/IPv6 direct addrs!),
-            // then stream live updates via `ep.watch_addr()` as Home Relay & UPnP settle.
-            let make_ticket = move |endpoint: &iroh::Endpoint, identity: &DeviceIdentity| {
-                let mut ticket = OpenUUTicket::from_endpoint(endpoint, identity, local_port);
-                if modes.is_some() {
-                    ticket.direct_addrs.retain(|addr| !is_tailscale_ip(addr.ip()));
-                }
-                ticket
-            };
-            if let Ok(t) = make_ticket(&iroh_ep, &init_id).encode() {
-                if let Ok(mut slot) = ticket_slot.lock() {
-                    *slot = t;
-                }
-            }
-
-            // Background event-driven ticket refresher, ISP PPPoE IP-rotation self-healer & Coordinator heartbeat
-            let ep_hb = iroh_ep.clone();
-            let id_hb = Arc::clone(&identity_arc_wan);
-            let ticket_hb = Arc::clone(&ticket_slot);
-            let status_hb = Arc::clone(&coord_status_slot);
-            let running_hb = Arc::clone(&host_running);
-            let shared_hb = Arc::clone(&shared_iroh_wan);
-            let diag_hb = Arc::clone(&host_diag_wan);
-            let active_hb = Arc::clone(&active_session_wan);
-            let mut stop_rx_hb = stop_rx.clone();
-            let pin_hb = pin_wan.clone();
-            tokio::spawn(async move {
-                let mut addr_watcher = ep_hb.watch_addr();
-                // Wait up to 6s for home relay handshake so initial ticket captures the real active RelayUrl
-                let _ = tokio::time::timeout(Duration::from_secs(6), ep_hb.online()).await;
-                // Brief 250ms settle so asynchronous UPnP/PCP/NAT-PMP (`portmapper`) also lands in the first push
-                let _ =
-                    tokio::time::timeout(Duration::from_millis(250), addr_watcher.updated()).await;
-
-                // Desktop platforms also report interface changes through Iroh.
-                // Ignore relay/QAD/UPnP updates and our own external-address edits.
-                let local_v4s = || {
-                    ep_hb
-                        .addr()
-                        .ip_addrs()
-                        .filter_map(|sa| match sa.ip() {
-                            std::net::IpAddr::V4(ip) if ip.is_private() => Some(ip),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                };
-                let mut previous_v4s = local_v4s();
-                let mut next_probe = Instant::now()
-                    + if init_nat_unknown {
-                        Duration::from_secs(10)
-                    } else {
-                        STUN_REFRESH_INTERVAL
-                    };
-                let mut network_switched = false;
-
-                let mut last_registered_ticket = String::new();
-                let mut last_registered_coord = String::new();
-                let mut last_registered_at: Option<Instant> = None;
-
-                loop {
-                    if *stop_rx_hb.borrow() || !running_hb.load(Ordering::SeqCst) {
-                        break;
-                    }
-
-                    // On OS network changes or every 3 minutes, verify whether router's
-                    // public IPv4 pool rotated without inventing measurements or dropping valid NAT state.
-                    if Instant::now() >= next_probe {
-                        let started = Instant::now();
-                        let probe = probe_ephemeral_stun().await;
-                        if *stop_rx_hb.borrow() || !running_hb.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        if shared_hb.network_changed_since(started) {
-                            next_probe = Instant::now() + Duration::from_millis(500);
-                            continue;
-                        }
-                        let was_network_switched = network_switched;
-                        // Mobile platforms may signal network loss just before a new route is usable.
-                        let retry = network_switched && probe.observed_v4_ips.is_empty();
-                        network_switched = false;
-                        let interval = if retry {
-                            Duration::from_secs(5)
-                        } else {
-                            STUN_REFRESH_INTERVAL
-                        };
-                        next_probe = Instant::now() + interval;
-                        if !probe.observed_v4_ips.is_empty() {
-                            shared_hb
-                                .refresh_external_ips(&ep_hb, &probe.observed_v4_ips)
-                                .await;
-                        }
-                        let local_env = crate::wan::detect_local_network_env();
-                        let cached_nat = shared_hb
-                            .cached_stun_outcome()
-                            .map(|s| s.nat_type_code())
-                            .filter(|&n| n != "unknown");
-                        let probe_nat = Some(probe.nat_type_code()).filter(|&n| n != "unknown");
-                        let effective_nat = if probe_nat == Some("multi_exit") || cached_nat == Some("udp_blocked") {
-                            probe_nat.or(cached_nat)
-                        } else {
-                            cached_nat.or(probe_nat)
-                        };
-                        let changed = diag_hb.write().ok().and_then(|mut snap| {
-                            let mut dirty = apply_local_net_env(&mut snap, &local_env);
-                            if let Some(nat) = effective_nat {
-                                if snap.host_nat_type != nat {
-                                    snap.host_nat_type = nat.to_string();
-                                    dirty = true;
-                                }
-                            } else if was_network_switched && snap.host_nat_type != "unknown" {
-                                snap.host_nat_type = "unknown".to_string();
-                                dirty = true;
-                            }
-                            dirty.then(|| snap.clone())
-                        });
-                        if let Some(snap) = changed {
-                            if let Some(sess) =
-                                active_hb.current.lock().ok().and_then(|g| g.clone())
-                            {
-                                sess.set_host_diag_snapshot(snap);
-                            }
-                        }
-                    }
-
-                    let cur_id = id_hb.lock().unwrap().clone();
-                    let ticket_obj = make_ticket(&ep_hb, &cur_id);
-                    let encoded_ticket = ticket_obj.encode().unwrap_or_default();
-                    if let Ok(mut slot) = ticket_hb.lock() {
-                        *slot = encoded_ticket.clone();
-                    }
-
-                    let has_relay = !ticket_obj.relay_urls.is_empty();
-                    let coord_url = cur_id.wan_config.coord_url.trim().to_string();
-
-                    // Keep coordinator status strictly inside server `ONLINE_WINDOW_MS = 180s`
-                    // (push immediately on live `watch_addr()` change OR every 120s).
-                    let should_push = encoded_ticket != last_registered_ticket
-                        || coord_url != last_registered_coord
-                        || last_registered_at
-                            .map(|t| t.elapsed() >= Duration::from_secs(120))
-                            .unwrap_or(true);
-
-                    if !coord_url.is_empty() && should_push {
-                        match coord_register_heartbeat(
-                            &coord_url,
-                            cur_id.wan_config.allow_insecure_tls,
-                            &cur_id,
-                            &encoded_ticket,
-                            Some(&pin_hb),
-                        )
-                        .await
-                        {
-                            Ok(resp) if resp.ok => {
-                                last_registered_ticket = encoded_ticket.clone();
-                                last_registered_coord = coord_url.clone();
-                                last_registered_at = Some(Instant::now());
-                                if !resp.assigned_code.is_empty()
-                                    && resp.assigned_code != cur_id.device_code
-                                {
-                                    if let Ok(mut guard) = id_hb.lock() {
-                                        let _ = guard.set_device_code(resp.assigned_code);
-                                    }
-                                    // Re-push immediately on next iteration so `pin_proof_hex` binds to new `assigned_code`
-                                    last_registered_ticket.clear();
-                                    continue;
-                                }
-                                if let Ok(mut st) = status_hb.lock() {
-                                    *st = if has_relay {
-                                        "跨网就绪（寻址服务 + 中继在线）".to_string()
-                                    } else {
-                                        "寻址服务已注册（直连 IPv6/UDP 就绪）".to_string()
-                                    };
-                                }
-                            }
-                            Ok(resp) => {
-                                if let Ok(mut st) = status_hb.lock() {
-                                    *st = format!("寻址注册拒绝: {}", resp.message);
-                                }
-                            }
-                            Err(e) => {
-                                if let Ok(mut st) = status_hb.lock() {
-                                    *st = if has_relay {
-                                        format!("中继在线（寻址服务暂不可达，可用连接串直连: {e}）")
-                                    } else {
-                                        format!("寻址服务连接失败: {e}")
-                                    };
-                                }
-                            }
-                        }
-                    } else if coord_url.is_empty() {
-                        if let Ok(mut st) = status_hb.lock() {
-                            *st = if has_relay {
-                                "跨网中继已就绪（未配寻址服，可复制连接串跨网直连）".to_string()
-                            } else {
-                                "局域网 / IPv6 直连就绪".to_string()
-                            };
-                        }
-                    }
-
-                    // Event-driven wakeup via `ep.watch_addr()` or OS network change so Wi-Fi/IPv6/UPnP/Relay changes sync in <300ms!
-                    tokio::select! {
-                        biased;
-                        _ = stop_rx_hb.changed() => {
-                            if *stop_rx_hb.borrow() {
-                                break;
-                            }
-                        }
-                        _ = network_hb.changed() => {
-                            network_switched = true;
-                            next_probe = Instant::now() + Duration::from_millis(500);
-                            let local_env = crate::wan::detect_local_network_env();
-                            let changed = diag_hb.write().ok().and_then(|mut snap| {
-                                apply_local_net_env(&mut snap, &local_env).then(|| snap.clone())
-                            });
-                            if let Some(snap) = changed {
-                                if let Some(sess) = active_hb.current.lock().ok().and_then(|g| g.clone()) {
-                                    sess.set_host_diag_snapshot(snap);
-                                }
-                            }
-                        }
-                        res = addr_watcher.updated() => {
-                            if res.is_ok() {
-                                // Coalesce rapid interface / QAD / UPnP burst updates into a single HTTP register
-                                tokio::time::sleep(Duration::from_millis(250)).await;
-                                let current = local_v4s();
-                                if !current.is_empty() && !current.iter().any(|ip| previous_v4s.contains(ip)) {
-                                    network_switched = true;
-                                    next_probe = Instant::now() + Duration::from_millis(500);
-                                }
-                                previous_v4s = current;
-                                let local_env = crate::wan::detect_local_network_env();
-                                let changed = diag_hb.write().ok().and_then(|mut snap| {
-                                    apply_local_net_env(&mut snap, &local_env).then(|| snap.clone())
-                                });
-                                if let Some(snap) = changed {
-                                    if let Some(sess) = active_hb.current.lock().ok().and_then(|g| g.clone()) {
-                                        sess.set_host_diag_snapshot(snap);
-                                    }
-                                }
-                            } else {
-                                break;
-                            }
-                        }
-                        _ = tokio::time::sleep_until(next_probe.into()) => {}
-                        _ = tokio::time::sleep(Duration::from_secs(60)) => {}
-                    }
-                }
-            });
 
             // Background zero-media P2P hole-punch rendezvous long-poll loop via coord.
-            // Allows Free & Pro clients to coordinate simultaneous UDP/IPv6 hole-punching
-            // even when relay authentication is absent or restricted.
+            // Runs once per host lifecycle (independent of the rotating `iroh::Endpoint`).
             {
                 let id_punch = Arc::clone(&identity_arc_wan);
                 let active_punch = Arc::clone(&active_session_wan);
@@ -3429,133 +3277,535 @@ unsafe fn start_host(
                 });
             }
 
-            // Accept incoming WAN Iroh P2P / Relay connections on the shared endpoint.
-            // Uses level-triggered `stop_rx` so stopping Host exits cleanly without closing
-            // the shared endpoint when outbound client sessions are still active, and spawns
-            // each handshake concurrently so abandoned race probes never stall accept().
             let wan_handshake_sem =
                 Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_HOST_HANDSHAKES));
+            let mut relay_rot_rx = shared_iroh_wan.relay_rotation.subscribe();
+            let mut pending_relay_rotation = false;
+            let mut need_relay_rotate_now = false;
+            let mut restart_backoff_ms: u64 = 500;
+
+            let make_ticket = move |endpoint: &iroh::Endpoint, identity: &DeviceIdentity| {
+                let mut ticket = OpenUUTicket::from_endpoint(endpoint, identity, local_port);
+                if modes.is_some() {
+                    ticket.direct_addrs.retain(|addr| !is_tailscale_ip(addr.ip()));
+                }
+                ticket
+            };
+
+            // Outer supervisor loop: rotates `iroh::Endpoint` in-place on relay credential renewal
+            // (without unregistering from coord or restarting LAN listener) and self-heals if
+            // `iroh_ep.accept()` exits unexpectedly while `host_running` is still true.
             loop {
                 if *stop_rx.borrow() || !host_running.load(Ordering::SeqCst) {
                     break;
                 }
-                let incoming_opt = tokio::select! {
-                    biased;
-                    changed = stop_rx.changed() => {
-                        if changed.is_err() || *stop_rx.borrow() {
-                            break;
-                        }
-                        continue;
-                    }
-                    inc = iroh_ep.accept() => inc,
-                };
-                let Some(incoming) = incoming_opt else {
-                    break;
-                };
-                if *stop_rx.borrow() || !host_running.load(Ordering::SeqCst) {
-                    incoming.refuse();
-                    break;
-                }
-                if modes.is_some() {
-                    use iroh::endpoint::{IncomingAddr, LocalTransportAddr};
-                    let from_tailnet = matches!(incoming.remote_addr(), IncomingAddr::Ip(addr) if is_tailscale_ip(addr.ip()));
-                    let into_tailnet = matches!(incoming.local_addr(), LocalTransportAddr::Ip(Some(ip)) if is_tailscale_ip(ip));
-                    if from_tailnet || into_tailnet {
-                        incoming.refuse();
-                        continue;
-                    }
-                }
-                let Ok(permit) = Arc::clone(&wan_handshake_sem).try_acquire_owned() else {
-                    incoming.refuse();
-                    continue;
-                };
-                let identity_arc = Arc::clone(&identity_arc_wan);
-                let active_session = Arc::clone(&active_session_wan);
-                let audio_cb = Arc::clone(&audio_cb_wan);
-                let host_diag_slot = Arc::clone(&host_diag_wan);
-                let host_running_task = Arc::clone(&host_running);
-                let stop_rx_task = stop_rx.clone();
-                let limiter = limiter_wan.clone();
-                let pin = pin_wan.clone();
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    let cur_id = identity_arc.lock().unwrap().clone();
-                    match tokio::time::timeout(
-                        HOST_HANDSHAKE_TIMEOUT,
-                        accept_iroh_incoming_handshake(incoming, &cur_id, Some(&pin), &limiter),
+                let mut network_hb = shared_iroh_wan.network_change.subscribe();
+                let (iroh_ep, stun_init) = if need_relay_rotate_now {
+                    need_relay_rotate_now = false;
+                    match rotate_shared_iroh_for_host(
+                        &shared_iroh_wan,
+                        &identity_arc_wan,
+                        preferred_iroh_port,
                     )
                     .await
                     {
-                        Ok(Ok((session, mut channels, hello, verified_pk))) => {
-                            if *stop_rx_task.borrow() || !host_running_task.load(Ordering::SeqCst) {
-                                session.close();
-                                return;
+                        Ok((ep, stun, deferred)) => {
+                            if deferred {
+                                pending_relay_rotation = true;
                             }
-                            if let Ok(g) = host_diag_slot.read() {
-                                let mut snap = g.clone();
-                                snap.host_name = cur_id.device_name.clone();
-                                snap.host_os = std::env::consts::OS.to_string();
-                                session.set_host_diag_snapshot(snap);
+                            (ep, stun)
+                        }
+                        Err(e) => {
+                            if let Ok(mut st) = coord_status_slot.lock() {
+                                *st = format!("跨网组件轮换失败，重试中: {e}");
                             }
-                            if let Some(pk) = verified_pk.filter(|_| !hello.diagnostic_only) {
-                                if let Ok(mut guard) = identity_arc.lock() {
-                                    let _ = guard.trust_peer(TrustedPeer {
-                                        inbound_endpoint_id: pk.clone(),
-                                        device_id: hello.device_id.clone(),
-                                        device_name: hello.device_name.clone(),
-                                        cert_fingerprint: String::new(),
-                                        endpoint_id: pk,
-                                        device_code: String::new(),
-                                        last_relay_url: String::new(),
-                                        last_ticket: String::new(),
-                                        last_connected_ms: now_epoch_ms(),
-                                        last_tailscale_ip: String::new(),
-                                        last_lan_ip: String::new(),
-                                    });
+                            tokio::select! {
+                                _ = stop_rx.changed() => break,
+                                _ = tokio::time::sleep(Duration::from_millis(restart_backoff_ms)) => {
+                                    restart_backoff_ms = (restart_backoff_ms * 2).min(5_000);
+                                    need_relay_rotate_now = true;
+                                    continue;
                                 }
                             }
-                            if hello.diagnostic_only {
-                                let _ = tokio::time::timeout(Duration::from_secs(16), async {
-                                    while channels.control_rx.recv().await.is_some() {}
-                                })
-                                .await;
-                                session.close();
-                                return;
-                            }
-                            let link = session.link_telemetry();
-                            let conn_msg = format!(
-                                "client connected: {} ({}, {}ms)",
-                                hello.device_name,
-                                link.mode.as_str(),
-                                link.rtt_ms
-                            );
-                            attach_session_callbacks(
-                                session,
-                                channels,
-                                active_session,
-                                audio_cb,
-                                on_control,
-                                on_video,
-                                on_status,
-                                ctx,
-                                &conn_msg,
-                                "client disconnected",
-                                None,
-                            );
                         }
-                        Ok(Err(crate::error::OpenUUError::PreHandshakeClosed(_))) => {}
-                        Ok(Err(e)) => {
-                            let msg = format!("{e}");
-                            if !msg.contains("closed")
-                                && !*stop_rx_task.borrow()
-                                && host_running_task.load(Ordering::SeqCst)
+                    }
+                } else {
+                    match acquire_shared_iroh_for_host(
+                        &shared_iroh_wan,
+                        &identity_arc_wan,
+                        preferred_iroh_port,
+                    )
+                    .await
+                    {
+                        Ok(res) => res,
+                        Err(e) => {
+                            if let Ok(mut st) = coord_status_slot.lock() {
+                                *st = format!("跨网组件启动失败，重试中: {e}");
+                            }
+                            tokio::select! {
+                                _ = stop_rx.changed() => break,
+                                _ = tokio::time::sleep(Duration::from_millis(restart_backoff_ms)) => {
+                                    restart_backoff_ms = (restart_backoff_ms * 2).min(5_000);
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                };
+                restart_backoff_ms = 500;
+                if *stop_rx.borrow() || !host_running.load(Ordering::SeqCst) {
+                    close_shared_iroh_if_idle(&shared_iroh_wan).await;
+                    break;
+                }
+                let init_nat = stun_init.nat_type_code().to_string();
+                let init_nat_unknown = init_nat == "unknown";
+                let init_env = crate::wan::detect_local_network_env();
+                if let Ok(mut g) = host_diag_wan.write() {
+                    g.host_name = init_id.device_name.clone();
+                    g.host_nat_type = init_nat;
+                    apply_local_net_env(&mut g, &init_env);
+                }
+
+                // Publish initial ticket immediately (already includes STUN external IPv4 + LAN/IPv6 direct addrs!),
+                // then stream live updates via `ep.watch_addr()` as Home Relay & UPnP settle.
+                if let Ok(t) = make_ticket(&iroh_ep, &identity_arc_wan.lock().unwrap().clone()).encode() {
+                    if let Ok(mut slot) = ticket_slot.lock() {
+                        *slot = t;
+                    }
+                }
+
+                // Per-generation stop signal so the old heartbeat exits promptly on endpoint rotation.
+                let (gen_stop_tx, mut gen_stop_rx) = watch::channel(false);
+
+                // Background event-driven ticket refresher, ISP PPPoE IP-rotation self-healer & Coordinator heartbeat
+                let ep_hb = iroh_ep.clone();
+                let id_hb = Arc::clone(&identity_arc_wan);
+                let ticket_hb = Arc::clone(&ticket_slot);
+                let status_hb = Arc::clone(&coord_status_slot);
+                let running_hb = Arc::clone(&host_running);
+                let shared_hb = Arc::clone(&shared_iroh_wan);
+                let diag_hb = Arc::clone(&host_diag_wan);
+                let active_hb = Arc::clone(&active_session_wan);
+                let mut stop_rx_hb = stop_rx.clone();
+                let pin_hb = pin_wan.clone();
+                tokio::spawn(async move {
+                    const COORD_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
+                    const COORD_HEARTBEAT_RETRY_INTERVAL: Duration = Duration::from_secs(10);
+
+                    let mut addr_watcher = ep_hb.watch_addr();
+                    // Wait up to 6s for home relay handshake so initial ticket captures the real active RelayUrl
+                    let _ = tokio::time::timeout(Duration::from_secs(6), ep_hb.online()).await;
+                    // Brief 250ms settle so asynchronous UPnP/PCP/NAT-PMP (`portmapper`) also lands in the first push
+                    let _ =
+                        tokio::time::timeout(Duration::from_millis(250), addr_watcher.updated()).await;
+
+                    // Desktop platforms also report interface changes through Iroh.
+                    // Ignore relay/QAD/UPnP updates and our own external-address edits.
+                    let local_v4s = || {
+                        ep_hb
+                            .addr()
+                            .ip_addrs()
+                            .filter_map(|sa| match sa.ip() {
+                                std::net::IpAddr::V4(ip) if ip.is_private() => Some(ip),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let mut previous_v4s = local_v4s();
+                    let mut next_probe = Instant::now()
+                        + if init_nat_unknown {
+                            Duration::from_secs(10)
+                        } else {
+                            STUN_REFRESH_INTERVAL
+                        };
+                    let mut network_switched = false;
+
+                    let mut last_registered_ticket = String::new();
+                    let mut last_registered_coord = String::new();
+                    let mut next_heartbeat_at = Instant::now();
+
+                    loop {
+                        if *stop_rx_hb.borrow()
+                            || *gen_stop_rx.borrow()
+                            || !running_hb.load(Ordering::SeqCst)
+                        {
+                            break;
+                        }
+
+                        // On OS network changes or every 3 minutes, verify whether router's
+                        // public IPv4 pool rotated without inventing measurements or dropping valid NAT state.
+                        if Instant::now() >= next_probe {
+                            let started = Instant::now();
+                            let probe = probe_ephemeral_stun().await;
+                            if *stop_rx_hb.borrow()
+                                || *gen_stop_rx.borrow()
+                                || !running_hb.load(Ordering::SeqCst)
                             {
-                                emit_status(on_status, ctx, &format!("wan accept error: {e}"));
+                                break;
+                            }
+                            if shared_hb.network_changed_since(started) {
+                                next_probe = Instant::now() + Duration::from_millis(500);
+                                continue;
+                            }
+                            let was_network_switched = network_switched;
+                            // Mobile platforms may signal network loss just before a new route is usable.
+                            let retry = network_switched && probe.observed_v4_ips.is_empty();
+                            network_switched = false;
+                            let interval = if retry {
+                                Duration::from_secs(5)
+                            } else {
+                                STUN_REFRESH_INTERVAL
+                            };
+                            next_probe = Instant::now() + interval;
+                            if !probe.observed_v4_ips.is_empty() {
+                                shared_hb
+                                    .refresh_external_ips(&ep_hb, &probe.observed_v4_ips)
+                                    .await;
+                            }
+                            let local_env = crate::wan::detect_local_network_env();
+                            let cached_nat = shared_hb
+                                .cached_stun_outcome()
+                                .map(|s| s.nat_type_code())
+                                .filter(|&n| n != "unknown");
+                            let probe_nat = Some(probe.nat_type_code()).filter(|&n| n != "unknown");
+                            let effective_nat = if probe_nat == Some("multi_exit") || cached_nat == Some("udp_blocked") {
+                                probe_nat.or(cached_nat)
+                            } else {
+                                cached_nat.or(probe_nat)
+                            };
+                            let changed = diag_hb.write().ok().and_then(|mut snap| {
+                                let mut dirty = apply_local_net_env(&mut snap, &local_env);
+                                if let Some(nat) = effective_nat {
+                                    if snap.host_nat_type != nat {
+                                        snap.host_nat_type = nat.to_string();
+                                        dirty = true;
+                                    }
+                                } else if was_network_switched && snap.host_nat_type != "unknown" {
+                                    snap.host_nat_type = "unknown".to_string();
+                                    dirty = true;
+                                }
+                                dirty.then(|| snap.clone())
+                            });
+                            if let Some(snap) = changed {
+                                if let Some(sess) =
+                                    active_hb.current.lock().ok().and_then(|g| g.clone())
+                                {
+                                    sess.set_host_diag_snapshot(snap);
+                                }
                             }
                         }
-                        Err(_) => {}
+
+                        let cur_id = id_hb.lock().unwrap().clone();
+                        let ticket_obj = make_ticket(&ep_hb, &cur_id);
+                        let encoded_ticket = ticket_obj.encode().unwrap_or_default();
+                        if let Ok(mut slot) = ticket_hb.lock() {
+                            *slot = encoded_ticket.clone();
+                        }
+
+                        let has_relay = !ticket_obj.relay_urls.is_empty();
+                        let coord_url = cur_id.wan_config.coord_url.trim().to_string();
+
+                        // Keep coordinator status well inside server `ONLINE_WINDOW_MS = 180s`:
+                        // push every 60s when healthy, retry every 10s on failure, and push immediately
+                        // on ticket/coord/network change.
+                        let should_push = encoded_ticket != last_registered_ticket
+                            || coord_url != last_registered_coord
+                            || Instant::now() >= next_heartbeat_at;
+
+                        if !coord_url.is_empty() && should_push {
+                            match coord_register_heartbeat(
+                                &coord_url,
+                                cur_id.wan_config.allow_insecure_tls,
+                                &cur_id,
+                                &encoded_ticket,
+                                Some(&pin_hb),
+                            )
+                            .await
+                            {
+                                Ok(resp) if resp.ok => {
+                                    last_registered_ticket = encoded_ticket.clone();
+                                    last_registered_coord = coord_url.clone();
+                                    next_heartbeat_at = Instant::now() + COORD_HEARTBEAT_INTERVAL;
+                                    if !resp.assigned_code.is_empty()
+                                        && resp.assigned_code != cur_id.device_code
+                                    {
+                                        if let Ok(mut guard) = id_hb.lock() {
+                                            let _ = guard.set_device_code(resp.assigned_code);
+                                        }
+                                        // Re-push immediately on next iteration so `pin_proof_hex` binds to new `assigned_code`
+                                        last_registered_ticket.clear();
+                                        next_heartbeat_at = Instant::now();
+                                        continue;
+                                    }
+                                    if let Ok(mut st) = status_hb.lock() {
+                                        *st = if has_relay {
+                                            "跨网就绪（寻址服务 + 中继在线）".to_string()
+                                        } else {
+                                            "寻址服务已注册（直连 IPv6/UDP 就绪）".to_string()
+                                        };
+                                    }
+                                }
+                                Ok(resp) => {
+                                    next_heartbeat_at = Instant::now() + COORD_HEARTBEAT_RETRY_INTERVAL;
+                                    if let Ok(mut st) = status_hb.lock() {
+                                        *st = format!("寻址注册拒绝: {}", resp.message);
+                                    }
+                                }
+                                Err(e) => {
+                                    next_heartbeat_at = Instant::now() + COORD_HEARTBEAT_RETRY_INTERVAL;
+                                    if let Ok(mut st) = status_hb.lock() {
+                                        *st = if has_relay {
+                                            format!("中继在线（寻址服务暂不可达，可用连接串直连: {e}）")
+                                        } else {
+                                            format!("寻址服务连接失败: {e}")
+                                        };
+                                    }
+                                }
+                            }
+                        } else if coord_url.is_empty() {
+                            next_heartbeat_at = Instant::now() + COORD_HEARTBEAT_INTERVAL;
+                            if let Ok(mut st) = status_hb.lock() {
+                                *st = if has_relay {
+                                    "跨网中继已就绪（未配寻址服，可复制连接串跨网直连）".to_string()
+                                } else {
+                                    "局域网 / IPv6 直连就绪".to_string()
+                                };
+                            }
+                        }
+
+                        // Event-driven wakeup via `ep.watch_addr()` or OS network change so Wi-Fi/IPv6/UPnP/Relay changes sync in <300ms!
+                        tokio::select! {
+                            biased;
+                            _ = stop_rx_hb.changed() => {
+                                if *stop_rx_hb.borrow() {
+                                    break;
+                                }
+                            }
+                            _ = gen_stop_rx.changed() => {
+                                if *gen_stop_rx.borrow() {
+                                    break;
+                                }
+                            }
+                            _ = network_hb.changed() => {
+                                network_switched = true;
+                                next_probe = Instant::now() + Duration::from_millis(500);
+                                last_registered_ticket.clear();
+                                next_heartbeat_at = Instant::now();
+                                let local_env = crate::wan::detect_local_network_env();
+                                let changed = diag_hb.write().ok().and_then(|mut snap| {
+                                    apply_local_net_env(&mut snap, &local_env).then(|| snap.clone())
+                                });
+                                if let Some(snap) = changed {
+                                    if let Some(sess) = active_hb.current.lock().ok().and_then(|g| g.clone()) {
+                                        sess.set_host_diag_snapshot(snap);
+                                    }
+                                }
+                            }
+                            res = addr_watcher.updated() => {
+                                if res.is_ok() {
+                                    // Coalesce rapid interface / QAD / UPnP burst updates into a single HTTP register
+                                    tokio::time::sleep(Duration::from_millis(250)).await;
+                                    let current = local_v4s();
+                                    if !current.is_empty() && !current.iter().any(|ip| previous_v4s.contains(ip)) {
+                                        network_switched = true;
+                                        next_probe = Instant::now() + Duration::from_millis(500);
+                                    }
+                                    previous_v4s = current;
+                                    let local_env = crate::wan::detect_local_network_env();
+                                    let changed = diag_hb.write().ok().and_then(|mut snap| {
+                                        apply_local_net_env(&mut snap, &local_env).then(|| snap.clone())
+                                    });
+                                    if let Some(snap) = changed {
+                                        if let Some(sess) = active_hb.current.lock().ok().and_then(|g| g.clone()) {
+                                            sess.set_host_diag_snapshot(snap);
+                                        }
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                            _ = tokio::time::sleep_until(next_probe.into()) => {}
+                            _ = tokio::time::sleep_until(next_heartbeat_at.into()) => {}
+                        }
                     }
                 });
+
+                // Accept incoming WAN Iroh P2P / Relay connections on the shared endpoint.
+                // Uses level-triggered `stop_rx` so stopping Host exits cleanly without closing
+                // the shared endpoint when outbound client sessions are still active, and rotates
+                // cleanly in-place when relay credentials change and no client session is active.
+                let mut want_rotate = false;
+                loop {
+                    if *stop_rx.borrow() || !host_running.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if pending_relay_rotation && !active_session_wan.has_active() {
+                        let want_key = RelayBindKey::from_wan(&identity_arc_wan.lock().unwrap().wan_config);
+                        if shared_iroh_wan.current_relay_key().as_ref() != Some(&want_key) {
+                            want_rotate = true;
+                            break;
+                        }
+                        pending_relay_rotation = false;
+                    }
+                    let incoming_opt = tokio::select! {
+                        biased;
+                        changed = stop_rx.changed() => {
+                            if changed.is_err() || *stop_rx.borrow() {
+                                break;
+                            }
+                            continue;
+                        }
+                        rot = relay_rot_rx.changed() => {
+                            if rot.is_ok() {
+                                let want_key = RelayBindKey::from_wan(&identity_arc_wan.lock().unwrap().wan_config);
+                                if shared_iroh_wan.current_relay_key().as_ref() != Some(&want_key) {
+                                    if !active_session_wan.has_active() {
+                                        want_rotate = true;
+                                        break;
+                                    }
+                                    pending_relay_rotation = true;
+                                }
+                            }
+                            continue;
+                        }
+                        _ = active_session_wan.ended_notify.notified(), if pending_relay_rotation => {
+                            if !active_session_wan.has_active() {
+                                let want_key = RelayBindKey::from_wan(&identity_arc_wan.lock().unwrap().wan_config);
+                                if shared_iroh_wan.current_relay_key().as_ref() != Some(&want_key) {
+                                    want_rotate = true;
+                                    break;
+                                }
+                                pending_relay_rotation = false;
+                            }
+                            continue;
+                        }
+                        inc = iroh_ep.accept() => inc,
+                    };
+                    let Some(incoming) = incoming_opt else {
+                        break;
+                    };
+                    if *stop_rx.borrow() || !host_running.load(Ordering::SeqCst) {
+                        incoming.refuse();
+                        break;
+                    }
+                    if modes.is_some() {
+                        use iroh::endpoint::{IncomingAddr, LocalTransportAddr};
+                        let from_tailnet = matches!(incoming.remote_addr(), IncomingAddr::Ip(addr) if is_tailscale_ip(addr.ip()));
+                        let into_tailnet = matches!(incoming.local_addr(), LocalTransportAddr::Ip(Some(ip)) if is_tailscale_ip(ip));
+                        if from_tailnet || into_tailnet {
+                            incoming.refuse();
+                            continue;
+                        }
+                    }
+                    let Ok(permit) = Arc::clone(&wan_handshake_sem).try_acquire_owned() else {
+                        incoming.refuse();
+                        continue;
+                    };
+                    let identity_arc = Arc::clone(&identity_arc_wan);
+                    let active_session = Arc::clone(&active_session_wan);
+                    let audio_cb = Arc::clone(&audio_cb_wan);
+                    let host_diag_slot = Arc::clone(&host_diag_wan);
+                    let host_running_task = Arc::clone(&host_running);
+                    let stop_rx_task = stop_rx.clone();
+                    let limiter = limiter_wan.clone();
+                    let pin = pin_wan.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let cur_id = identity_arc.lock().unwrap().clone();
+                        match tokio::time::timeout(
+                            HOST_HANDSHAKE_TIMEOUT,
+                            accept_iroh_incoming_handshake(incoming, &cur_id, Some(&pin), &limiter),
+                        )
+                        .await
+                        {
+                            Ok(Ok((session, mut channels, hello, verified_pk))) => {
+                                if *stop_rx_task.borrow() || !host_running_task.load(Ordering::SeqCst) {
+                                    session.close();
+                                    return;
+                                }
+                                if let Ok(g) = host_diag_slot.read() {
+                                    let mut snap = g.clone();
+                                    snap.host_name = cur_id.device_name.clone();
+                                    snap.host_os = std::env::consts::OS.to_string();
+                                    session.set_host_diag_snapshot(snap);
+                                }
+                                if let Some(pk) = verified_pk.filter(|_| !hello.diagnostic_only) {
+                                    if let Ok(mut guard) = identity_arc.lock() {
+                                        let _ = guard.trust_peer(TrustedPeer {
+                                            inbound_endpoint_id: pk.clone(),
+                                            device_id: hello.device_id.clone(),
+                                            device_name: hello.device_name.clone(),
+                                            cert_fingerprint: String::new(),
+                                            endpoint_id: pk,
+                                            device_code: String::new(),
+                                            last_relay_url: String::new(),
+                                            last_ticket: String::new(),
+                                            last_connected_ms: now_epoch_ms(),
+                                            last_tailscale_ip: String::new(),
+                                            last_lan_ip: String::new(),
+                                        });
+                                    }
+                                }
+                                if hello.diagnostic_only {
+                                    let _ = tokio::time::timeout(Duration::from_secs(16), async {
+                                        while channels.control_rx.recv().await.is_some() {}
+                                    })
+                                    .await;
+                                    session.close();
+                                    return;
+                                }
+                                let link = session.link_telemetry();
+                                let conn_msg = format!(
+                                    "client connected: {} ({}, {}ms)",
+                                    hello.device_name,
+                                    link.mode.as_str(),
+                                    link.rtt_ms
+                                );
+                                attach_session_callbacks(
+                                    session,
+                                    channels,
+                                    active_session,
+                                    audio_cb,
+                                    on_control,
+                                    on_video,
+                                    on_status,
+                                    ctx,
+                                    &conn_msg,
+                                    "client disconnected",
+                                    None,
+                                );
+                            }
+                            Ok(Err(crate::error::OpenUUError::PreHandshakeClosed(_))) => {}
+                            Ok(Err(e)) => {
+                                let msg = format!("{e}");
+                                if !msg.contains("closed")
+                                    && !*stop_rx_task.borrow()
+                                    && host_running_task.load(Ordering::SeqCst)
+                                {
+                                    emit_status(on_status, ctx, &format!("wan accept error: {e}"));
+                                }
+                            }
+                            Err(_) => {}
+                        }
+                    });
+                }
+
+                let _ = gen_stop_tx.send(true);
+                if *stop_rx.borrow() || !host_running.load(Ordering::SeqCst) {
+                    break;
+                }
+                if want_rotate {
+                    pending_relay_rotation = false;
+                    need_relay_rotate_now = true;
+                    continue;
+                }
+                // Unexpected `accept()` close while host is still running: self-heal with bounded backoff.
+                tokio::select! {
+                    _ = stop_rx.changed() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(restart_backoff_ms)) => {
+                        restart_backoff_ms = (restart_backoff_ms * 2).min(5_000);
+                    }
+                }
             }
         });
     }
@@ -5368,6 +5618,7 @@ pub unsafe extern "C" fn openuu_disconnect(rt: *mut OpenUURuntime) {
             session.close();
         }
     }
+    rt.active_session.ended_notify.notify_waiters();
 }
 
 #[no_mangle]
@@ -6530,6 +6781,7 @@ pub unsafe extern "C" fn openuu_stop_host(rt: *mut OpenUURuntime) {
             session.close();
         }
     }
+    rt.active_session.ended_notify.notify_waiters();
     if let Ok(mut ep_guard) = rt.host_endpoint.lock() {
         if let Some(ep) = ep_guard.take() {
             ep.close(0u32.into(), b"host stopped");
@@ -6547,9 +6799,6 @@ pub unsafe extern "C" fn openuu_stop_host(rt: *mut OpenUURuntime) {
     }
     if let Ok(mut disc_guard) = rt.discovery.lock() {
         *disc_guard = None;
-    }
-    if let Ok(mut cb_guard) = rt.host_control_cb.lock() {
-        *cb_guard = None;
     }
 }
 
@@ -6607,13 +6856,7 @@ pub unsafe extern "C" fn openuu_send_video_frame(
         height,
         payload,
     };
-    let rc = session.submit_video_frame_realtime(&frame);
-    if rc == 1 && session.should_signal_congestion(window_id) {
-        if let Some((cb, cb_ctx)) = rt.host_control_cb.lock().ok().and_then(|g| *g) {
-            emit_control_json(Some(cb), cb_ctx, &ControlEventJson::CongestionHint { window_id });
-        }
-    }
-    rc
+    session.submit_video_frame_realtime(&frame)
 }
 
 #[no_mangle]
@@ -10190,6 +10433,210 @@ mod tests {
             assert!(s.contains("\"error\""));
             let rc = openuu_check_network_endpoints(bad_req.as_ptr());
             assert!(rc == -3 || rc != -99);
+        }
+    }
+
+    #[test]
+    fn running_host_rotates_relay_in_place_and_defers_during_active_session() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _guard = FFI_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let rt_tokio = shared_tokio_runtime().expect("shared tokio runtime");
+
+        let unregister_count = Arc::new(AtomicUsize::new(0));
+        let register_count = Arc::new(AtomicUsize::new(0));
+        let unreg_c = Arc::clone(&unregister_count);
+        let reg_c = Arc::clone(&register_count);
+
+        let coord_addr = rt_tokio.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let unreg_c = Arc::clone(&unreg_c);
+                    let reg_c = Arc::clone(&reg_c);
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 8192];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let first_line = req.lines().next().unwrap_or("");
+                        let body = if first_line.contains("/v1/unregister") {
+                            unreg_c.fetch_add(1, Ordering::SeqCst);
+                            r#"{"ok":true,"offline":true}"#
+                        } else if first_line.contains("/v1/register") {
+                            reg_c.fetch_add(1, Ordering::SeqCst);
+                            r#"{"ok":true,"assigned_code":"","message":"ok"}"#
+                        } else {
+                            r#"{"ok":true,"offers":[]}"#
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+            addr
+        });
+
+        let dir_h = tempfile::tempdir().unwrap();
+        let dir_c = tempfile::tempdir().unwrap();
+        let c_h_name = CString::new("RotateHost").unwrap();
+        let c_c_name = CString::new("RotateClient").unwrap();
+        let c_h_dir = CString::new(dir_h.path().to_str().unwrap()).unwrap();
+        let c_c_dir = CString::new(dir_c.path().to_str().unwrap()).unwrap();
+
+        unsafe {
+            let host_rt = openuu_runtime_create_with_dir(c_h_name.as_ptr(), c_h_dir.as_ptr());
+            let client_rt = openuu_runtime_create_with_dir(c_c_name.as_ptr(), c_c_dir.as_ptr());
+            assert!(!host_rt.is_null() && !client_rt.is_null());
+
+            {
+                let mut guard = (*host_rt).identity.lock().unwrap();
+                guard.wan_config.coord_url = format!("http://{coord_addr}");
+                guard.wan_config.allow_insecure_tls = true;
+            }
+            let auth_a = CString::new(
+                r#"{"relay_url":"https://relay-a.invalid","relay_auth_token":"tok-a","relay_profile":"pro","direct_domains":["invalid"]}"#,
+            )
+            .unwrap();
+            assert_eq!(openuu_set_runtime_relay_auth_json(host_rt, auth_a.as_ptr()), 0);
+            let mut pin_buf = [0 as c_char; 16];
+            let port = openuu_start_host_with_modes(
+                host_rt,
+                0,
+                true,
+                false,
+                pin_buf.as_mut_ptr(),
+                pin_buf.len(),
+                None,
+                None,
+                None,
+                std::ptr::null_mut(),
+            );
+            assert!(port > 0);
+            let pin = CStr::from_ptr(pin_buf.as_ptr()).to_str().unwrap().to_string();
+            let pin_c = CString::new(pin).unwrap();
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if (*host_rt)
+                    .shared_iroh
+                    .current_relay_key()
+                    .is_some_and(|k| k.relay_url == "https://relay-a.invalid")
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert_eq!(
+                (*host_rt)
+                    .shared_iroh
+                    .current_relay_key()
+                    .map(|k| k.relay_url),
+                Some("https://relay-a.invalid".to_string())
+            );
+
+            // 1. Idle host rotates relay endpoint in-place with ZERO unregister calls.
+            let auth_b = CString::new(
+                r#"{"relay_url":"https://relay-b.invalid","relay_auth_token":"tok-b","relay_profile":"pro"}"#,
+            )
+            .unwrap();
+            assert_eq!(openuu_set_runtime_relay_auth_json(host_rt, auth_b.as_ptr()), 0);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if (*host_rt)
+                    .shared_iroh
+                    .current_relay_key()
+                    .is_some_and(|k| k.relay_url == "https://relay-b.invalid" && k.relay_auth_token == "tok-b")
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert_eq!(
+                (*host_rt)
+                    .shared_iroh
+                    .current_relay_key()
+                    .map(|k| (k.relay_url, k.relay_auth_token)),
+                Some(("https://relay-b.invalid".to_string(), "tok-b".to_string()))
+            );
+            assert!((*host_rt).host_running.load(Ordering::SeqCst));
+            assert_eq!(unregister_count.load(Ordering::SeqCst), 0);
+
+            // 2. Connect a client session over loopback LAN.
+            let addr_c = CString::new("127.0.0.1").unwrap();
+            assert_eq!(
+                openuu_connect_client(
+                    client_rt,
+                    addr_c.as_ptr(),
+                    port,
+                    pin_c.as_ptr(),
+                    None,
+                    None,
+                    None,
+                    std::ptr::null_mut(),
+                ),
+                0
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if (*host_rt).active_session.has_active() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert!((*host_rt).active_session.has_active(), "host should have active session");
+
+            // 3. Updating relay auth during an active session must DEFER rotation.
+            let auth_c = CString::new(
+                r#"{"relay_url":"https://relay-c.invalid","relay_auth_token":"tok-c","relay_profile":"pro"}"#,
+            )
+            .unwrap();
+            assert_eq!(openuu_set_runtime_relay_auth_json(host_rt, auth_c.as_ptr()), 0);
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(
+                (*host_rt)
+                    .shared_iroh
+                    .current_relay_key()
+                    .map(|k| k.relay_url),
+                Some("https://relay-b.invalid".to_string()),
+                "rotation must defer while a client session is active"
+            );
+            assert!((*host_rt).active_session.has_active());
+
+            // 4. Destroying client runtime directly (without openuu_disconnect) must close active session,
+            //    and host must immediately apply the deferred relay rotation with ZERO unregisters!
+            openuu_runtime_destroy(client_rt);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if !(*host_rt).active_session.has_active()
+                    && (*host_rt)
+                        .shared_iroh
+                        .current_relay_key()
+                        .is_some_and(|k| k.relay_url == "https://relay-c.invalid" && k.relay_auth_token == "tok-c")
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert!(!(*host_rt).active_session.has_active(), "runtime_destroy must close active session");
+            assert_eq!(
+                (*host_rt)
+                    .shared_iroh
+                    .current_relay_key()
+                    .map(|k| (k.relay_url, k.relay_auth_token)),
+                Some(("https://relay-c.invalid".to_string(), "tok-c".to_string())),
+                "deferred relay rotation must apply once active session ends"
+            );
+            assert_eq!(unregister_count.load(Ordering::SeqCst), 0);
+
+            openuu_stop_host(host_rt);
+            openuu_runtime_destroy(host_rt);
         }
     }
 }

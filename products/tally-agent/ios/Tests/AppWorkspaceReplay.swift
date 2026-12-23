@@ -64,6 +64,14 @@ enum AppWorkspaceReplay {
         precondition(requested.find(in: [visible, dialog, unrelated], apps: apps) == nil)
         precondition(requested.find(in: [visible, target], apps: apps) == target)
         let legacy = RemoteWindowTarget(bundleID: apps[0].bundle_id, windowID: 0)
+        precondition(requested.canResume && requested.retryID(in: apps) == 4)
+        precondition(!legacy.canResume && legacy.retryID(in: apps) == nil)
+        precondition(!RemoteWindowTarget(bundleID: "", windowID: 4).canResume)
+        precondition(RemoteWindowTarget(bundleID: "com.other", windowID: 4).retryID(in: apps) == nil)
+        let desktop = DingPinLinkConstants.fullDesktopWindowID
+        precondition(!RemoteWindowTarget(bundleID: "com.test.Work", windowID: desktop).canResume)
+        precondition(RemoteWindowTarget(bundleID: DingPinLinkConstants.fullDesktopBundleID,
+                                        windowID: desktop).retryID(in: []) == desktop)
         precondition(legacy.find(in: [WindowTopologyItem(window_id: 9), WindowTopologyItem(window_id: 5)], apps: apps)?.id == 5)
         let image = AppWindowPreview(requestId: "current", bundleId: "com.test.Work", imageBase64: "AA==", windowId: 4, pid: 2)
         precondition(image.matches(request: "current", app: apps[0]))

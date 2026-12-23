@@ -14,7 +14,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{debug, warn};
 
 use crate::error::{OpenUUError, Result};
@@ -226,6 +226,8 @@ impl SessionBackend {
                 let stats = c.stats();
                 Some(PathSample {
                     path: VideoPath::Direct(c.stable_id()),
+                    rtt: c.rtt(),
+                    lan: self.link_telemetry().mode == LinkMode::Lan,
                     sent: stats.udp_tx.bytes,
                     lost: stats.path.lost_bytes,
                     estimate_bps: None,
@@ -237,6 +239,8 @@ impl SessionBackend {
                 let stats = path.stats();
                 Some(PathSample {
                     path: VideoPath::Iroh(path.id()),
+                    rtt: path.rtt(),
+                    lan: self.link_telemetry().mode == LinkMode::Lan,
                     sent: stats.sent_bytes,
                     lost: stats.lost_bytes,
                     estimate_bps: stats.bandwidth_estimate,
@@ -760,12 +764,29 @@ fn keyframe_request(window_id: u32) -> pb::ControlEnvelope {
     }
 }
 
+// Dropping a window's only sender invalidates its queue, local writer batch,
+// in-flight write and feedback, even when the next capture reuses the same ID.
+type WindowLifetime = watch::Receiver<()>;
+struct QueuedVideo {
+    bytes: Bytes,
+    lifetime: WindowLifetime,
+    queued_at: Instant,
+}
+
+#[derive(Default)]
+struct DeliverySample {
+    writes: u32,
+    queue_us: u64,
+}
+
 // The writer drains overflow IDRs together with the channel, under the same lock
 // as submission. No detached send can overtake a newer IDR or outlive a session.
 #[derive(Default)]
 struct VideoAdmission {
     pacer: VideoPacer,
-    pending: HashMap<u32, Bytes>,
+    pending: HashMap<u32, QueuedVideo>,
+    windows: HashMap<u32, watch::Sender<()>>,
+    delivery: HashMap<u32, DeliverySample>,
     broken: HashSet<u32>,
     reset: HashSet<u32>,
     last_hint: HashMap<u32, Instant>,
@@ -775,11 +796,39 @@ impl VideoAdmission {
     const MAX_PENDING_WINDOWS: usize = 12;
     const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024 + VIDEO_HEADER_LEN;
 
-    fn submit(&mut self, tx: &mpsc::Sender<Bytes>, frame: &VideoFrame) -> i32 {
+    fn queue_frame(&mut self, frame: &VideoFrame) -> QueuedVideo {
+        QueuedVideo {
+            bytes: frame.encode_frame(),
+            lifetime: self.windows.entry(frame.window_id).or_insert_with(|| watch::channel(()).0).subscribe(),
+            queued_at: Instant::now(),
+        }
+    }
+
+    fn delivered(&mut self, id: u32, lifetime: &WindowLifetime, delay: Duration) {
+        if lifetime.has_changed().is_err() { return; }
+        let sample = self.delivery.entry(id).or_default();
+        sample.writes += 1;
+        sample.queue_us += delay.as_micros() as u64;
+    }
+
+    fn stop(&mut self, id: u32) {
+        if id == 0 {
+            *self = Self::default();
+        } else {
+            self.windows.remove(&id);
+            self.delivery.remove(&id);
+            self.pending.remove(&id);
+            self.broken.remove(&id);
+            self.reset.remove(&id);
+            self.last_hint.remove(&id);
+        }
+    }
+
+    fn submit(&mut self, tx: &mpsc::Sender<QueuedVideo>, frame: &VideoFrame) -> i32 {
         let id = frame.window_id;
         if !frame.is_keyframe() {
             if self.broken.contains(&id) || self.pending.contains_key(&id) ||
-                tx.try_send(frame.encode_frame()).is_err()
+                tx.try_send(self.queue_frame(frame)).is_err()
             {
                 // Even if the pending IDR is delivered, a missing successor breaks its GOP.
                 self.broken.insert(id);
@@ -791,11 +840,11 @@ impl VideoAdmission {
         }
 
         self.pending.remove(&id);
-        match tx.try_send(frame.encode_frame()) {
+        match tx.try_send(self.queue_frame(frame)) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(bytes))
                 if self.pending.len() < Self::MAX_PENDING_WINDOWS
-                    && self.pending.values().map(Bytes::len).sum::<usize>() + bytes.len()
+                    && self.pending.values().map(|q| q.bytes.len()).sum::<usize>() + bytes.bytes.len()
                         <= Self::MAX_PENDING_BYTES =>
             {
                 // Membership itself blocks P-frames until the writer takes this IDR.
@@ -812,7 +861,7 @@ impl VideoAdmission {
         0
     }
 
-    fn collect_batch(&mut self, rx: &mut mpsc::Receiver<Bytes>, batch: &mut Vec<Bytes>) {
+    fn collect_batch(&mut self, rx: &mut mpsc::Receiver<QueuedVideo>, batch: &mut Vec<QueuedVideo>) {
         self.pacer.begin_batch(Instant::now());
         while batch.len() <= rx.max_capacity() {
             let Ok(next) = rx.try_recv() else { break };
@@ -842,7 +891,9 @@ pub struct PeerSession {
     webrtc_bridge: Arc<std::sync::RwLock<Option<WebRtcBridgeHandle>>>,
     control_in_tx: mpsc::Sender<(Bytes, ControlRoute)>,
     control_mailbox: Arc<ControlMailbox>,
-    video_in_tx: mpsc::Sender<Bytes>,
+    video_in_tx: mpsc::Sender<QueuedVideo>,
+    congestion_tx: mpsc::Sender<(u32, WindowLifetime)>,
+    video_stopped: Arc<tokio::sync::Notify>,
     audio_in_tx: mpsc::Sender<Bytes>,
     video_admission: Arc<std::sync::Mutex<VideoAdmission>>,
     host_diag: Arc<std::sync::RwLock<HostDiagSnapshot>>,
@@ -1344,7 +1395,7 @@ impl PeerSession {
 
     /// Enqueue a hardware-encoded video frame in strict FIFO order on the caller thread (zero task-spawn race).
     pub fn try_send_video_frame(&self, frame: &VideoFrame) -> Result<()> {
-        let encoded = frame.encode_frame();
+        let encoded = self.video_admission.lock().unwrap().queue_frame(frame);
         self.video_in_tx
             .try_send(encoded)
             .map_err(|_| OpenUUError::Protocol("video send queue full or closed".into()))
@@ -1352,7 +1403,16 @@ impl PeerSession {
 
     /// Zero means accepted, one means the encoder must restart from a fresh IDR.
     pub fn submit_video_frame_realtime(&self, frame: &VideoFrame) -> i32 {
-        self.video_admission.lock().unwrap().submit(&self.video_in_tx, frame)
+        let mut state = self.video_admission.lock().unwrap();
+        let rc = state.submit(&self.video_in_tx, frame);
+        let id = frame.window_id;
+        if rc == 1 && state.should_hint(id) {
+            let window = state.windows.entry(id).or_insert_with(|| watch::channel(()).0);
+            if self.congestion_tx.try_send((id, window.subscribe())).is_err() {
+                state.last_hint.remove(&id);
+            }
+        }
+        rc
     }
 
     pub(crate) fn video_encode_budget(&self, id: u32) -> (bool, u32) {
@@ -1363,25 +1423,25 @@ impl PeerSession {
         (defer && !state.broken.contains(&id), cap)
     }
 
-    pub(crate) fn should_signal_congestion(&self, id: u32) -> bool {
-        self.video_admission.lock().unwrap().should_hint(id)
+    pub(crate) fn video_active(&self) -> bool {
+        !self.video_admission.lock().unwrap().delivery.is_empty()
+    }
+
+    pub(crate) fn take_video_delivery(&self, elapsed: Duration) -> Vec<(u32, u32, u32)> {
+        self.video_admission.lock().unwrap().delivery.drain().map(|(id, sample)| {
+            let fps = (sample.writes as f64 / elapsed.as_secs_f64()).round() as u32;
+            (id, fps, (sample.queue_us / 1000 / u64::from(sample.writes)) as u32)
+        }).collect()
     }
 
     pub(crate) fn stop_video_window(&self, id: u32) {
-        let mut state = self.video_admission.lock().unwrap();
-        if id == 0 {
-            *state = VideoAdmission::default();
-        } else {
-            state.pending.remove(&id);
-            state.broken.remove(&id);
-            state.reset.remove(&id);
-            state.last_hint.remove(&id);
-        }
+        self.video_admission.lock().unwrap().stop(id);
+        self.video_stopped.notify_one();
     }
 
     /// Send a hardware-encoded video frame over the dedicated unidirectional Video Stream.
     pub async fn send_video_frame(&self, frame: &VideoFrame) -> Result<()> {
-        let encoded = frame.encode_frame();
+        let encoded = self.video_admission.lock().unwrap().queue_frame(frame);
         self.video_in_tx
             .send(encoded)
             .await
@@ -1495,6 +1555,7 @@ impl PeerSession {
 }
 
 pub struct IncomingChannels {
+    pub(crate) congestion_rx: mpsc::Receiver<(u32, WindowLifetime)>,
     pub control_rx: mpsc::Receiver<pb::ControlEnvelope>,
     pub video_rx: mpsc::Receiver<VideoFrame>,
     pub audio_rx: mpsc::Receiver<AudioFrame>,
@@ -2407,7 +2468,10 @@ fn spawn_session_loops(
     let (vid_out_tx, vid_out_rx) = mpsc::channel::<VideoFrame>(48);
     let (aud_out_tx, aud_out_rx) = mpsc::channel::<AudioFrame>(96);
     let (ctrl_in_tx, mut ctrl_in_rx) = mpsc::channel::<(Bytes, ControlRoute)>(512);
-    let (vid_in_tx, mut vid_in_rx) = mpsc::channel::<Bytes>(12);
+    let (vid_in_tx, mut vid_in_rx) = mpsc::channel::<QueuedVideo>(12);
+    let (congestion_tx, congestion_rx) = mpsc::channel(32);
+    let video_stopped = Arc::new(tokio::sync::Notify::new());
+    let stopped = video_stopped.clone();
     let (aud_in_tx, mut aud_in_rx) = mpsc::channel::<Bytes>(96);
     let video_admission = Arc::new(std::sync::Mutex::new(VideoAdmission::default()));
     let direct_quic: Arc<std::sync::RwLock<Option<crate::holepunch::DirectQuicUpgradeHandle>>> =
@@ -2536,6 +2600,7 @@ fn spawn_session_loops(
 
     // Control stream writer: prefers Direct QUIC upgrade -> WebRTC P2P -> Base QUIC/Iroh
     control_tx.set_priority(10);
+    let backend_ctrl_tx = backend.clone();
     let control_mailbox = Arc::new(ControlMailbox::default());
     let mailbox = Arc::clone(&control_mailbox);
     let direct_for_ctrl_tx = Arc::clone(&direct_quic);
@@ -2576,6 +2641,7 @@ fn spawn_session_loops(
                 }
             }
             if control_tx.write_all(&framed).await.is_err() {
+                backend_ctrl_tx.close(0, b"control tx write failed");
                 break;
             }
         }
@@ -2584,6 +2650,7 @@ fn spawn_session_loops(
     // Video stream writer: prefers Direct QUIC upgrade -> WebRTC P2P -> Base QUIC/Iroh per-window streams
     let backend_video_tx = backend.clone();
     let admission_writer = Arc::clone(&video_admission);
+    let mut video_lan = backend.link_telemetry().mode == LinkMode::Lan;
     let direct_for_video_tx = Arc::clone(&direct_quic);
     let bridge_for_video_tx = Arc::clone(&webrtc_bridge);
     let hold_for_video_tx = Arc::clone(&webrtc_hold_until);
@@ -2615,7 +2682,8 @@ fn spawn_session_loops(
                     .ok()
                     .is_some_and(|g| g.as_ref().is_some_and(|h| h.is_media_ready()))
         };
-        let mut batch: Vec<Bytes> = Vec::with_capacity(16);
+        let mut batch: Vec<QueuedVideo> = Vec::with_capacity(16);
+        let mut lifetimes = HashMap::<u32, WindowLifetime>::new();
         loop {
             // ICE can finish (or time out) while a shared window is static.
             // Ask for a fresh IDR for every skipped window on either path.
@@ -2627,6 +2695,19 @@ fn spawn_session_loops(
                 held.retain(|&window_id| tx.try_send(keyframe_request(window_id)).is_err());
             }
             let first = tokio::select! {
+                biased;
+                _ = stopped.notified() => {
+                    lifetimes.retain(|id, token| {
+                        if token.has_changed().is_ok() { return true; }
+                        if let Some(mut stream) = video_streams.remove(id) { stream.reset_zero(); }
+                        stalled_windows.remove(id);
+                        held.remove(id);
+                        awaiting_webrtc_idr.remove(id);
+                        last_kf_req.remove(id);
+                        false
+                    });
+                    continue;
+                }
                 frame = vid_in_rx.recv() => match frame {
                     Some(frame) => frame,
                     None => break,
@@ -2640,7 +2721,9 @@ fn spawn_session_loops(
             let mut reset_windows: std::collections::HashSet<u32> =
                 std::collections::HashSet::new();
             for i in 0..len {
-                let frame_bytes = &batch[i];
+                let mut lifetime = batch[i].lifetime.clone();
+                if lifetime.has_changed().is_err() { continue; }
+                let frame_bytes = &batch[i].bytes;
                 if frame_bytes.len() < 7 {
                     continue;
                 }
@@ -2651,10 +2734,20 @@ fn spawn_session_loops(
                     frame_bytes[5],
                     frame_bytes[6],
                 ]);
+                if lifetimes.get(&win_id).is_some_and(|t| !t.same_channel(&lifetime)) {
+                    if let Some(mut old) = video_streams.remove(&win_id) { old.reset_zero(); }
+                    stalled_windows.remove(&win_id);
+                    held.remove(&win_id);
+                    awaiting_webrtc_idr.remove(&win_id);
+                    last_kf_req.remove(&win_id);
+                }
+                lifetimes.insert(win_id, lifetime.clone());
                 let win_slice = &frame_bytes[3..7];
                 if i + 1 < len {
                     let superseded_by_idr = batch[(i + 1)..].iter().any(|later| {
-                        later.len() >= 7 && (later[1] & 0x01) != 0 && &later[3..7] == win_slice
+                        let data = &later.bytes;
+                        later.lifetime.same_channel(&lifetime) && data.len() >= 7
+                            && (data[1] & 0x01) != 0 && &data[3..7] == win_slice
                     });
                     if superseded_by_idr {
                         reset_windows.insert(win_id);
@@ -2673,14 +2766,17 @@ fn spawn_session_loops(
                 let now = Instant::now();
                 // WebRTC media need not travel over the QUIC signaling path.
                 if !is_web_host_peer && (now >= next_sample || active_direct_id != direct_video_id) {
-                    next_sample = now + Duration::from_secs(1);
                     let sample = match &active_direct {
                         Some(handle) => SessionBackend::Quinn(handle.connection().clone()).video_path_sample(),
                         None => backend_video_tx.video_path_sample(),
                     };
                     if let Some(sample) = sample {
+                        video_lan = sample.lan;
                         admission_writer.lock().unwrap().pacer.sample(now, sample);
                     }
+                }
+                if now >= next_sample || active_direct_id != direct_video_id {
+                    next_sample = now + Duration::from_millis(if video_lan { 250 } else { 1000 });
                 }
                 if active_direct_id != direct_video_id {
                     // Changing routes invalidates every window's stream, including
@@ -2696,6 +2792,7 @@ fn spawn_session_loops(
                         let _ = tx.try_send(keyframe_request(0));
                     }
                 }
+                let queue_delay = batch[i].queued_at.elapsed();
                 if is_idr {
                     stalled_windows.remove(&win_id);
                 } else if stalled_windows.contains(&win_id) {
@@ -2723,6 +2820,7 @@ fn spawn_session_loops(
                         .and_then(|g| g.as_ref().map(|h| h.try_send_media(DC_KIND_VIDEO, frame_bytes.clone())))
                         .unwrap_or(false);
                     if sent_webrtc {
+                        admission_writer.lock().unwrap().delivered(win_id, &lifetime, queue_delay);
                         continue;
                     }
                 }
@@ -2741,7 +2839,11 @@ fn spawn_session_loops(
                 // Opening a stream and sending its header can stall too. Bound the
                 // whole write tightly (220ms for delta, 900ms for IDR) so a momentary Wi-Fi spike
                 // triggers fast stream reset + keyframe recovery instead of queueing half a second of lag.
-                let write_timeout = Duration::from_millis(if is_idr { 900 } else { 220 });
+                let write_timeout = if video_lan && !is_idr {
+                    Duration::from_millis(90).saturating_sub(batch[i].queued_at.elapsed())
+                } else {
+                    Duration::from_millis(if is_idr { 900 } else { 220 })
+                };
                 let write = async {
                     use std::collections::hash_map::Entry;
                     let stream = match video_streams.entry(win_id) {
@@ -2758,14 +2860,20 @@ fn spawn_session_loops(
                     };
                     stream.write_all(frame_bytes).await
                 };
-                let result = tokio::time::timeout(write_timeout, write).await;
-                if matches!(result, Ok(Ok(()))) {
+                let result = tokio::select! {
+                    biased;
+                    _ = lifetime.changed() => continue,
+                    _ = std::future::ready(()), if write_timeout.is_zero() => None,
+                    result = tokio::time::timeout(write_timeout, write) => result.ok(),
+                };
+                if matches!(result, Some(Ok(()))) {
+                    admission_writer.lock().unwrap().delivered(win_id, &lifetime, queue_delay);
                     continue;
                 }
                 if let Some(handle) = &active_direct {
                     // Give an isolated late delta frame a chance to recover on the
                     // same link. If even the recovery IDR stalls, resume on Iroh.
-                    if result.is_ok() || is_idr {
+                    if result.is_some() || is_idr {
                         handle.mark_dead();
                     }
                 }
@@ -2775,6 +2883,7 @@ fn spawn_session_loops(
                 stalled_windows.insert(win_id);
                 {
                     let mut state = admission_writer.lock().unwrap();
+                    if lifetime.has_changed().is_err() { continue; }
                     if !state.pending.contains_key(&win_id) {
                         state.broken.insert(win_id);
                     }
@@ -3108,6 +3217,8 @@ fn spawn_session_loops(
         control_in_tx: ctrl_in_tx,
         control_mailbox,
         video_in_tx: vid_in_tx,
+        congestion_tx,
+        video_stopped,
         audio_in_tx: aud_in_tx,
         video_admission,
         host_diag,
@@ -3121,6 +3232,7 @@ fn spawn_session_loops(
         session,
         IncomingChannels {
             control_rx: ctrl_out_rx,
+            congestion_rx,
             video_rx: vid_out_rx,
             audio_rx: aud_out_rx,
         },
@@ -3506,19 +3618,42 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn stopping_capture_cancels_only_the_old_generation() {
+        let mut state = VideoAdmission::default();
+        let (tx, mut rx) = mpsc::channel(1);
+        for i in 0..50 {
+            assert_eq!(state.submit(&tx, &video(7, true, i)), 0);
+            let mut active = rx.recv().await.unwrap();
+            let sibling = state.queue_frame(&video(8, true, i));
+            assert_eq!(state.submit(&tx, &video(7, false, i)), 0);
+            assert_eq!(state.submit(&tx, &video(7, true, i + 1)), 0);
+            state.stop(7);
+            assert!(active.lifetime.changed().await.is_err());
+            assert!(rx.recv().await.unwrap().lifetime.has_changed().is_err());
+            assert!(state.pending.is_empty());
+            assert!(sibling.lifetime.has_changed().is_ok());
+            let next = state.queue_frame(&video(7, true, i + 2));
+            assert!(!next.lifetime.same_channel(&active.lifetime));
+            state.stop(0);
+            assert!(next.lifetime.has_changed().is_err());
+            assert!(sibling.lifetime.has_changed().is_err());
+        }
+    }
+
     #[test]
     fn video_admission_keeps_latest_idr_for_each_window() {
         let (tx, mut rx) = mpsc::channel(1);
         let mut state = VideoAdmission::default();
-        tx.try_send(Bytes::new()).unwrap();
+        tx.try_send(VideoAdmission::default().queue_frame(&video(0, true, 0))).unwrap();
         assert_eq!(state.submit(&tx, &video(1, true, 1)), 0);
         assert_eq!(state.submit(&tx, &video(2, true, 2)), 0);
         assert_eq!(state.submit(&tx, &video(1, true, 3)), 0);
         let mut batch = vec![rx.try_recv().unwrap()];
         state.collect_batch(&mut rx, &mut batch);
         assert_eq!(batch.len(), 3);
-        assert!(batch.contains(&video(1, true, 3).encode_frame()));
-        assert!(batch.contains(&video(2, true, 2).encode_frame()));
+        assert!(batch.iter().any(|q| q.bytes == video(1, true, 3).encode_frame()));
+        assert!(batch.iter().any(|q| q.bytes == video(2, true, 2).encode_frame()));
         assert_eq!(state.submit(&tx, &video(2, false, 4)), 0);
     }
 
@@ -3526,7 +3661,7 @@ mod tests {
     fn video_admission_requires_new_idr_after_gap_during_handoff() {
         let (tx, mut rx) = mpsc::channel(1);
         let mut state = VideoAdmission::default();
-        tx.try_send(Bytes::new()).unwrap();
+        tx.try_send(VideoAdmission::default().queue_frame(&video(0, true, 0))).unwrap();
         assert_eq!(state.submit(&tx, &video(1, true, 1)), 0);
         let mut batch = vec![rx.try_recv().unwrap()];
         assert_eq!(state.submit(&tx, &video(1, false, 2)), 1);
@@ -3536,14 +3671,14 @@ mod tests {
         assert!(!state.should_hint(1));
         assert!(state.should_hint(2));
         assert_eq!(state.submit(&tx, &video(1, true, 4)), 0);
-        assert_eq!(rx.try_recv().unwrap(), video(1, true, 4).encode_frame());
+        assert_eq!(rx.try_recv().unwrap().bytes, video(1, true, 4).encode_frame());
         assert_eq!(state.submit(&tx, &video(1, false, 5)), 0);
     }
 
     #[test]
     fn video_admission_reports_overflow_and_closed_channel() {
         let (tx, rx) = mpsc::channel(1);
-        tx.try_send(Bytes::new()).unwrap();
+        tx.try_send(VideoAdmission::default().queue_frame(&video(0, true, 0))).unwrap();
         let mut state = VideoAdmission::default();
         for id in 1..=VideoAdmission::MAX_PENDING_WINDOWS {
             assert_eq!(state.submit(&tx, &video(id as u32, true, 1)), 0);
@@ -3575,6 +3710,18 @@ mod tests {
 
         let (host_session, mut host_ch, hello) = host_task.await.unwrap();
         assert_eq!(hello.device_name, "Client-Mac");
+
+        // The FFI producer must only enqueue local feedback. No control packet
+        // on the wire, no reentrant callback, and no hint survives stop/reopen.
+        host_session.video_admission.lock().unwrap().broken.insert(7);
+        for _ in 0..2 {
+            assert_eq!(host_session.submit_video_frame_realtime(&video(7, false, 1)), 1);
+        }
+        let (id, token) = host_ch.congestion_rx.try_recv().unwrap();
+        assert_eq!(id, 7);
+        assert!(host_ch.congestion_rx.try_recv().is_err());
+        host_session.stop_video_window(7);
+        assert!(token.has_changed().is_err());
 
         let text_env = pb::ControlEnvelope {
             seq: 2,

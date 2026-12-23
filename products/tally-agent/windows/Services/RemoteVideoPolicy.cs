@@ -3,6 +3,89 @@ using System.Runtime.InteropServices;
 
 namespace DingPin.Windows.Services;
 
+// A transient drop must not oscillate the hardware encoder between 60 and 120 Hz.
+internal sealed class LanVideoBudget
+{
+    private int _level = 1;
+    private long? _improvingSince;
+    private long? _fastSince;
+
+    internal (int Fps, int Kbps) Update(uint rtt, bool congested, long now)
+    {
+        var next = rtt switch
+        {
+            <= 15 when !congested => 0,
+            < 35 when !congested => 1,
+            < 65 => 2,
+            <= 120 => 3,
+            _ => 4
+        };
+        _fastSince = next == 0 ? _fastSince ?? now : null;
+        if (next < _level)
+        {
+            _improvingSince ??= now;
+            if (now - _improvingSince.Value >= 3000)
+            {
+                // A single low RTT sample after a stall must not unlock 120 Hz.
+                var holdFast = next == 0 && now - _fastSince < 3000;
+                _level = holdFast ? 1 : next;
+                _improvingSince = holdFast ? _fastSince : null;
+            }
+        }
+        else
+        {
+            _level = next;
+            _improvingSince = null;
+        }
+        return _level switch
+        {
+            0 => (120, 12000),
+            1 => (60, 10000),
+            2 => (60, 5500),
+            3 => (45, 3600),
+            _ => (30, 2000)
+        };
+    }
+}
+
+// Count consecutive misses only. The cooldown avoids rebuilding a slow encoder every frame.
+internal struct HighRefreshGuard
+{
+    private int _misses;
+
+    internal bool ShouldBackOff(int fps, bool missedInterval)
+    {
+        _misses = fps > 60 && missedInterval ? _misses + 1 : 0;
+        if (_misses < 5) return false;
+        _misses = 0;
+        return true;
+    }
+}
+
+internal enum EncoderOutputAction { Continue, Rebuild, Failed }
+
+internal struct EncoderOutputWatchdog
+{
+    private long? _waitingSince;
+    private int _restarts;
+
+    internal void Started(long now) => _waitingSince = now;
+
+    internal EncoderOutputAction Observe(bool produced, bool hasPicture, long now)
+    {
+        if (produced)
+        {
+            _waitingSince = null;
+            _restarts = 0;
+            return EncoderOutputAction.Continue;
+        }
+        _waitingSince ??= now;
+        if (now - _waitingSince.Value < (hasPicture ? 500 : 2000)) return EncoderOutputAction.Continue;
+        _waitingSince = null;
+        return ++_restarts <= 2 ? EncoderOutputAction.Rebuild : EncoderOutputAction.Failed;
+    }
+}
+
 internal static class RemoteVideoPolicy
 {
     // Zero and omitted fields are both automatic, independently of the other limits.

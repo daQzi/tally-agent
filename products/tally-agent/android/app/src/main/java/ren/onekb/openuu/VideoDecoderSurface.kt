@@ -55,7 +55,8 @@ class VideoDecoderSurface(
         val data: ByteArray,
         val timestampUs: Long,
         val isIdr: Boolean,
-        val duplicate: Boolean
+        val duplicate: Boolean,
+        val queuedAtMs: Long = SystemClock.elapsedRealtime()
     )
 
     private val handlerThread = HandlerThread(
@@ -120,6 +121,40 @@ class VideoDecoderSurface(
         recoverLostReference()
     }
     private var firstFrameNotified: Boolean = false
+    private val latestOutput = LatestDecodedOutput()
+    private val renderWindow = RenderWindow()
+    private val submittedAt = LinkedHashMap<Long, Long>()
+    private var decodeMs = 0
+    private var skippedFrames = 0L
+    private var firstReleasePending = false
+    // A few vendors never report rendered callbacks. Uncover the live Surface
+    // after a bounded delay without counting a release as a rendered frame.
+    private val firstReleaseFallback = Runnable { notifyFirstPicture() }
+    private fun notifyFirstPicture() {
+        if (!firstReleasePending || firstFrameNotified || released.get() || surface?.isValid != true) return
+        firstReleasePending = false
+        handler.removeCallbacks(firstReleaseFallback)
+        firstFrameNotified = true
+        onFirstFrameRendered?.invoke(renderedGeneration)
+    }
+
+    private val presentLatest = Runnable {
+        val active = codec ?: return@Runnable
+        try {
+            latestOutput.drain { index, catchUp ->
+                if (catchUp) framePacer.reset()
+                if (surface?.isValid == true) {
+                    active.releaseOutputBuffer(index, framePacer.nextPresentationTimeNs(System.nanoTime()))
+                } else {
+                    active.releaseOutputBuffer(index, false)
+                }
+            }
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "Output surface lost during release", e)
+            stopAndReleaseCodec()
+            decoderFailed(configuredCodecType)
+        }
+    }
     private var lastQueuedPtsUs: Long = 0L
 
     // Live telemetry
@@ -272,6 +307,7 @@ class VideoDecoderSurface(
             actualDecodedHeight = 0
             firstFrameNotified = false
             totalDecodedFrames = 0L
+            skippedFrames = 0L
             lastQueuedPtsUs = 0L
             statsWindowStartMs = 0L
             statsFramesInWindow = 0
@@ -341,7 +377,9 @@ class VideoDecoderSurface(
         if (isIdr) {
             // A fresh IDR supersedes any older queued frames waiting for an input slot.
             pendingInputSlices.clear()
-        } else if (pendingInputSlices.size >= 8) {
+        } else if (pendingInputSlices.size >= MAX_PENDING_QUEUE_FRAMES ||
+            pendingInputSlices.firstOrNull()?.let { SystemClock.elapsedRealtime() - it.queuedAtMs > 65L } == true) {
+            pendingInputSlices.clear()
             // Input pipeline backed up: signal loss to request a clean IDR instead of queuing stale frames.
             return false
         }
@@ -368,6 +406,8 @@ class VideoDecoderSurface(
             val safePts = if (slice.timestampUs > lastQueuedPtsUs) slice.timestampUs else (lastQueuedPtsUs + 1_000L)
             val bufFlags = if (slice.isIdr) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
             activeCodec.queueInputBuffer(inIdx, 0, slice.data.size, safePts, bufFlags)
+            if (submittedAt.size >= 32) submittedAt.remove(submittedAt.keys.first())
+            submittedAt[safePts] = SystemClock.elapsedRealtime()
             lastQueuedPtsUs = safePts
             if (!slice.duplicate) outputDrain.queued(safePts, if (slice.isIdr) slice.data else null)
         }
@@ -485,7 +525,7 @@ class VideoDecoderSurface(
         }
 
         val activeCodec = codec ?: return
-        val nowMs = System.currentTimeMillis()
+        val nowMs = SystemClock.elapsedRealtime()
         if (statsWindowStartMs == 0L) {
             statsWindowStartMs = nowMs
         }
@@ -512,17 +552,28 @@ class VideoDecoderSurface(
         val isVideoFrame = (info.flags and (MediaCodec.BUFFER_FLAG_CODEC_CONFIG or MediaCodec.BUFFER_FLAG_END_OF_STREAM)) == 0
         val render = isVideoFrame && surface?.isValid == true
         if (render) {
-            // Bounded frame pacing spaces burst frames cleanly across VSync slots without accumulating latency.
-            val renderTs = if (isPopover) System.nanoTime() else framePacer.nextPresentationTimeNs(System.nanoTime())
-            activeCodec.releaseOutputBuffer(outIdx, renderTs)
+            submittedAt.remove(info.presentationTimeUs)?.let {
+                decodeMs = (SystemClock.elapsedRealtime() - it).coerceIn(0, 9999).toInt()
+            }
+            if (isPopover || !firstReleasePending && !firstFrameNotified) {
+                activeCodec.releaseOutputBuffer(outIdx, System.nanoTime())
+                if (!firstFrameNotified && !firstReleasePending) {
+                    firstReleasePending = true
+                    handler.postDelayed(firstReleaseFallback, 150L)
+                }
+            } else {
+                val old = latestOutput.offer(outIdx)
+                if (old >= 0) {
+                    activeCodec.releaseOutputBuffer(old, false)
+                    skippedFrames++
+                } else {
+                    handler.post(presentLatest)
+                }
+            }
             outputDrain.rendered(info.presentationTimeUs)
             hevcFailures = 0
             totalDecodedFrames++
             statsFramesInWindow++
-            if (!firstFrameNotified) {
-                firstFrameNotified = true
-                onFirstFrameRendered?.invoke(renderedGeneration)
-            }
             if (totalDecodedFrames == 1L || totalDecodedFrames == 5L || totalDecodedFrames % 50L == 0L) {
                 Log.i(TAG, "decoded_frames=$totalDecodedFrames actual=${actualDecodedWidth}x${actualDecodedHeight} nominal=${configuredWidth}x${configuredHeight} popover=$isPopover")
             }
@@ -549,7 +600,7 @@ class VideoDecoderSurface(
     private var reportedWidth = 0
     private var reportedHeight = 0
     private fun maybeEmitTelemetry(codecType: Int, width: Int, height: Int) {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         val elapsedMs = (now - statsWindowStartMs).coerceAtLeast(1L)
         if (elapsedMs >= 1000L) {
             currentFps = ((statsFramesInWindow * 1000.0) / elapsedMs).toInt()
@@ -566,7 +617,13 @@ class VideoDecoderSurface(
             onTelemetry(
                 VideoTelemetry(
                     codec = codecLabel,
-                    fps = if (currentFps > 0) currentFps else statsFramesInWindow,
+                    fps = renderWindow.fps,
+                    generation = renderedGeneration,
+                    decodeFps = currentFps,
+                    decodeMs = decodeMs,
+                    worstGapMs = renderWindow.worstGapMs,
+                    skippedFrames = skippedFrames,
+                    pendingFrames = pendingInputSlices.size + submittedAt.size,
                     bitrateMbps = currentBitrateMbps,
                     width = width,
                     height = height,
@@ -746,6 +803,13 @@ class VideoDecoderSurface(
                         mc = instantiateDecoder(byName)
                         mc.setCallback(buildAsyncCallback(nextToken), handler)
                         mc.configure(buildFormat(tryW, tryH, withLowLatency = lowLatency), targetSurface, null, 0)
+                        mc.setOnFrameRenderedListener({ source, ptsUs, nowNs ->
+                            if (activeCodecToken == nextToken && codec === source && !released.get() &&
+                                ptsUs != Long.MAX_VALUE && surface?.isValid == true) {
+                                renderWindow.record(nowNs)
+                                notifyFirstPicture()
+                            }
+                        }, handler)
                         activeCodecToken = nextToken
                         codec = mc
                         mc.start()
@@ -784,6 +848,13 @@ class VideoDecoderSurface(
 
     private fun stopAndReleaseCodec() {
         activeCodecToken += 1L
+        handler.removeCallbacks(presentLatest)
+        handler.removeCallbacks(firstReleaseFallback)
+        firstReleasePending = false
+        latestOutput.reset()
+        submittedAt.clear()
+        renderWindow.reset()
+        decodeMs = 0
         availableInputIndices.clear()
         pendingInputSlices.clear()
         framePacer.reset()

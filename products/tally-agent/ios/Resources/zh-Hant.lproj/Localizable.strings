@@ -475,6 +475,15 @@
 "ws.video_decoding" = "正在顯示首幀";
 "ws.video_recovering" = "電腦正在恢復畫面";
 "ws.video_failed" = "電腦擷取失敗，請重新開啟此視窗";
+"ws.retry_window" = "重試";
+"ws.remote_busy" = "電腦暫時無回應，請重試";
+"ws.window_timeout" = "等待視窗資訊逾時";
+"ws.picture_timeout" = "等待畫面逾時";
+"ws.stats_host" = "擷取 %d · 編碼 %d · 傳送 %d FPS";
+"ws.stats_delay" = "編碼 %d ms · 傳送排隊 %d ms";
+"ws.stats_display" = "解碼 %d FPS（%d ms）· 算繪 %d FPS";
+"ws.stats_queue" = "待解碼 %d · 略過 %d · 最大幀間隔 %d ms";
+"ws.stats_layer" = "提交顯示 %d FPS · 排隊 %d ms · 重新同步 %d 次";
 "ws.video_ready" = "畫面已顯示";
 "ws.waiting_keyframe" = "正在等待遠端視訊關鍵影格...";
 "ws.apps" = "應用程式監控";

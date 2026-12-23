@@ -631,8 +631,12 @@ public struct RemoteWorkspaceView: View {
                     ZStack {
                         Color(uiColor: .systemBackground)
                         VStack(spacing: 14) {
-                            if viewModel.videoStage != .failed { ProgressView() }
+                            if !viewModel.videoStage.isError { ProgressView() }
                             Text(l10n.t(viewModel.videoStage.labelKey)).font(.callout).foregroundStyle(palette.ink)
+                            if viewModel.videoStage.isError {
+                                Button(l10n.t("ws.retry_window")) { viewModel.retryRemoteWindow() }
+                                    .buttonStyle(.borderedProminent)
+                            }
                         }
                     }.frame(width: size.width, height: size.height).contentShape(Rectangle())
                 }
@@ -1400,6 +1404,12 @@ public struct RemoteWorkspaceView: View {
                 Section {
                     DisclosureGroup(l10n.t("ws.diagnostics"), isExpanded: $showDiagnosticsSection) {
                         Text(l10n.t(viewModel.videoStage.labelKey))
+                        if let stats = viewModel.hostVideoStats {
+                            Text(String(format: l10n.t("ws.stats_host"), stats.captureFps, stats.encodeFps, stats.writeFps))
+                            Text(String(format: l10n.t("ws.stats_delay"), stats.encodeMs, stats.queueMs))
+                        }
+                        let media = viewModel.videoTelemetry
+                        Text(String(format: l10n.t("ws.stats_layer"), media.fps, media.queueMs, media.resyncs))
                         Toggle(l10n.t("ws.toggle_hud"), isOn: $showDebugHUD)
                         Button(l10n.t("ws.action_keyframe")) {
                             viewModel.requestKeyframe()

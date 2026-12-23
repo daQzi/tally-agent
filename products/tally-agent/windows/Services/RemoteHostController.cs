@@ -56,10 +56,11 @@ public sealed partial class RemoteHostController : IDisposable
 
     private readonly Stopwatch _ptsClock = Stopwatch.StartNew();
 
-    private IntPtr _encoder = IntPtr.Zero;
-    private readonly object _encoderLock = new();
-    private int _encoderW;
-    private int _encoderH;
+    private LanVideoBudget _lanBudget = new();
+    private long _metricsStart;
+    private int _captured, _encoded;
+    private long _encodeTicks;
+    private long _highRefreshBlockedUntil;
     private uint _activeTargetWindowId;
     private string? _activeTargetBundleId;
     private string? _activeTargetName;
@@ -411,6 +412,7 @@ public sealed partial class RemoteHostController : IDisposable
                 _lockedOriginal = false;
                 _stableFps = false;
                 _lastEncodedPixels = 0;
+                lock (_rateLock) _lanBudget = new();
                 _linkMode = "lan";
                 _linkRttMs = 0;
                 _congestionStepDownLevel = 0;
@@ -434,9 +436,9 @@ public sealed partial class RemoteHostController : IDisposable
             {
                 IsClientConnected = false;
                 _remoteDevice = "";
+                StopStreamingLocked();
+                _mobileViewport.ScheduleDisconnectRestore();
             }
-            _mobileViewport.ScheduleDisconnectRestore();
-            StopStreaming();
             UpdateHostDiagState();
             if (IsPrivacyCurtainActive && _settings.Current.PrivacyLockOnExit)
             {
@@ -502,22 +504,27 @@ public sealed partial class RemoteHostController : IDisposable
                 {
                     var stopped = evt.WindowId.GetValueOrDefault();
                     if (stopped != 0 && _activeTargetWindowId != 0 && stopped != _activeTargetWindowId) break;
-                    _mobileViewport.RestoreAllNow();
                     StopStreamingLocked();
+                    _mobileViewport.ScheduleSessionRestore();
                     UpdateHostDiagState();
                 }
                 break;
 
             case "request_keyframe":
-                Interlocked.Exchange(ref _forceNextKeyframe, 1);
+                lock (_targetGate)
+                {
+                    if (_activeTargetWindowId == 0 || (evt.WindowId is > 0 && evt.WindowId != _activeTargetWindowId)) break;
+                    if (evt.WindowId.GetValueOrDefault() == 0) PushTopology(_activeTargetWindowId, _activeTargetBundleId);
+                    Interlocked.Exchange(ref _forceNextKeyframe, 1);
+                }
                 break;
 
             case "stream_quality":
                 _lockedOriginal = evt.QualityMode == 5;
                 _stableFps = evt.QualityMode == 6;
                 _highQuality = evt.QualityMode is 1 or 5;
-                _requestedFps = RemoteVideoPolicy.Limit(evt.MaxFps, 30, 15, 60);
-                _requestedBitrateKbps = RemoteVideoPolicy.Limit(evt.MaxBitrateKbps, _stableFps ? 4500 : 3000, 600, 10000);
+                _requestedFps = RemoteVideoPolicy.Limit(evt.MaxFps, 30, 15, 120);
+                _requestedBitrateKbps = RemoteVideoPolicy.Limit(evt.MaxBitrateKbps, _stableFps ? 4500 : 3000, 600, 12000);
                 _requestedLongEdge = _lockedOriginal
                     ? RemoteVideoPolicy.Limit(evt.MaxLongEdge, 2560, 640, 2560)
                     : _stableFps
@@ -540,7 +547,26 @@ public sealed partial class RemoteHostController : IDisposable
                 UpdateHostDiagState();
                 break;
 
+            case "video_delivery":
+                lock (_targetGate)
+                {
+                    if (_activeTargetWindowId == 0 || evt.WindowId != _activeTargetWindowId) break;
+                    var now = Stopwatch.GetTimestamp();
+                    var seconds = Math.Max(0.25, (now - _metricsStart) / (double)Stopwatch.Frequency);
+                    SendExt("video_stats", new {
+                        windowId = _activeTargetWindowId, captureFps = (int)Math.Round(_captured / seconds),
+                        encodeFps = (int)Math.Round(_encoded / seconds), writeFps = evt.WriteFps ?? 0,
+                        encodeMs = (int)Math.Round(_encodeTicks * 1000.0 / Stopwatch.Frequency / Math.Max(1, _encoded)),
+                        queueMs = evt.QueueMs ?? 0
+                    });
+                    _captured = _encoded = 0;
+                    _encodeTicks = 0;
+                    _metricsStart = now;
+                }
+                break;
+
             case "congestion_hint":
+                if (evt.WindowId is > 0 && evt.WindowId != _activeTargetWindowId) break;
                 var congestionAt = Environment.TickCount64;
                 _congestionStepDownLevel = Math.Min(IsRelayLink ? 3 : 2, _congestionStepDownLevel + 1);
                 _congestionPenaltyUntilTickMs = congestionAt + 6000;
@@ -607,6 +633,9 @@ public sealed partial class RemoteHostController : IDisposable
                 if (_settings.Current.AllowRemoteControl)
                 {
                     var winId = evt.TargetWindowId ?? _activeTargetWindowId;
+                    // A delayed layout must not move a window after its stream was retired.
+                    if (evt.ForceRestoreAll != true && evt.Enabled == true &&
+                        (winId == 0 || winId != _activeTargetWindowId)) break;
                     var (hwnd, bundleId) = ResolveTargetWindowForViewport(winId);
                     _mobileViewport.ApplyViewport(
                         enabled: evt.Enabled ?? false,
@@ -734,15 +763,10 @@ public sealed partial class RemoteHostController : IDisposable
 
     public void ApplyCloudRelayAuth(RelayTokenResponse? token)
     {
-        var previousTicket = _pendingCloudRelayToken?.RelayAuthToken ?? string.Empty;
-        var nextTicket = token?.RelayAuthToken ?? string.Empty;
         _pendingCloudRelayToken = token;
+        // Core supervisor rotates the shared `iroh::Endpoint` in-place (or defers until the active
+        // session ends) without firing `/v1/unregister` or restarting the LAN listener.
         _bridge?.ApplyRuntimeRelayAuth(token, _pendingCloudUrl, _pendingCloudBearerToken, clearRelay: token is null);
-        if (IsRunning && !IsClientConnected && !string.Equals(previousTicket, nextTicket, StringComparison.Ordinal))
-        {
-            StopHost();
-            StartHost();
-        }
     }
 
     private long _previewStarted;
@@ -950,7 +974,12 @@ public sealed partial class RemoteHostController : IDisposable
     {
         if (!_acceptingClients || _paused || !IsClientConnected) return;
         StopStreamingLocked();
+        _mobileViewport.ResumeWindow(wireWindowId);
         _activeTargetWindowId = wireWindowId;
+        _metricsStart = Stopwatch.GetTimestamp();
+        _captured = _encoded = 0;
+        _encodeTicks = 0;
+        _highRefreshBlockedUntil = 0;
         _activeTargetBundleId = bundleId;
         _activeTargetName = targetName;
         StateChanged?.Invoke();
@@ -960,10 +989,30 @@ public sealed partial class RemoteHostController : IDisposable
         Interlocked.Exchange(ref _forceNextKeyframe, 1);
         PushTopology(wireWindowId, bundleId);
 
-        _streamCts = new CancellationTokenSource();
-        var ct = _streamCts.Token;
-
-        Task.Run(() => StreamVideoLoop(wireWindowId, bundleId, ct), ct);
+        var source = _streamCts = new CancellationTokenSource();
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (!source.IsCancellationRequested) StreamVideoLoop(wireWindowId, bundleId, source.Token);
+            }
+            catch (Exception ex)
+            {
+                Trace.TraceWarning("Remote capture stopped: {0}", ex.Message);
+            }
+            finally
+            {
+                lock (_targetGate)
+                {
+                    if (ReferenceEquals(_streamCts, source))
+                    {
+                        StopStreamingLocked();
+                        SendExt("capture_state", new { windowId = wireWindowId, state = "failed" });
+                    }
+                }
+                source.Dispose();
+            }
+        });
 
         UpdateRemoteAudioLocked();
     }
@@ -1055,15 +1104,18 @@ public sealed partial class RemoteHostController : IDisposable
         _streamCts?.Cancel();
         _streamCts = null;
         UpdateRemoteAudioLocked();
-        lock (_encoderLock)
+    }
+
+    // The capture worker owns its encoder. Retiring a target never waits for a
+    // native encode or destroys the succeeding worker's Media Foundation handle.
+    private sealed class CaptureEncoder : IDisposable
+    {
+        public IntPtr Handle;
+        public int Width, Height;
+        public void Dispose()
         {
-            if (_encoder != IntPtr.Zero)
-            {
-                try { WinMediaBridge.dp_win_encoder_destroy(_encoder); } catch { }
-                _encoder = IntPtr.Zero;
-            }
-            _encoderW = 0;
-            _encoderH = 0;
+            var handle = Interlocked.Exchange(ref Handle, IntPtr.Zero);
+            if (handle != IntPtr.Zero) WinMediaBridge.dp_win_encoder_destroy(handle);
         }
     }
 
@@ -1073,12 +1125,19 @@ public sealed partial class RemoteHostController : IDisposable
     {
         lock (_rateLock)
         {
-            var reqFps = Math.Clamp(_requestedFps, 15, 60);
-            var reqBitrate = Math.Clamp(_requestedBitrateKbps, 600, 10000);
+            var reqFps = Math.Clamp(_requestedFps, 15, _linkMode == "lan" ? 120 : 60);
+            var reqBitrate = Math.Clamp(_requestedBitrateKbps, 600, _linkMode == "lan" ? 12000 : 10000);
 
             int capFps = reqFps;
             int capBitrate = reqBitrate;
-            if (IsRelayLink)
+            if (_linkMode == "lan")
+            {
+                var now = Environment.TickCount64;
+                var budget = _lanBudget.Update(_linkRttMs, _congestionStepDownLevel > 0, now);
+                capBitrate = Math.Min(capBitrate, budget.Kbps);
+                capFps = Math.Min(capFps, now < Interlocked.Read(ref _highRefreshBlockedUntil) ? 60 : budget.Fps);
+            }
+            else if (IsRelayLink)
             {
                 var clearLink = _highQuality && _linkRttMs is > 0 and < 65 && _congestionStepDownLevel == 0;
                 capBitrate = Math.Min(capBitrate, clearLink ? 3200 : _linkRttMs > 140 ? 1100 : 1600);
@@ -1101,7 +1160,7 @@ public sealed partial class RemoteHostController : IDisposable
                 var scale = _congestionStepDownLevel switch { 3 => 0.35, 2 => 0.50, _ => 0.70 };
                 var fps = _congestionStepDownLevel switch { 3 => 15, 2 => 20, _ => 24 };
                 capBitrate = Math.Max(600, (int)Math.Round(capBitrate * scale));
-                capFps = Math.Min(capFps, fps);
+                capFps = Math.Min(capFps, _linkMode == "lan" ? (_congestionStepDownLevel > 1 ? 45 : 60) : fps);
             }
 
             var pixels = _lastEncodedPixels;
@@ -1112,14 +1171,18 @@ public sealed partial class RemoteHostController : IDisposable
                 capFps = Math.Min(capFps, detailFps);
             }
 
-            _targetFps = _stableFps ? reqFps : Math.Clamp(capFps, _lockedOriginal ? 1 : 15, 60);
-            _targetBitrateKbps = Math.Clamp(capBitrate, 600, 10000);
+            _targetFps = _stableFps && _linkMode != "lan" ? reqFps : Math.Clamp(capFps, _lockedOriginal ? 1 : 15, 120);
+            _targetBitrateKbps = Math.Clamp(capBitrate, 600, 12000);
         }
     }
 
     private void StreamVideoLoop(uint wireWindowId, string? bundleId, CancellationToken ct)
     {
+        using var encoder = new CaptureEncoder();
         var streamStartedAt = Environment.TickCount64;
+        long nextBudgetUpdate = 0;
+        var highRefresh = new HighRefreshGuard();
+        var outputWatchdog = new EncoderOutputWatchdog();
         var bgra = new byte[3840 * 2160 * 4];
         var annexB = new byte[4 * 1024 * 1024];
         ulong lastSentHash = 0;
@@ -1155,6 +1218,11 @@ public sealed partial class RemoteHostController : IDisposable
                 UpdateHostDiagState();
             }
 
+            if (_linkMode == "lan" && Environment.TickCount64 >= nextBudgetUpdate)
+            {
+                RecomputeAdaptiveStreamTargets();
+                nextBudgetUpdate = Environment.TickCount64 + 250;
+            }
             var desiredFps = _targetFps;
             var interval = Stopwatch.Frequency / desiredFps;
             now = Stopwatch.GetTimestamp();
@@ -1186,6 +1254,7 @@ public sealed partial class RemoteHostController : IDisposable
                 rc = WinMediaBridge.dp_win_capture_window_bgra(hwnd, bgra, bgra.Length, out w, out h, ref hash);
             }
 
+            if (ct.IsCancellationRequested) break;
             if (rc == WinMediaBridge.DP_CAPTURE_UNCHANGED && bgraBufferHash != 0 && bgraBufferWireId == wireWindowId)
             {
                 hash = bgraBufferHash;
@@ -1199,6 +1268,7 @@ public sealed partial class RemoteHostController : IDisposable
             if (rc < 0)
             {
                 if (captureErrorSince == 0) captureErrorSince = Environment.TickCount64;
+                if (Environment.TickCount64 - captureErrorSince >= 8000) return;
                 if (!recovering && Environment.TickCount64 - captureErrorSince >= 1000)
                 {
                     lock (_targetGate)
@@ -1232,7 +1302,7 @@ public sealed partial class RemoteHostController : IDisposable
                 if (hash != lastSentHash || needKeyframeNow) lastMotionMs = nowTickMs;
 
                 var unchanged = hasSentFrame && hash != 0 && hash == lastSentHash && !needKeyframeNow &&
-                    _encoder != IntPtr.Zero && _encoderW == evenW && _encoderH == evenH;
+                    encoder.Handle != IntPtr.Zero && encoder.Width == evenW && encoder.Height == evenH;
                 var refineDue = unchanged && stillRefiner.IsRoundDue(nowTickMs, congested: _congestionStepDownLevel > 0);
 
                 if (unchanged && !refineDue)
@@ -1245,12 +1315,13 @@ public sealed partial class RemoteHostController : IDisposable
                 // Do not advance lastSentHash when deferring: the next capture can be
                 // UNCHANGED and must still encode the final image once the queue drains.
                 (bool ShouldDefer, int MaxKbps) budget;
-                lock (_encoderLock)
+                lock (_targetGate)
                 {
                     if (ct.IsCancellationRequested) break;
+                    if (!unchanged) _captured++;
                     budget = _bridge?.VideoEncodeBudget(wireWindowId) ?? default;
                     if (budget.ShouldDefer && hasSentFrame && !needKeyframeNow && !recovering &&
-                        _encoder != IntPtr.Zero && _encoderW == evenW && _encoderH == evenH && appliedFps == desiredFps)
+                        encoder.Handle != IntPtr.Zero && encoder.Width == evenW && encoder.Height == evenH && appliedFps == desiredFps)
                         continue;
                 }
                 var desiredBitrate = budget.MaxKbps > 0 ? Math.Min(_targetBitrateKbps, budget.MaxKbps) : _targetBitrateKbps;
@@ -1260,50 +1331,85 @@ public sealed partial class RemoteHostController : IDisposable
                 int outIsKf = 0;
                 int encRc = -1;
 
-                lock (_encoderLock)
+                if (ct.IsCancellationRequested) break;
+                var rebuild = encoder.Handle == IntPtr.Zero || encoder.Width != evenW || encoder.Height != evenH || appliedFps != desiredFps;
+                if (!rebuild && appliedBitrateKbps != desiredBitrate)
+                {
+                    rebuild = WinMediaBridge.dp_win_encoder_set_bitrate(encoder.Handle, desiredBitrate) != 0;
+                    if (!rebuild) appliedBitrateKbps = desiredBitrate;
+                }
+                if (rebuild)
+                {
+                    encoder.Dispose();
+                    encoder.Handle = WinMediaBridge.dp_win_encoder_create(evenW, evenH, desiredFps, desiredBitrate);
+                    encoder.Width = evenW;
+                    encoder.Height = evenH;
+                    appliedFps = desiredFps;
+                    appliedBitrateKbps = desiredBitrate;
+                    outputWatchdog.Started(Environment.TickCount64);
+                    stillRefiner.Reset();
+                }
+                int kf;
+                lock (_targetGate)
                 {
                     if (ct.IsCancellationRequested) break;
-                    var rebuild = _encoder == IntPtr.Zero || _encoderW != evenW || _encoderH != evenH || appliedFps != desiredFps;
-                    if (!rebuild && appliedBitrateKbps != desiredBitrate)
+                    if (encoder.Handle == IntPtr.Zero)
                     {
-                        rebuild = WinMediaBridge.dp_win_encoder_set_bitrate(_encoder, desiredBitrate) != 0;
-                        if (!rebuild) appliedBitrateKbps = desiredBitrate;
+                        if (desiredFps <= 60) return;
+                        Interlocked.Exchange(ref _highRefreshBlockedUntil, long.MaxValue);
+                        RecomputeAdaptiveStreamTargets();
+                        continue;
                     }
-                    if (rebuild)
+                    if (_lastEncodedPixels != evenW * evenH)
                     {
-                        if (_encoder != IntPtr.Zero) WinMediaBridge.dp_win_encoder_destroy(_encoder);
-                        _encoder = WinMediaBridge.dp_win_encoder_create(evenW, evenH, desiredFps, desiredBitrate);
-                        appliedFps = desiredFps;
-                        _encoderW = evenW;
-                        _encoderH = evenH;
-                        if (_lastEncodedPixels != evenW * evenH)
+                        _lastEncodedPixels = evenW * evenH;
+                        if (_lockedOriginal) RecomputeAdaptiveStreamTargets();
+                    }
+                    kf = Interlocked.Exchange(ref _forceNextKeyframe, 0);
+                }
+                var encodingAt = Stopwatch.GetTimestamp();
+                encRc = WinMediaBridge.dp_win_encoder_encode_bgra(
+                    encoder.Handle, pixels, evenW, evenH, rebuild ? 1 : kf, ptsUs, annexB, annexB.Length, out outLen, out outIsKf);
+                var done = Stopwatch.GetTimestamp();
+                bool accepted;
+                EncoderOutputAction outputAction;
+                lock (_targetGate)
+                {
+                    if (ct.IsCancellationRequested || wireWindowId != _activeTargetWindowId) break;
+                    if (highRefresh.ShouldBackOff(desiredFps, done - now > interval || encRc < 0))
+                    {
+                        Interlocked.Exchange(ref _highRefreshBlockedUntil, Environment.TickCount64 + 10000);
+                        RecomputeAdaptiveStreamTargets();
+                    }
+                    if (encRc == 0 && outLen > 0)
+                    {
+                        _encoded++;
+                        _encodeTicks += done - encodingAt;
+                    }
+                    outputAction = outputWatchdog.Observe(encRc == 0 && outLen > 0, hasSentFrame, Environment.TickCount64);
+                    accepted = encRc == 0 && outLen > 0 && _bridge?.SendVideoFrame(
+                        codec: 1, flags: (byte)(outIsKf != 0 ? 1 : 0), windowId: wireWindowId,
+                        timestampUs: ptsUs, width: (ushort)w, height: (ushort)h,
+                        annexBData: annexB, length: outLen) == true;
+                    if (!accepted && (outIsKf != 0 || encRc < 0)) Interlocked.Exchange(ref _forceNextKeyframe, 1);
+                }
+                if (outputAction == EncoderOutputAction.Failed) return;
+                if (outputAction == EncoderOutputAction.Rebuild)
+                {
+                    encoder.Dispose();
+                    lock (_targetGate)
+                    {
+                        if (ct.IsCancellationRequested) break;
+                        if (!recovering)
                         {
-                            _lastEncodedPixels = evenW * evenH;
-                            if (_lockedOriginal) RecomputeAdaptiveStreamTargets();
+                            SendExt("capture_state", new { windowId = wireWindowId, state = "recovering" });
+                            recovering = true;
                         }
-                        appliedBitrateKbps = desiredBitrate;
-                        stillRefiner.Reset();
                         Interlocked.Exchange(ref _forceNextKeyframe, 1);
                     }
-
-                    if (_encoder != IntPtr.Zero)
-                    {
-                        var kf = Interlocked.Exchange(ref _forceNextKeyframe, 0);
-                        encRc = WinMediaBridge.dp_win_encoder_encode_bgra(
-                            _encoder, pixels, evenW, evenH, kf, ptsUs, annexB, annexB.Length, out outLen, out outIsKf);
-                    }
+                    continue;
                 }
-
-                if (encRc == 0 && outLen > 0 && !ct.IsCancellationRequested &&
-                    _bridge?.SendVideoFrame(
-                        codec: 1,
-                        flags: (byte)(outIsKf != 0 ? 1 : 0),
-                        windowId: wireWindowId,
-                        timestampUs: ptsUs,
-                        width: (ushort)w,
-                        height: (ushort)h,
-                        annexBData: annexB,
-                        length: outLen) == true)
+                if (accepted)
                 {
                     if (!hasSentFrame || recovering)
                     {
@@ -1330,10 +1436,6 @@ public sealed partial class RemoteHostController : IDisposable
                     }
                     lastSentHash = hash;
                     hasSentFrame = true;
-                }
-                else if (outIsKf != 0 && !ct.IsCancellationRequested)
-                {
-                    Interlocked.Exchange(ref _forceNextKeyframe, 1);
                 }
             }
         }
@@ -1481,7 +1583,7 @@ public sealed partial class RemoteHostController : IDisposable
         lock (_targetGate)
         {
             if (windowId.GetValueOrDefault() != 0 && windowId == _activeTargetWindowId &&
-                (windowId != FullDesktopWindowId || bundleId == FullDesktopBundleId) &&
+                string.Equals(bundleId, _activeTargetBundleId, StringComparison.OrdinalIgnoreCase) &&
                 _streamCts != null)
             {
                 PushTopology(_activeTargetWindowId, bundleId);
@@ -1555,8 +1657,8 @@ public sealed partial class RemoteHostController : IDisposable
     public void UpdateHostDiagState()
     {
         _bridge?.UpdateHostDiagState(
-            activeStreams: _encoder != IntPtr.Zero ? 1u : 0u,
-            targetFps: (uint)Math.Clamp(_targetFps, 1, 60),
+            activeStreams: _streamCts != null ? 1u : 0u,
+            targetFps: (uint)Math.Clamp(_targetFps, 1, 120),
             dynamicResEnabled: true,
             hasScreenPermission: true,
             hasInputPermission: true);

@@ -651,9 +651,26 @@ struct AppWindowPreview: Decodable, Sendable {
     }
 }
 
-struct RemoteWindowTarget {
+struct RemoteWindowTarget: Equatable, Sendable {
     let bundleID: String
     let windowID: UInt32
+
+    var isDesktop: Bool {
+        windowID == DingPinLinkConstants.fullDesktopWindowID && bundleID == DingPinLinkConstants.fullDesktopBundleID
+    }
+
+    var canResume: Bool {
+        isDesktop || (windowID != 0 && windowID != DingPinLinkConstants.fullDesktopWindowID &&
+            !bundleID.isEmpty && bundleID != DingPinLinkConstants.fullDesktopBundleID)
+    }
+
+    func retryID(in apps: [RemoteAppSummary]) -> UInt32? {
+        if isDesktop { return windowID }
+        guard !bundleID.isEmpty, bundleID != DingPinLinkConstants.fullDesktopBundleID,
+              let candidates = apps.first(where: { $0.bundle_id.caseInsensitiveCompare(bundleID) == .orderedSame })?.windows else { return nil }
+        if windowID == 0 { return candidates.count == 1 ? candidates.first?.id : nil }
+        return canResume && candidates.contains { $0.id == windowID } ? windowID : nil
+    }
 
     func find(in windows: [WindowTopologyItem], apps: [RemoteAppSummary]) -> WindowTopologyItem? {
         let candidates = windows.filter {
@@ -1838,7 +1855,14 @@ public struct DingPinTouchFeedback: Codable, Equatable, Sendable {
     }
 }
 
+struct HostVideoStats: Decodable, Equatable, Sendable {
+    let windowId: UInt32
+    let captureFps, encodeFps, encodeMs, writeFps, queueMs: Int
+}
+
 public struct VideoTelemetry: Equatable, Sendable {
+    public var queueMs = 0
+    public var resyncs = 0
     public var codec: String = "-"
     public var fps: Int = 0
     public var bitrateMbps: Double = 0

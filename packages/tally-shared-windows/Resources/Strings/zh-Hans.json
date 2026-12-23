@@ -343,6 +343,7 @@
   "menubar.quit": "退出 Tally",
   "menubar.remote_status_connected": "手机伴侣 · 已连接",
   "menubar.remote_status_on": "手机伴侣 · 就绪",
+  "menubar.rescue_virtual_display": "收回远程窗口并关闭虚拟屏",
   "menubar.resume_watch": "恢复盯屏",
   "menubar.settings": "偏好设置…",
   "nav.agent_companion": "Agent 伴侣",

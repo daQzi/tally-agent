@@ -49,6 +49,7 @@ Active messages in **Tally Agent v2.0**:
 | `adapt_config` / `adapt_state` | Bidirectional | Single-window virtual display / responsive adaptation & split-pane ratio |
 | `mobile_stage_fit` / `restore_all_windows` | Mobile → Host | Fits host window canvas cleanly to mobile portrait viewport or restores all adjusted windows |
 | `touch_native_config` / `touch_native_feedback` | Bidirectional | Smart target control alignment & IME focus feedback |
+| `video_stats` | Host → Mobile | Optional per-window sample while streaming: `windowId`, `captureFps`, `encodeFps`, `writeFps` (successful transport writes), `encodeMs` and `queueMs` (mean pre-write wait). Ignore unknown extensions and samples outside the current target. These are not display FPS or end-to-end latency. |
 | `send_sas` | Mobile → Host | Sends Secure Attention Sequence on Windows hosts when allowed |
 
 ### Removed Legacy Extensions (v2.0)

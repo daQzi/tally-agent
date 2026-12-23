@@ -49,6 +49,8 @@ public final class MobileSessionViewModel {
     public var linkQuality = LinkQualityState()
     public var discoveredPeers: [DiscoveredPeerModel] = []
     public private(set) var isDiscoveringNearby = false
+    public private(set) var isNearbyScanStarting = false
+    public private(set) var isRefreshingDevices = false
     public var savedDevices: [DeviceBookEntry] = []
     private(set) var otherUnread: [String: Int] = [:]
     public var probeResults: [String: DeviceProbeResultModel] = [:]
@@ -140,8 +142,13 @@ public final class MobileSessionViewModel {
     private let bookStore = DeviceBookStore()
     private var bridge: DingPinTransportBridge?
     private var discoveryTask: Task<Void, Never>?
+    private var nearbyScanHintTask: Task<Void, Never>?
+    private var deviceRefreshHintTask: Task<Void, Never>?
     private var peerReprobeTask: Task<Void, Never>?
     private var lobbyMonitorTask: Task<Void, Never>?
+    private var backgroundReleaseTask: Task<Void, Never>?
+    @ObservationIgnored private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var pausedRemoteTargetForBackground: RemoteWindowTarget?
     private var lastPeerSignature: String = ""
     private var sceneIsForeground = false
     private var snapshotPollTask: Task<Void, Never>?
@@ -157,9 +164,11 @@ public final class MobileSessionViewModel {
     private var knownNormalWindowIds: Set<UInt32> = []
     private var previousWindowId: UInt32 = 0
     private var pendingWindowTarget: RemoteWindowTarget?
-    private var lostWindowID: UInt32?
     private var pendingRemotePinID: String?
     private var pendingWindowTimeout: Task<Void, Never>?
+    private var pictureTimeout: Task<Void, Never>?
+    private var catalogRevision: UInt64 = 0
+    private(set) var hostVideoStats: HostVideoStats?
 
     public func exitFullscreenForSnug() {
         var payload: [String: Any] = [:]
@@ -308,6 +317,15 @@ public final class MobileSessionViewModel {
             refreshDiscovery()
             probeSavedDevicesOnline()
         }
+        cancelBackgroundReleaseTask()
+        if let paused = pausedRemoteTargetForBackground {
+            pausedRemoteTargetForBackground = nil
+            if route == .remote && connectionPhase.isConnected {
+                guard paused.canResume else { exitRemoteToHome(); return }
+                reopenTarget(paused)
+                requestSnapshot()
+            }
+        }
         if route == .remote {
             videoPipeline.flushForForegroundResume()
         }
@@ -317,6 +335,57 @@ public final class MobileSessionViewModel {
     public func handleSceneDidEnterBackground() {
         sceneIsForeground = false
         finishNearbyDiscovery()
+        guard route == .remote && connectionPhase.isConnected else { return }
+        cancelBackgroundReleaseTask()
+        let app = UIApplication.shared
+        backgroundTaskID = app.beginBackgroundTask(withName: "TallyRemoteBackgroundRelease") { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.releaseRemoteSessionForBackgroundNow()
+                self.endBackgroundTaskIfNeeded()
+            }
+        }
+        backgroundReleaseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, !Task.isCancelled, !self.sceneIsForeground else { return }
+            self.releaseRemoteSessionForBackgroundNow()
+            // Brief flush so the QUIC `stop_session(0)` packet leaves the NIC before suspension.
+            try? await Task.sleep(for: .milliseconds(300))
+            self.endBackgroundTaskIfNeeded()
+            self.backgroundReleaseTask = nil
+        }
+    }
+
+    public func handleAppWillTerminate() {
+        cancelBackgroundReleaseTask()
+        if route == .remote && connectionPhase.isConnected {
+            bridge?.stopRemoteSession(windowID: 0)
+        }
+        disconnect()
+    }
+
+    private func cancelBackgroundReleaseTask() {
+        backgroundReleaseTask?.cancel()
+        backgroundReleaseTask = nil
+        endBackgroundTaskIfNeeded()
+    }
+
+    private func endBackgroundTaskIfNeeded() {
+        guard backgroundTaskID != .invalid else { return }
+        let id = backgroundTaskID
+        backgroundTaskID = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
+    private func releaseRemoteSessionForBackgroundNow() {
+        guard route == .remote && connectionPhase.isConnected else { return }
+        guard pausedRemoteTargetForBackground == nil else { return }
+        pausedRemoteTargetForBackground = currentRemoteTarget
+        clearPendingWindowSelection()
+        setActiveRemoteWindow(0)
+        windowTopology = []
+        audioPlayer.stop()
+        bridge?.stopRemoteSession(windowID: 0)
     }
 
     public func attemptAutoReconnectIfEligible() {
@@ -367,6 +436,7 @@ public final class MobileSessionViewModel {
         }
         guard bridge.startDiscovery() else { return }
         isDiscoveringNearby = true
+        showNearbyScanStarting()
         discoveryTask = Task { @MainActor [weak self] in
             var tick = 0
             while let self, !Task.isCancelled, self.sceneIsForeground, self.route == .pairing,
@@ -378,6 +448,30 @@ public final class MobileSessionViewModel {
             }
             self?.discoveryTask = nil
         }
+    }
+
+    private func showNearbyScanStarting() {
+        nearbyScanHintTask?.cancel()
+        isNearbyScanStarting = true
+        nearbyScanHintTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            self?.isNearbyScanStarting = false
+            self?.nearbyScanHintTask = nil
+        }
+    }
+
+    public func refreshDevices() {
+        isRefreshingDevices = true
+        deviceRefreshHintTask?.cancel()
+        deviceRefreshHintTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            self?.isRefreshingDevices = false
+            self?.deviceRefreshHintTask = nil
+        }
+        if isDiscoveringNearby { showNearbyScanStarting() }
+        refreshDiscovery()
+        probeSavedDevicesOnline()
+        Task { await cloudAccount.refreshAll() }
     }
 
     private func updateDiscoveredPeers(_ peers: [DiscoveredPeerModel]) {
@@ -402,6 +496,12 @@ public final class MobileSessionViewModel {
     }
 
     private func finishNearbyDiscovery() {
+        nearbyScanHintTask?.cancel()
+        nearbyScanHintTask = nil
+        isNearbyScanStarting = false
+        deviceRefreshHintTask?.cancel()
+        deviceRefreshHintTask = nil
+        isRefreshingDevices = false
         peerReprobeTask?.cancel()
         peerReprobeTask = nil
         lobbyMonitorTask?.cancel()
@@ -930,6 +1030,8 @@ public final class MobileSessionViewModel {
     }
 
     public func disconnect() {
+        pausedRemoteTargetForBackground = nil
+        cancelBackgroundReleaseTask()
         endConnection(retrying: false)
     }
 
@@ -948,6 +1050,8 @@ public final class MobileSessionViewModel {
         cloudAccount.stopRelayLease()
         audioPlayer.stop()
         layoutWait?.cancel()
+        pictureTimeout?.cancel()
+        hostVideoStats = nil
         videoStage = .waiting
         pendingVisit = nil
         videoSelection &+= 1
@@ -1181,14 +1285,14 @@ public final class MobileSessionViewModel {
         awaitRemoteWindow(RemoteWindowTarget(bundleID: DingPinLinkConstants.fullDesktopBundleID,
                                              windowID: DingPinLinkConstants.fullDesktopWindowID),
                           title: L10nStore.shared.t("ws.full_desktop_title"))
-        bridge?.startRemoteSession(
-            bundleID: DingPinLinkConstants.fullDesktopBundleID,
-            windowID: DingPinLinkConstants.fullDesktopWindowID
-        )
+        startRemoteSession(bundleID: DingPinLinkConstants.fullDesktopBundleID,
+                           windowID: DingPinLinkConstants.fullDesktopWindowID)
         bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
     }
 
     public func exitRemoteToHome() {
+        pausedRemoteTargetForBackground = nil
+        cancelBackgroundReleaseTask()
         closeRefresh?.cancel()
         let wasRemote = route == .remote
         clearPendingWindowSelection()
@@ -1594,7 +1698,6 @@ public final class MobileSessionViewModel {
         pendingWindowTimeout?.cancel()
         pendingWindowTimeout = nil
         pendingWindowTarget = nil
-        lostWindowID = nil
         pendingRemotePinID = nil
         pendingRemoteTitle = nil
     }
@@ -1619,10 +1722,77 @@ public final class MobileSessionViewModel {
         knownNormalWindowIds = []
         previousWindowId = 0
         newWindowBanner = nil
+        let selection = videoSelection
         pendingWindowTimeout = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(10))
-            guard !Task.isCancelled else { return }
-            self?.showWindowUnavailable()
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, self.videoSelection == selection, self.pendingWindowTarget == target else { return }
+            let revision = self.catalogRevision
+            self.requestHostAppLibrary(includeInstalled: false)
+            self.bridge?.requestKeyframe(windowID: 0) // Ask for fresh topology before reopening.
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard self.videoSelection == selection, self.pendingWindowTarget == target else { return }
+            if pinID == nil, target.isDesktop || revision != self.catalogRevision,
+               let id = target.retryID(in: self.remoteApps) {
+                self.startRemoteSession(bundleID: target.bundleID, windowID: id)
+            }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard self.videoSelection == selection, self.pendingWindowTarget == target else { return }
+            self.startupFailed(.windowTimeout)
+        }
+    }
+
+    private var currentRemoteTarget: RemoteWindowTarget {
+        if let pendingWindowTarget { return pendingWindowTarget }
+        let owner = windowTopology.first(where: { $0.window_id == activeWindowId })?.bundle_id ?? ""
+        let bundle = owner.isEmpty ? activeAdaptState.bundleId : owner
+        return RemoteWindowTarget(bundleID: bundle, windowID: activeWindowId)
+    }
+
+    private func startRemoteSession(bundleID: String, windowID: UInt32) {
+        if bridge?.startRemoteSession(bundleID: bundleID, windowID: windowID) != true { startupFailed(.busy) }
+    }
+
+    private func startupFailed(_ stage: RemoteVideoStage) {
+        pendingWindowTimeout?.cancel()
+        pictureTimeout?.cancel()
+        layoutWait?.cancel()
+        videoStage = stage
+    }
+
+    private func reopenTarget(_ target: RemoteWindowTarget) {
+        if target.isDesktop { openFullDesktopFallback(); return }
+        let app = remoteApps.first { $0.bundle_id.caseInsensitiveCompare(target.bundleID) == .orderedSame }
+        guard target.canResume else {
+            if target.windowID == 0, let app { openHostApp(app) } else { exitRemoteToHome() }
+            return
+        }
+        awaitRemoteWindow(target, title: app?.name ?? target.bundleID)
+        if allowControl && supportsVirtualDisplay {
+            sendExt("adapt_config", payload: ["useVirtualDisplay": displayMode == "dedicated"])
+        }
+        startRemoteSession(bundleID: target.bundleID, windowID: target.windowID)
+        bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
+    }
+
+    func retryRemoteWindow() {
+        guard route == .remote, videoStage.isError, connectionPhase.isConnected else { return }
+        let target = currentRemoteTarget
+        bridge?.stopRemoteSession(windowID: 0)
+        if let pinID = pendingRemotePinID, let pin = watchedPins.first(where: { $0.id == pinID }) {
+            openWatchedPinRemote(pin)
+        } else {
+            reopenTarget(target)
+        }
+    }
+
+    private func watchFirstPicture() {
+        pictureTimeout?.cancel()
+        let selection = videoSelection
+        pictureTimeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            guard let self, self.videoSelection == selection, self.route == .remote,
+                  self.activeWindowId != 0, !self.videoStage.isError, self.videoStage != .ready else { return }
+            self.startupFailed(.pictureTimeout)
         }
     }
 
@@ -1640,12 +1810,17 @@ public final class MobileSessionViewModel {
         touchFeedback = nil
         stickyModifiers = 0
         videoTelemetry = VideoTelemetry()
+        hostVideoStats = nil
+        pictureTimeout?.cancel()
         layoutWait?.cancel()
         videoStage = .waiting
         videoSelection &+= 1
         videoPipeline.resetForWindow(windowID, selection: videoSelection)
         activeWindowId = windowID
-        if windowID != 0 { bridge?.requestKeyframe(windowID: windowID) }
+        if windowID != 0 {
+            watchFirstPicture()
+            bridge?.requestKeyframe(windowID: windowID)
+        }
     }
 
     private func showWindowUnavailable() {
@@ -1737,7 +1912,7 @@ public final class MobileSessionViewModel {
         if allowControl && supportsVirtualDisplay {
             sendExt("adapt_config", payload: ["useVirtualDisplay": displayMode == "dedicated"])
         }
-        bridge?.startRemoteSession(bundleID: app.bundle_id, windowID: windowID)
+        startRemoteSession(bundleID: app.bundle_id, windowID: windowID)
         bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
     }
 
@@ -1750,7 +1925,7 @@ public final class MobileSessionViewModel {
             preset: streamQualityPreset,
             link: linkQuality,
             disableHEVC: hevcFailedThisSession,
-            highRefreshEnabled: highRefreshEnabled
+            highRefreshEnabled: highRefreshEnabled && UIScreen.main.maximumFramesPerSecond > 60
         )
     }
 
@@ -2141,6 +2316,7 @@ public final class MobileSessionViewModel {
             (spec.followRotation || spec.isTablet || spec.canvasWidthPt <= spec.canvasHeightPt)
     }
     private func firstPicture(_ id: UInt32) {
+        pictureTimeout?.cancel()
         layoutWait?.cancel()
         guard needsMobileLayout else { revealPicture(id); return }
         videoStage = .adapting
@@ -2183,21 +2359,23 @@ public final class MobileSessionViewModel {
         videoPipeline.onVideoStage = { [weak self] id, stage, selection in
             Task { @MainActor [weak self] in
                 guard let self, self.videoSelection == selection, self.activeWindowId == id else { return }
-                if stage == .waiting && [.recovering, .failed, .inTransit].contains(self.videoStage) { return }
+                if self.videoStage.isError && stage != .ready { return }
+                if stage == .waiting && [.recovering, .inTransit].contains(self.videoStage) { return }
+                if stage == .waiting && self.videoStage == .ready { self.watchFirstPicture() }
                 if stage == .ready { self.firstPicture(id) }
                 else { self.layoutWait?.cancel(); self.videoStage = stage }
             }
         }
-        videoPipeline.onTelemetryUpdate = { [weak self] id, snap in
+        videoPipeline.onTelemetryUpdate = { [weak self] id, snap, selection in
             Task { @MainActor [weak self] in
-                guard self?.activeWindowId == id else { return }
+                guard self?.videoSelection == selection, self?.activeWindowId == id else { return }
                 self?.videoTelemetry = snap
             }
         }
         videoPipeline.onHevcFailure = { [weak self] wid in
             Task { @MainActor [weak self] in
                 guard let self, self.connectionPhase.isConnected, self.activeWindowId == wid,
-                      !self.hevcFailedThisSession else { return }
+                      !self.videoStage.isError, !self.hevcFailedThisSession else { return }
                 self.hevcFailedThisSession = true
                 self.sendCurrentStreamQuality()
                 self.bridge?.requestKeyframe(windowID: wid)
@@ -2205,7 +2383,7 @@ public final class MobileSessionViewModel {
         }
         videoPipeline.onNeedKeyframe = { [weak self] wid in
             Task { @MainActor [weak self] in
-                guard let self, self.activeWindowId == wid, self.videoStage != .failed else { return }
+                guard let self, self.activeWindowId == wid, !self.videoStage.isError else { return }
                 self.bridge?.requestKeyframe(windowID: wid)
             }
         }
@@ -2345,19 +2523,13 @@ public final class MobileSessionViewModel {
             }
 
         case "list_apps_resp":
+            catalogRevision &+= 1
             remoteApps = RemoteAppSummary.grouped(evt.apps ?? [])
-            if let lostWindowID, let target = pendingWindowTarget, !target.bundleID.isEmpty {
-                let app = remoteApps.first { $0.bundle_id.caseInsensitiveCompare(target.bundleID) == .orderedSame }
-                if app?.windows?.isEmpty != false { exitRemoteToHome(); return }
-                if let app, app.windows?.contains(where: { $0.id == lostWindowID }) == false {
-                    openHostApp(app)
-                    return
-                }
-            }
+            // A partial app list during an exit/reopen is not a close notification.
             selectPendingRemoteWindow()
 
         case "window_topology":
-            guard route == .remote else { return }
+            guard route == .remote, pausedRemoteTargetForBackground == nil else { return }
             let prevActive = activeWindowId
             let previousWindow = windowTopology.first(where: { $0.window_id == prevActive })
             let rawItems = evt.windows ?? []
@@ -2416,11 +2588,10 @@ public final class MobileSessionViewModel {
                     if let fallback {
                         activateWindow(fallback.window_id)
                     } else {
-                        let bundleID = previousWindow?.bundle_id ?? ""
+                        let bundleID = previousWindow?.bundle_id ?? activeAdaptState.bundleId
                         // A transient capture gap is not confirmation that the last window closed.
                         awaitRemoteWindow(RemoteWindowTarget(bundleID: bundleID, windowID: prevActive),
                                           title: previousWindow?.displayTitle ?? L10nStore.shared.t("ws.current_window"))
-                        lostWindowID = prevActive
                         requestHostAppLibrary(includeInstalled: false)
                         return
                     }
@@ -2490,6 +2661,10 @@ public final class MobileSessionViewModel {
         let decoder = JSONDecoder()
 
         switch kind {
+        case "video_stats":
+            if let stats = try? decoder.decode(HostVideoStats.self, from: data),
+               activeWindowId != 0, stats.windowId == activeWindowId { hostVideoStats = stats }
+
         case "capture_state":
             guard activeWindowId != 0, let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   (response["windowId"] as? NSNumber)?.uint32Value == activeWindowId else { return }
@@ -2497,14 +2672,14 @@ public final class MobileSessionViewModel {
             case "recovering", "failed":
                 layoutWait?.cancel()
                 videoStage = response["state"] as? String == "failed" ? .failed : .recovering
-                if videoStage == .failed { pendingVisit = nil }
-                layoutWait?.cancel()
+                if videoStage == .failed { pendingVisit = nil; pictureTimeout?.cancel() }
                 videoSelection &+= 1
+                if videoStage == .recovering { watchFirstPicture() }
                 videoPipeline.resetForWindow(activeWindowId, selection: videoSelection)
             case "streaming" where [.waiting, .recovering, .failed].contains(videoStage):
                 let resuming = videoStage != .waiting
                 videoStage = .inTransit
-                if resuming { bridge?.requestKeyframe(windowID: activeWindowId) }
+                if resuming { watchFirstPicture(); bridge?.requestKeyframe(windowID: activeWindowId) }
             default: break
             }
 
@@ -2513,8 +2688,12 @@ public final class MobileSessionViewModel {
                   let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
             let failedID = (response["windowId"] as? NSNumber)?.uint32Value ?? 0
             let pending = pendingWindowTarget
+            func unavailable() {
+                if response["closed"] as? Bool == true { showWindowUnavailable() }
+                else { startupFailed(.busy) }
+            }
             if let pinID = response["pinId"] as? String {
-                if pinID == pendingRemotePinID { showWindowUnavailable() }
+                if pinID == pendingRemotePinID { unavailable() }
             } else if failedID != 0 {
                 guard failedID == (pending?.windowID ?? activeWindowId) else { return }
                 if pending == nil, response["closed"] as? Bool == true, let app = currentApp {
@@ -2527,10 +2706,10 @@ public final class MobileSessionViewModel {
                     }
                     return
                 }
-                showWindowUnavailable()
+                unavailable()
             } else if let bundleID = response["bundleId"] as? String, let pending,
                       bundleID.caseInsensitiveCompare(pending.bundleID) == .orderedSame {
-                showWindowUnavailable()
+                unavailable()
             }
 
         case "watch_pins_snapshot":

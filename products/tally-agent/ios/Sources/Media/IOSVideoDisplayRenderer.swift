@@ -10,6 +10,10 @@ public final class IOSVideoPipeline: @unchecked Sendable {
     private let decodeQueue = DispatchQueue(label: "app.tally.ios.video.decode", qos: .userInteractive)
 
     private let log = Logger(subsystem: "app.dingpin.remote", category: "video")
+    private let inputLock = NSLock()
+    private var inbox = VideoBacklog<EncodedVideoPacket>(windowID: 0, selection: 0)
+    private var maxWaitMs = 0
+    private var resyncs = 0
     private var startup = VideoStartupTrace()
     private var pendingKeyframe: EncodedVideoPacket?
     private var displayReadyObserver: NSObjectProtocol?
@@ -29,7 +33,7 @@ public final class IOSVideoPipeline: @unchecked Sendable {
     private var lastWidth: Int = 0
     private var lastHeight: Int = 0
 
-    var onTelemetryUpdate: ((UInt32, VideoTelemetry) -> Void)?
+    var onTelemetryUpdate: ((UInt32, VideoTelemetry, UInt64) -> Void)?
     private var selection: UInt64 = 0
     var onVideoStage: ((UInt32, RemoteVideoStage, UInt64) -> Void)?
     public var onHevcFailure: ((UInt32) -> Void)?
@@ -84,9 +88,15 @@ public final class IOSVideoPipeline: @unchecked Sendable {
     }
 
     public func resetForWindow(_ windowID: UInt32, selection: UInt64 = 0) {
+        // Order the reset before any drain submitted by the next selection.
+        inputLock.lock()
+        defer { inputLock.unlock() }
+        inbox = VideoBacklog(windowID: windowID, selection: selection)
         decodeQueue.async { [weak self] in
             guard let self else { return }
             self.selection = selection
+            self.maxWaitMs = 0
+            self.resyncs = 0
             self.beginStartup(windowID: windowID)
             self.formatDescription = nil
             self.cachedSPS = nil
@@ -164,7 +174,32 @@ public final class IOSVideoPipeline: @unchecked Sendable {
     }
 
     public func consumeFrame(_ packet: EncodedVideoPacket) {
-        decodeQueue.async { [weak self] in self?.decodeFrame(packet) }
+        inputLock.withLock {
+            guard inbox.push(packet, windowID: packet.windowID, key: packet.flags & 1 != 0,
+                             at: DispatchTime.now().uptimeNanoseconds) else { return }
+            scheduleDrain(inbox.selection)
+        }
+    }
+
+    private func scheduleDrain(_ selection: UInt64) {
+        decodeQueue.async { [weak self] in
+            guard let self, self.selection == selection else { return }
+            let work = self.inputLock.withLock {
+                self.inbox.take(selection: selection, at: DispatchTime.now().uptimeNanoseconds)
+            }
+            switch work {
+            case .frame(let packet, let waitMs):
+                self.maxWaitMs = max(self.maxWaitMs, waitMs)
+                self.decodeFrame(packet)
+            case .resync:
+                self.resyncs += 1
+                self.pendingKeyframe = nil
+                self.startup.requireKeyframe()
+                self.requestKeyframeThrottled(self.startup.windowID)
+            case nil: return
+            }
+            self.scheduleDrain(selection)
+        }
     }
 
     private func decodeFrame(_ packet: EncodedVideoPacket) {
@@ -362,6 +397,7 @@ public final class IOSVideoPipeline: @unchecked Sendable {
             let fps = Int((Double(self.framesInWindow) / dt).rounded())
             let mbps = (Double(self.bytesInWindow) * 8.0) / (dt * 1_000_000.0)
             let snap = VideoTelemetry(
+                queueMs: maxWaitMs, resyncs: resyncs,
                 codec: isHEVC ? "HEVC" : "H.264",
                 fps: fps,
                 bitrateMbps: mbps,
@@ -374,9 +410,11 @@ public final class IOSVideoPipeline: @unchecked Sendable {
             self.framesInWindow = 0
             self.bytesInWindow = 0
             self.windowStartCFAbsolute = now
-            self.onTelemetryUpdate?(packet.windowID, snap)
+            self.maxWaitMs = 0
+            self.onTelemetryUpdate?(packet.windowID, snap, selection)
         } else if self.totalDecodedFrames == 1 || resized {
             let snap = VideoTelemetry(
+                queueMs: maxWaitMs, resyncs: resyncs,
                 codec: isHEVC ? "HEVC" : "H.264",
                 fps: 0,
                 bitrateMbps: 0,
@@ -386,7 +424,7 @@ public final class IOSVideoPipeline: @unchecked Sendable {
                 actualHeight: Int(actual.height),
                 decodedFrames: self.totalDecodedFrames
             )
-            self.onTelemetryUpdate?(packet.windowID, snap)
+            self.onTelemetryUpdate?(packet.windowID, snap, selection)
         }
     }
 

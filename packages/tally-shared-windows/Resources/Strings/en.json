@@ -343,6 +343,7 @@
   "menubar.quit": "Quit Tally",
   "menubar.remote_status_connected": "Mobile Companion · Connected",
   "menubar.remote_status_on": "Mobile Companion · Ready",
+  "menubar.rescue_virtual_display": "Return Windows & Close Virtual Display",
   "menubar.resume_watch": "Resume Watch Alerts",
   "menubar.settings": "Preferences…",
   "nav.agent_companion": "Agent Companion",

@@ -7,6 +7,42 @@ import org.junit.Test
 
 class DecoderSchedulingTest {
     @Test
+    fun backloggedOutputsReleaseOldSlotsAndNeverCrossAReset() {
+        val slot = LatestDecodedOutput()
+        assertEquals(-1, slot.offer(4))
+        assertEquals(4, slot.offer(7))
+        assertEquals(7, slot.offer(1))
+        val shown = mutableListOf<Pair<Int, Boolean>>()
+        slot.drain { id, catchUp -> shown.add(id to catchUp) }
+        slot.offer(3)
+        slot.reset()
+        slot.drain { id, catchUp -> shown.add(id to catchUp) }
+        assertEquals(listOf(1 to true), shown)
+    }
+
+    @Test
+    fun countsOnlyDistinctRenderedPicturesAndIgnoresIdleGaps() {
+        val window = RenderWindow()
+        for (i in 1L..31L) {
+            window.record(i * 16_666_667L)
+            window.record(i * 16_666_667L)
+        }
+        assertEquals(60, window.fps)
+        window.record(2_000_000_000L)
+        assertEquals(0, window.fps)
+        assertEquals(0, window.worstGapMs)
+    }
+
+    @Test
+    fun backgroundResumeNeedsExactWindowOrExplicitDesktop() {
+        assertFalse(RemoteWindowTarget("", 7).canResume())
+        assertFalse(RemoteWindowTarget("app", 0).canResume())
+        assertFalse(RemoteWindowTarget(OpenUUConstants.FULL_DESKTOP_BUNDLE_ID, 7).canResume())
+        assertTrue(RemoteWindowTarget("app", 7).canResume())
+        assertTrue(RemoteWindowTarget(OpenUUConstants.FULL_DESKTOP_BUNDLE_ID, OpenUUConstants.FULL_DESKTOP_WINDOW_ID).canResume())
+    }
+
+    @Test
     fun resetIsolatesBufferedWorkFromPreviousStreamAndReturnsNewGeneration() {
         val queued = ArrayList<Runnable>()
         val delivered = ArrayList<String>()

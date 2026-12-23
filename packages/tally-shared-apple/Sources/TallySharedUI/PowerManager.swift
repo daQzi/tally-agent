@@ -91,11 +91,36 @@ public final class PowerManager {
 
     public var onSleep: (() -> Void)?
     public var onWake: (() -> Void)?
+    public var onSystemSleep: (() -> Void)?
+    public var onSystemWake: (() -> Void)?
     public var onScreenParametersChanged: (() -> Void)?
 
     public init() {
         self.isScreenLocked = Self.queryScreenLocked()
         let wsCenter = NSWorkspace.shared.notificationCenter
+
+        tokens.append(wsCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                DiagnosticLogger.power.info("System will sleep -> notifying remote host")
+                self?.onSystemSleep?()
+            }
+        })
+
+        tokens.append(wsCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.isScreenLocked = Self.queryScreenLocked()
+                DiagnosticLogger.power.info("System did wake -> refreshing transport and cloud state")
+                self?.onSystemWake?()
+            }
+        })
 
         tokens.append(wsCenter.addObserver(
             forName: NSWorkspace.screensDidSleepNotification,

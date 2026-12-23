@@ -98,13 +98,18 @@ class CoordStore:
                 pin_proof_hex TEXT NOT NULL DEFAULT '',
                 ticket TEXT NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
-                is_offline INTEGER NOT NULL DEFAULT 0
+                is_offline INTEGER NOT NULL DEFAULT 0,
+                last_register_client_ts_ms INTEGER NOT NULL DEFAULT 0
             );
             """
         )
         cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(devices)").fetchall()}
         if "is_offline" not in cols:
             conn.execute("ALTER TABLE devices ADD COLUMN is_offline INTEGER NOT NULL DEFAULT 0;")
+        if "last_register_client_ts_ms" not in cols:
+            conn.execute(
+                "ALTER TABLE devices ADD COLUMN last_register_client_ts_ms INTEGER NOT NULL DEFAULT 0;"
+            )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_endpoint_id ON devices(endpoint_id);")
         conn.commit()
         return conn
@@ -181,9 +186,11 @@ class CoordStore:
         pin_proof_hex: str,
         ticket: str,
         now_ms: int,
+        client_timestamp_ms: int = 0,
     ) -> bool:
         """Upsert device registration; returns True if persisted to SQLite, False if heartbeat-throttled in RAM."""
         fingerprint = (device_id, device_name, endpoint_id, pubkey_hex, pin_proof_hex, ticket)
+        incoming_client_ts = int(client_timestamp_ms or 0)
         with self._db_lock:
             cached = self._live_cache.get(code)
             if cached is not None:
@@ -197,12 +204,17 @@ class CoordStore:
                     and (now_ms - int(cached["last_db_write_ms"])) < self.heartbeat_db_interval_ms
                 ):
                     cached["updated_at_ms"] = now_ms
+                    cached["last_register_client_ts_ms"] = max(
+                        int(cached.get("last_register_client_ts_ms", 0)),
+                        incoming_client_ts,
+                    )
                     return False
 
             existing = self._conn.execute(
-                "SELECT pubkey_hex, updated_at_ms FROM devices WHERE device_code = ?",
+                "SELECT pubkey_hex, updated_at_ms, last_register_client_ts_ms FROM devices WHERE device_code = ?",
                 (code,),
             ).fetchone()
+            effective_client_ts = incoming_client_ts
             if existing is not None:
                 owner = str(existing["pubkey_hex"]).lower()
                 effective_updated = int(existing["updated_at_ms"])
@@ -210,12 +222,18 @@ class CoordStore:
                     effective_updated = max(effective_updated, int(cached["updated_at_ms"]))
                 if owner != pubkey_hex and (now_ms - effective_updated) <= OWNERSHIP_TTL_MS:
                     raise HTTPException(status_code=403, detail="device_code owned by another key")
+                if owner == pubkey_hex:
+                    effective_client_ts = max(
+                        effective_client_ts,
+                        int(existing["last_register_client_ts_ms"] or 0),
+                        int(cached.get("last_register_client_ts_ms", 0)) if cached is not None else 0,
+                    )
 
             self._conn.execute(
                 """
                 INSERT INTO devices (
-                    device_code, device_id, device_name, endpoint_id, pubkey_hex, pin_proof_hex, ticket, updated_at_ms, is_offline
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+                    device_code, device_id, device_name, endpoint_id, pubkey_hex, pin_proof_hex, ticket, updated_at_ms, is_offline, last_register_client_ts_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
                 ON CONFLICT(device_code) DO UPDATE SET
                     device_id = excluded.device_id,
                     device_name = excluded.device_name,
@@ -224,9 +242,24 @@ class CoordStore:
                     pin_proof_hex = excluded.pin_proof_hex,
                     ticket = excluded.ticket,
                     updated_at_ms = excluded.updated_at_ms,
-                    is_offline = 0
+                    is_offline = 0,
+                    last_register_client_ts_ms = CASE
+                        WHEN lower(devices.pubkey_hex) = excluded.pubkey_hex
+                            THEN MAX(devices.last_register_client_ts_ms, excluded.last_register_client_ts_ms)
+                        ELSE excluded.last_register_client_ts_ms
+                    END
                 """,
-                (code, device_id, device_name, endpoint_id, pubkey_hex, pin_proof_hex, ticket, now_ms),
+                (
+                    code,
+                    device_id,
+                    device_name,
+                    endpoint_id,
+                    pubkey_hex,
+                    pin_proof_hex,
+                    ticket,
+                    now_ms,
+                    effective_client_ts,
+                ),
             )
             self._conn.commit()
             self._live_cache[code] = {
@@ -239,16 +272,28 @@ class CoordStore:
                 "ticket": ticket,
                 "updated_at_ms": now_ms,
                 "is_offline": False,
+                "last_register_client_ts_ms": effective_client_ts,
                 "last_db_write_ms": now_ms,
                 "fingerprint": fingerprint,
             }
             return True
 
-    def mark_offline(self, *, code: str, endpoint_id: str, pubkey_hex: str) -> bool:
-        """Mark a device offline without modifying updated_at_ms (preserves 30-day code ownership)."""
+    def mark_offline(
+        self,
+        *,
+        code: str,
+        endpoint_id: str,
+        pubkey_hex: str,
+        client_timestamp_ms: int | None = None,
+    ) -> bool:
+        """Mark a device offline without modifying updated_at_ms (preserves 30-day code ownership).
+
+        Ignores stale out-of-order unregister requests whose client_timestamp_ms is older than
+        the latest accepted registration timestamp from the same owner key.
+        """
         with self._db_lock:
             row = self._conn.execute(
-                "SELECT pubkey_hex FROM devices WHERE device_code = ?",
+                "SELECT pubkey_hex, last_register_client_ts_ms FROM devices WHERE device_code = ?",
                 (code,),
             ).fetchone()
             cached = self._live_cache.get(code)
@@ -261,6 +306,20 @@ class CoordStore:
                 return False
             if owner != pubkey_hex:
                 raise HTTPException(status_code=403, detail="device_code owned by another key")
+
+            latest_register_ts = 0
+            if row is not None:
+                latest_register_ts = max(latest_register_ts, int(row["last_register_client_ts_ms"] or 0))
+            if cached is not None and str(cached["pubkey_hex"]).lower() == pubkey_hex:
+                latest_register_ts = max(
+                    latest_register_ts, int(cached.get("last_register_client_ts_ms", 0) or 0)
+                )
+            if (
+                client_timestamp_ms is not None
+                and latest_register_ts > 0
+                and int(client_timestamp_ms) < latest_register_ts
+            ):
+                return False
 
             cur = self._conn.execute(
                 "UPDATE devices SET is_offline = 1 WHERE device_code = ? AND lower(pubkey_hex) = ?",
@@ -854,6 +913,7 @@ def register_device(req: CoordRegisterReq) -> dict[str, Any]:
         pin_proof_hex=pin_proof_hex,
         ticket=req.ticket,
         now_ms=now_ms,
+        client_timestamp_ms=int(req.timestamp_ms),
     )
 
     return {"ok": True, "assigned_code": code, "message": "ok"}
@@ -881,9 +941,15 @@ def unregister_device(req: CoordUnregisterReq) -> dict[str, Any]:
     msg = f"openuu-coord-unregister-v1:{code}:{req.endpoint_id}:{req.timestamp_ms}".encode("utf-8")
     _verify_ed25519_sig(pubkey_hex, signature_hex, msg)
 
-    get_store().mark_offline(code=code, endpoint_id=endpoint_id, pubkey_hex=pubkey_hex)
-    get_punch_store().mark_host_offline(endpoint_id)
-    return {"ok": True, "offline": True}
+    applied = get_store().mark_offline(
+        code=code,
+        endpoint_id=endpoint_id,
+        pubkey_hex=pubkey_hex,
+        client_timestamp_ms=int(req.timestamp_ms),
+    )
+    if applied:
+        get_punch_store().mark_host_offline(endpoint_id)
+    return {"ok": True, "offline": bool(applied)}
 
 
 @app.get("/v1/resolve/{raw_code}")

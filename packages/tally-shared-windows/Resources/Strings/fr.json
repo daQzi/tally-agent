@@ -343,6 +343,7 @@
   "menubar.quit": "Quitter Tally",
   "menubar.remote_status_connected": "Compagnon mobile · Connecté",
   "menubar.remote_status_on": "Compagnon mobile · Prêt",
+  "menubar.rescue_virtual_display": "Rappeler les fenêtres et fermer l’écran virtuel",
   "menubar.resume_watch": "Reprendre les alertes",
   "menubar.settings": "Préférences…",
   "nav.agent_companion": "Compagnon Agent",

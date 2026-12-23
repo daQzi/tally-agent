@@ -387,6 +387,9 @@ jobs:
             "TALLY_CUSTOM_CA_PEM=$caFile" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           }
 
+      - name: Replay Windows remote video pacing
+        run: dotnet run --project tests/WindowsRemote/WindowsRemote.csproj
+
       - name: Replay Windows Listen history and transcription
         run: dotnet run --project tests/WindowsListen/WindowsListen.csproj
 

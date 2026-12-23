@@ -521,6 +521,7 @@
 "menubar.remote_status_on" = "Compagnon mobile · Prêt";
 "menubar.remote_status_connected" = "Compagnon mobile · Connecté";
 "menubar.privacy_curtain" = "Écran discret";
+"menubar.rescue_virtual_display" = "Rappeler les fenêtres et fermer l’écran virtuel";
 "menubar.settings" = "Préférences…";
 "menubar.quit" = "Quitter Tally";
 "home.pins_empty_title" = "Aucun suivi actif";

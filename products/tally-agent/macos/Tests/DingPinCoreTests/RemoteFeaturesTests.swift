@@ -87,6 +87,32 @@ struct RemoteFeaturesTests {
         #expect(old.markSent() == false)
     }
 
+    @Test("LAN responds to a backlog before restoring high refresh after three clean seconds")
+    func lanStreamRecovery() {
+        var budget = LANStreamBudget()
+        func update(rttMs: UInt32, congested: Bool, now: TimeInterval) -> Bool {
+            budget.update(rttMs: rttMs, congested: congested, now: now)
+        }
+        #expect(!update(rttMs: 12, congested: false, now: 0))
+        #expect(update(rttMs: 12, congested: false, now: 3))
+        #expect(budget.level.fps == 120)
+        #expect(update(rttMs: 12, congested: true, now: 4))
+        #expect(budget.level.fps == 60)
+        #expect(update(rttMs: 320, congested: false, now: 5))
+        #expect(budget.level.fps == 30)
+        #expect(!update(rttMs: 12, congested: false, now: 6))
+        #expect(!update(rttMs: 305, congested: false, now: 7))
+        #expect(!update(rttMs: 12, congested: false, now: 9))
+        #expect(update(rttMs: 12, congested: false, now: 12))
+        #expect(budget.level.fps == 120)
+        _ = update(rttMs: 310, congested: false, now: 13)
+        _ = update(rttMs: 90, congested: false, now: 14)
+        _ = update(rttMs: 12, congested: false, now: 17)
+        #expect(budget.level.fps == 60)
+        _ = update(rttMs: 12, congested: false, now: 20)
+        #expect(budget.level.fps == 120)
+    }
+
     @Test("Pointer coordinates respect units and the visible target's exclusive edges")
     func remotePointerGeometry() {
         let size = CGSize(width: 1280, height: 800)
@@ -632,5 +658,70 @@ struct RemoteFeaturesTests {
         )
         let landscapeResolved = VirtualDisplayLayoutPolicy.resolveLogicalSize(forPreferredSize: landscapePref)
         #expect(landscapeResolved.width == 2560 && landscapeResolved.height == 1504)
+    }
+
+    @Test("Physical display restore geometry preserves edge-snapped/full-width windows and clamps oversized frames")
+    func physicalDisplayRestoreGeometry() {
+        let laptopVisible = CGRect(x: 0, y: 38, width: 1470, height: 918)
+
+        // Full-width / edge-snapped window (real log case: Antigravity) restores to exact (0, 52)
+        let exact = PhysicalDisplayRestoreGeometry.resolveTarget(
+            originalFrame: CGRect(x: 0, y: 52, width: 1470, height: 859),
+            targetSize: CGSize(width: 1470, height: 859),
+            physicalVisibleFrames: [laptopVisible],
+            fallbackVisibleFrame: laptopVisible
+        )
+        #expect(exact.origin == CGPoint(x: 0, y: 52))
+        #expect(exact.size == CGSize(width: 1470, height: 859))
+
+        // Window slightly overlapping menu bar (real log case: Codex y=34) clamps cleanly to visible.minY=38
+        let topClamped = PhysicalDisplayRestoreGeometry.resolveTarget(
+            originalFrame: CGRect(x: 20, y: 34, width: 1450, height: 843),
+            targetSize: CGSize(width: 1450, height: 843),
+            physicalVisibleFrames: [laptopVisible],
+            fallbackVisibleFrame: laptopVisible
+        )
+        #expect(topClamped.origin == CGPoint(x: 20, y: 38))
+        #expect(topClamped.size == CGSize(width: 1450, height: 843))
+
+        // Oversized window from unplugged external monitor clamps cleanly onto laptop visibleFrame
+        let fromUnplugged = PhysicalDisplayRestoreGeometry.resolveTarget(
+            originalFrame: CGRect(x: 1800, y: 40, width: 2560, height: 1400),
+            targetSize: CGSize(width: 2560, height: 1400),
+            physicalVisibleFrames: [laptopVisible],
+            fallbackVisibleFrame: laptopVisible
+        )
+        #expect(fromUnplugged.origin == CGPoint(x: 0, y: 38))
+        #expect(fromUnplugged.size == CGSize(width: 1470, height: 918))
+
+        // Secondary attached monitor preserves window on its original display
+        let secondaryVisible = CGRect(x: 1470, y: 25, width: 1920, height: 1055)
+        let onSecondary = PhysicalDisplayRestoreGeometry.resolveTarget(
+            originalFrame: CGRect(x: 1600, y: 100, width: 1200, height: 800),
+            targetSize: CGSize(width: 1200, height: 800),
+            physicalVisibleFrames: [laptopVisible, secondaryVisible],
+            fallbackVisibleFrame: laptopVisible
+        )
+        #expect(onSecondary.origin == CGPoint(x: 1600, y: 100))
+        #expect(onSecondary.size == CGSize(width: 1200, height: 800))
+
+        // Oversized virtual-display window (520x993 > laptop visible height 918) triggers pre-move shrink
+        #expect(PhysicalDisplayRestoreGeometry.needsPreMoveShrink(
+            currentSize: CGSize(width: 520, height: 993),
+            targetSize: CGSize(width: 1470, height: 859),
+            destinationVisibleFrame: laptopVisible
+        ))
+        #expect(!PhysicalDisplayRestoreGeometry.needsPreMoveShrink(
+            currentSize: CGSize(width: 800, height: 600),
+            targetSize: CGSize(width: 800, height: 600),
+            destinationVisibleFrame: laptopVisible
+        ))
+
+        // Cocoa bottom-left visibleFrame converts to CoreGraphics top-left coordinates
+        let cgPrimary = PhysicalDisplayRestoreGeometry.cocoaVisibleFrameToCG(
+            CGRect(x: 0, y: 0, width: 1470, height: 918),
+            primaryScreenHeight: 956
+        )
+        #expect(cgPrimary == laptopVisible)
     }
 }

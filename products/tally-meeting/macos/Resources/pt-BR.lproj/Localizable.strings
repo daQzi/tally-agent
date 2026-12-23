@@ -521,6 +521,7 @@
 "menubar.remote_status_on" = "Companheiro móvel · Pronto";
 "menubar.remote_status_connected" = "Companheiro móvel · Conectado";
 "menubar.privacy_curtain" = "Cortina privada";
+"menubar.rescue_virtual_display" = "Trazer janelas e fechar tela virtual";
 "menubar.settings" = "Preferências…";
 "menubar.quit" = "Sair do Tally";
 "home.pins_empty_title" = "Nenhum monitor ativo";

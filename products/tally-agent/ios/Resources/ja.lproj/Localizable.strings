@@ -475,6 +475,15 @@
 "ws.video_decoding" = "最初のフレームを表示中";
 "ws.video_recovering" = "コンピュータで映像を復旧中";
 "ws.video_failed" = "画面収録に失敗しました。ウインドウを開き直してください";
+"ws.retry_window" = "再試行";
+"ws.remote_busy" = "パソコンが応答しません。再試行してください";
+"ws.window_timeout" = "ウインドウ情報の取得がタイムアウトしました";
+"ws.picture_timeout" = "映像の待機がタイムアウトしました";
+"ws.stats_host" = "取込 %d · エンコード %d · 送信 %d FPS";
+"ws.stats_delay" = "エンコード %d ms · 送信待ち %d ms";
+"ws.stats_display" = "デコード %d FPS（%d ms）· 描画 %d FPS";
+"ws.stats_queue" = "待機 %d · スキップ %d · 最大間隔 %d ms";
+"ws.stats_layer" = "表示キュー %d FPS · 待機 %d ms · 再同期 %d 回";
 "ws.video_ready" = "映像を表示中";
 "ws.waiting_keyframe" = "リモート映像のキーフレームを待機中…";
 "ws.apps" = "ピン";

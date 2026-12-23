@@ -343,6 +343,7 @@
   "menubar.quit": "Sair do Tally",
   "menubar.remote_status_connected": "Companheiro móvel · Conectado",
   "menubar.remote_status_on": "Companheiro móvel · Pronto",
+  "menubar.rescue_virtual_display": "Trazer janelas e fechar tela virtual",
   "menubar.resume_watch": "Retomar alertas",
   "menubar.settings": "Preferências…",
   "nav.agent_companion": "Companheiro Agent",

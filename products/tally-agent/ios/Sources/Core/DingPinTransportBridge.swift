@@ -685,11 +685,12 @@ public final class DingPinTransportBridge: @unchecked Sendable {
         #endif
     }
 
-    public func startRemoteSession(bundleID: String, windowID: UInt32 = 0) {
+    @discardableResult
+    public func startRemoteSession(bundleID: String, windowID: UInt32 = 0) -> Bool {
         #if canImport(CDingPinTransport)
-        bundleID.withCString { ptr in
-            _ = openuu_start_remote_session(runtime, ptr, windowID)
-        }
+        return bundleID.withCString { openuu_start_remote_session(runtime, $0, windowID) == 0 }
+        #else
+        return false
         #endif
     }
 

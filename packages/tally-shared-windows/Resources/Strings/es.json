@@ -343,6 +343,7 @@
   "menubar.quit": "Salir de Tally",
   "menubar.remote_status_connected": "Asistente Móvil · Conectado",
   "menubar.remote_status_on": "Asistente Móvil · Listo",
+  "menubar.rescue_virtual_display": "Devolver ventanas y cerrar pantalla virtual",
   "menubar.resume_watch": "Reanudar alertas",
   "menubar.settings": "Preferencias…",
   "nav.agent_companion": "Asistente Agent",

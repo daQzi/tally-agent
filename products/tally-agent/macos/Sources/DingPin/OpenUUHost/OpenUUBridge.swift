@@ -291,6 +291,8 @@ struct ControlEventMessage: Codable, Sendable {
     var normalized: Bool? = nil
     let link_mode: String?
     let rtt_ms: UInt32?
+    let write_fps: UInt32?
+    let queue_ms: UInt32?
     let remote_addr: String?
     let audio_enabled: Bool?
     let mute_host: Bool?

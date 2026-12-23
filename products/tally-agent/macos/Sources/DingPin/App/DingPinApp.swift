@@ -152,6 +152,28 @@ private struct MenuBarPopoverView: View {
                 .buttonStyle(TactilePressButtonStyle(pressedScale: 0.98))
             }
 
+            if appState.needsRemoteWindowOrVirtualDisplayRescue {
+                Button {
+                    appState.restoreAllRemoteHostWindows()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.uturn.backward.square")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(L10n.tr("menubar.rescue_virtual_display", default: "收回远程窗口并关闭虚拟屏"))
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(palette.homeInk)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(palette.recessedBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(palette.specularRimGradient, lineWidth: 0.75)
+                    )
+                }
+                .buttonStyle(TactilePressButtonStyle(pressedScale: 0.98))
+            }
+
             // 2. 突出主入口：打开 Tally 主页
             Button {
                 appState.openMainHome(section: .bots)

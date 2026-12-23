@@ -343,6 +343,7 @@
   "menubar.quit": "Tally beenden",
   "menubar.remote_status_connected": "Smartphone-Begleiter · Verbunden",
   "menubar.remote_status_on": "Smartphone-Begleiter · Bereit",
+  "menubar.rescue_virtual_display": "Fenster zurückholen & virtuelles Display schließen",
   "menubar.resume_watch": "Watch-Alarme fortsetzen",
   "menubar.settings": "Einstellungen…",
   "nav.agent_companion": "Agent-Begleiter",

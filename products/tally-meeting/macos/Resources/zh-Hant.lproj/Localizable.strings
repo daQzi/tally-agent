@@ -521,6 +521,7 @@
 "menubar.remote_status_on" = "手機伴侶 · 就緒";
 "menubar.remote_status_connected" = "手機伴侶 · 已連線";
 "menubar.privacy_curtain" = "熄屏防窺";
+"menubar.rescue_virtual_display" = "收回遠端視窗並關閉虛擬螢幕";
 "menubar.settings" = "偏好設定…";
 "menubar.quit" = "結束 Tally";
 "home.pins_empty_title" = "目前沒有監控工作";

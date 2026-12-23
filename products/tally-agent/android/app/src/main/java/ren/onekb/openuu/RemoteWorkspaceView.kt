@@ -914,7 +914,9 @@ fun RemoteWorkspaceView(
             RemoteConnectingBackdrop(
                 title = pendingRemoteTitle ?: activeRemoteTitle,
                 thumbnailBase64 = pendingRemotePinId?.let { pinThumbnails[it]?.imageBase64 },
-                onBack = onBackToMonitor
+                onBack = onBackToMonitor,
+                error = videoStage.takeIf { it.isRemoteStartupError },
+                onRetry = viewModel::retryRemoteWindow
             )
         } else if (isFullDesktop) {
             Box(Modifier.fillMaxSize()) {
@@ -1238,6 +1240,8 @@ fun RemoteWorkspaceView(
             streamQualityPreset = streamQualityPreset,
             highRefreshEnabled = highRefreshEnabled,
             videoTelemetry = telemetry,
+            hostStats = viewModel.hostVideoStats.collectAsState().value,
+            linkBadge = linkBadge,
             videoStage = videoStage,
             videoFitMode = videoFitMode,
             zoom = zoom,
@@ -1621,6 +1625,8 @@ private fun SessionControlSheet(
     streamQualityPreset: StreamQualityPreset,
     highRefreshEnabled: Boolean,
     videoTelemetry: VideoTelemetry,
+    hostStats: HostVideoStats?,
+    linkBadge: String,
     videoStage: String,
     videoFitMode: VideoFitMode,
     zoom: Float,
@@ -2054,6 +2060,20 @@ private fun SessionControlSheet(
                         AnimatedVisibility(visible = showDiagnostics) {
                             Column {
                                 HorizontalDivider(thickness = 0.5.dp, color = colors.border)
+                                if (hasActiveWindow) {
+                                    Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        @Composable fun line(value: String) {
+                                            Text(value, fontSize = 11.sp, color = colors.ink, fontFamily = FontFamily.Monospace)
+                                        }
+                                        line(linkBadge)
+                                        hostStats?.let {
+                                            line(tr("ws.stats_host", it.captureFps, it.encodeFps, it.writeFps))
+                                            line(tr("ws.stats_delay", it.encodeMs, it.queueMs))
+                                        }
+                                        line(tr("ws.stats_display", videoTelemetry.decodeFps, videoTelemetry.decodeMs, videoTelemetry.fps))
+                                        line(tr("ws.stats_queue", videoTelemetry.pendingFrames, videoTelemetry.skippedFrames, videoTelemetry.worstGapMs))
+                                    }
+                                }
                                 SheetSwitchRow(tr("ws.toggle_hud"), showDebugHud, onToggleDebugHud)
                                 if (hasActiveWindow) {
                                     HorizontalDivider(thickness = 0.5.dp, color = colors.border)
@@ -2851,9 +2871,12 @@ private fun RemoteVideoCanvas(
             // Keep the decoder surface attached underneath the opaque loading state.
             Surface(color = colors.surface.copy(alpha = 1f), modifier = Modifier.matchParentSize()) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    if (videoStage != "ws.video_failed") CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    if (!videoStage.isRemoteStartupError) CircularProgressIndicator(modifier = Modifier.size(24.dp))
                     Text(tr(videoStage), style = MaterialTheme.typography.bodySmall, color = colors.ink,
                         modifier = Modifier.padding(12.dp))
+                    if (videoStage.isRemoteStartupError) {
+                        TextButton(onClick = viewModel::retryRemoteWindow) { Text(tr("ws.retry_window")) }
+                    }
                 }
             }
         }
@@ -3998,7 +4021,9 @@ private fun TouchLoupeOverlay(
 private fun RemoteConnectingBackdrop(
     title: String,
     thumbnailBase64: String?,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    error: String?,
+    onRetry: () -> Unit
 ) {
     val colors = LocalDingPinColors.current
     Box(
@@ -4059,7 +4084,7 @@ private fun RemoteConnectingBackdrop(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                CircularProgressIndicator(
+                if (error == null) CircularProgressIndicator(
                     modifier = Modifier.size(26.dp),
                     strokeWidth = 2.4.dp,
                     color = colors.ink
@@ -4075,10 +4100,11 @@ private fun RemoteConnectingBackdrop(
                     )
                 }
                 Text(
-                    text = tr("ws.connecting_window"),
+                    text = tr(error ?: "ws.connecting_window"),
                     color = colors.muted,
                     fontSize = 12.sp
                 )
+                if (error != null) TextButton(onClick = onRetry) { Text(tr("ws.retry_window")) }
             }
         }
     }

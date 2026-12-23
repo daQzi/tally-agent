@@ -12,8 +12,31 @@ final class VirtualDisplayManager {
     private let retirement = VirtualDisplayRetirement<AnyObject>()
     private(set) var displayID: CGDirectDisplayID = 0 {
         didSet {
-            if displayID != oldValue { onDisplayIDChanged?(displayID) }
+            if displayID != oldValue {
+                onDisplayIDChanged?(displayID)
+                onLifecycleStateChanged?()
+            }
         }
+    }
+    var onLifecycleStateChanged: (@MainActor () -> Void)?
+
+    init() {
+        retirement.onParkedStateChanged = { [weak self] in
+            self?.onLifecycleStateChanged?()
+        }
+    }
+
+    var effectiveVirtualDisplayID: CGDirectDisplayID {
+        displayID != 0 ? displayID : (retirement.parkedID ?? 0)
+    }
+
+    var hasActiveOrParkedVirtualDisplay: Bool {
+        isActive || retirement.parkedID != nil
+    }
+
+    var hasTrackedMovedWindows: Bool {
+        _ = loadLedgerIfNeeded()
+        return !movedWindows.isEmpty
     }
     private struct MovedWindow: Equatable {
         let pid: pid_t
@@ -159,7 +182,10 @@ final class VirtualDisplayManager {
     }
 
     func isWindowOnVirtualDisplay(_ frame: CGRect) -> Bool {
-        guard let vb = displayBounds else { return false }
+        let vid = effectiveVirtualDisplayID
+        guard vid != 0 else { return false }
+        let vb = CGDisplayBounds(vid)
+        guard vb.width > 0, vb.height > 0 else { return false }
         return vb.insetBy(dx: -2, dy: -2).contains(frame)
     }
 
@@ -190,6 +216,7 @@ final class VirtualDisplayManager {
         if let parked = retirement.reuse() {
             virtualDisplayObject = parked.handle
             displayID = parked.id
+            OpenUULogger.shared.info("VD", "reused parked virtual display id=\(parked.id)")
             if let preferredLogicalSize { _ = reconfigureIfNeeded(preferredLogicalSize: preferredLogicalSize) }
             return true
         }
@@ -252,6 +279,7 @@ final class VirtualDisplayManager {
             self.configuredLogicalSize = target
             newDisplayID = vid
             self.displayID = vid
+            OpenUULogger.shared.info("VD", "created virtual display id=\(vid) size=\(target.width)x\(target.height)")
             // Do NOT Thread.sleep here (this runs on the main actor): readiness is awaited asynchronously
             // by `ensureVirtualDisplayReady()`.
             return true
@@ -307,11 +335,15 @@ final class VirtualDisplayManager {
         return true
     }
 
-    func destroyVirtualDisplay() {
+    func destroyVirtualDisplay(forceImmediate: Bool = false) {
         let ledgerAvailable = loadLedgerIfNeeded()
         let snapshot = movedWindows
         let pidsSnapshot = knownSharedPIDs
-        let oldID = displayID != 0 ? displayID : (retirement.parkedID ?? 0)
+        let oldID = effectiveVirtualDisplayID
+        OpenUULogger.shared.info(
+            "VD",
+            "destroyVirtualDisplay oldID=\(oldID) forceImmediate=\(forceImmediate) tracked=\(snapshot.count)"
+        )
         if ledgerAvailable && AXIsProcessTrusted() {
             Self.restoreWindows(snapshot, extraPIDs: pidsSnapshot, virtualDisplayID: oldID)
         }
@@ -319,7 +351,18 @@ final class VirtualDisplayManager {
             guard let self, self.displayID == 0, ledgerAvailable else { return }
             await self.restoreWindowsVerified(snapshot, extraPIDs: pidsSnapshot, virtualDisplayID: oldID)
         }
-        if let handle = virtualDisplayObject {
+        if forceImmediate {
+            let hadDisplay = virtualDisplayObject != nil || retirement.parkedID != nil
+            if hadDisplay {
+                let topology = VirtualDisplayTopology.shared
+                topology.willChange()
+                virtualDisplayObject = nil
+                displayID = 0
+                retirement.retireImmediately(invalidate: { _ in })
+                if oldID != 0 { topology.didChange(oldID, online: false) }
+                onLifecycleStateChanged?()
+            }
+        } else if let handle = virtualDisplayObject {
             virtualDisplayObject = nil
             displayID = 0
             retirement.retire(handle, id: oldID, invalidate: { _ in }, afterRemoval: restoreAfterRemoval)
@@ -405,17 +448,40 @@ final class VirtualDisplayManager {
         return isWindowOnVirtualDisplay(placed)
     }
 
-    /// Return a single window back onto the physical display with 3-phase verified position + size restoration.
+    /// Return a single window back onto the physical display with verified position + size restoration.
     func returnWindowToMainDisplay(windowID: CGWindowID) async {
         guard loadLedgerIfNeeded(), let entry = movedWindows[windowID] else { return }
-        _ = await restoreWindow(windowID, entry: entry, excluding: displayID)
+        _ = await restoreWindow(windowID, entry: entry, excluding: effectiveVirtualDisplayID)
     }
 
     /// Move tracked windows to physical screens before restoring their dimensions.
     @discardableResult
     func returnAllWindowsToMainDisplayVerified() async -> WindowRestoreResult {
         guard loadLedgerIfNeeded() else { return WindowRestoreResult(ledgerUnavailable: true) }
-        return await restoreWindowsVerified(movedWindows, extraPIDs: knownSharedPIDs, virtualDisplayID: displayID != 0 ? displayID : (retirement.parkedID ?? 0))
+        return await restoreWindowsVerified(movedWindows, extraPIDs: knownSharedPIDs, virtualDisplayID: effectiveVirtualDisplayID)
+    }
+
+    static func isWindowDefinitivelyGone(
+        pid: pid_t,
+        windowID: CGWindowID,
+        launchDate: Date?,
+        bundleID: String? = nil
+    ) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return true }
+        if let launchDate, let currentLaunch = app.launchDate, currentLaunch != launchDate {
+            return true
+        }
+        if let bundleID, !bundleID.isEmpty, let actualBundle = app.bundleIdentifier, actualBundle != bundleID {
+            return true
+        }
+        let rawList = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+        let exists = rawList.contains { info in
+            let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+            let wid = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
+            return ownerPID == pid && wid == windowID
+        }
+        return !exists
     }
 
     @discardableResult
@@ -423,29 +489,94 @@ final class VirtualDisplayManager {
         axWin: AXUIElement,
         targetOrigin: CGPoint,
         targetSize: CGSize,
+        virtualDisplayID: CGDirectDisplayID = 0,
         shouldContinue: () -> Bool = { true }
     ) async -> Bool {
         guard !Task.isCancelled, shouldContinue() else { return false }
-        if PlacedMobileWindowRecord.matchesRestoredFrame(
-            AXWindowLookup.frame(of: axWin), origin: targetOrigin, size: targetSize
-        ) {
+        let initial = AXWindowLookup.frame(of: axWin)
+        if PlacedMobileWindowRecord.matchesRestoredFrame(initial, origin: targetOrigin, size: targetSize) {
             return true
+        }
+        // Shrink oversized windows (e.g. tall mobile virtual-display viewport) BEFORE moving across displays
+        // so WindowServer does not reject or misclamp the cross-display relocation.
+        if let initial,
+           (initial.width > targetSize.width + 4 || initial.height > targetSize.height + 4) {
+            AXWindowLookup.setSize(axWin, targetSize)
         }
         AXWindowLookup.setPosition(axWin, targetOrigin)
         try? await Task.sleep(for: .milliseconds(80))
-        for _ in 0..<3 {
+        var prevFrame: CGRect?
+        let physBounds = physicalDisplayBounds(excluding: virtualDisplayID)
+        let virtBounds: CGRect? = {
+            guard virtualDisplayID != 0 else { return nil }
+            let b = CGDisplayBounds(virtualDisplayID)
+            return b.width > 0 && b.height > 0 ? b : nil
+        }()
+        for pass in 0..<3 {
             guard !Task.isCancelled, shouldContinue() else { return false }
             AXWindowLookup.setSize(axWin, targetSize)
             AXWindowLookup.setPosition(axWin, targetOrigin)
             try? await Task.sleep(for: .milliseconds(70))
             guard !Task.isCancelled, shouldContinue() else { return false }
-            if PlacedMobileWindowRecord.matchesRestoredFrame(
-                AXWindowLookup.frame(of: axWin), origin: targetOrigin, size: targetSize
-            ) {
+            let actual = AXWindowLookup.frame(of: axWin)
+            if PlacedMobileWindowRecord.matchesRestoredFrame(actual, origin: targetOrigin, size: targetSize) {
                 return true
             }
+            if pass >= 1, let actual, let prevFrame {
+                let stabilized = abs(actual.minX - prevFrame.minX) <= 1
+                    && abs(actual.minY - prevFrame.minY) <= 1
+                    && abs(actual.width - prevFrame.width) <= 1
+                    && abs(actual.height - prevFrame.height) <= 1
+                let center = CGPoint(x: actual.midX, y: actual.midY)
+                let onPhysical = physBounds.contains { $0.contains(center) }
+                let onVirtual = virtBounds?.contains(center) ?? false
+                // Accept stable grid-snapped / min-size-clamped windows once confirmed on a physical screen.
+                if stabilized && onPhysical && !onVirtual
+                    && abs(actual.minX - targetOrigin.x) <= 24
+                    && abs(actual.minY - targetOrigin.y) <= 24
+                    && abs(actual.width - targetSize.width) <= 24
+                    && abs(actual.height - targetSize.height) <= 24 {
+                    return true
+                }
+            }
+            prevFrame = actual
         }
         return false
+    }
+
+    static func physicalVisibleBounds(excluding virtualDisplayID: CGDirectDisplayID) -> [CGRect] {
+        let screens = NSScreen.screens
+        let primaryHeight = screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? screens.first?.frame.height
+            ?? CGDisplayBounds(CGMainDisplayID()).height
+        let result = screens.compactMap { screen -> CGRect? in
+            if screen.localizedName.contains("Tally Virtual Display") { return nil }
+            guard let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+                return nil
+            }
+            let id = CGDirectDisplayID(num.uint32Value)
+            if id == virtualDisplayID || !VirtualDisplayTopology.isPhysical(id) { return nil }
+            let cg = PhysicalDisplayRestoreGeometry.cocoaVisibleFrameToCG(
+                screen.visibleFrame, primaryScreenHeight: primaryHeight
+            )
+            return cg.width >= 60 && cg.height >= 60 ? cg : nil
+        }
+        return result.isEmpty ? physicalDisplayBounds(excluding: virtualDisplayID) : result
+    }
+
+    static func safePhysicalTarget(
+        for originalFrame: CGRect,
+        targetSize: CGSize,
+        excluding virtualDisplayID: CGDirectDisplayID
+    ) -> PhysicalDisplayRestoreGeometry.TargetFrame {
+        let visible = physicalVisibleBounds(excluding: virtualDisplayID)
+        let fallback = visible.first ?? CGDisplayBounds(CGMainDisplayID())
+        return PhysicalDisplayRestoreGeometry.resolveTarget(
+            originalFrame: originalFrame,
+            targetSize: targetSize,
+            physicalVisibleFrames: visible,
+            fallbackVisibleFrame: fallback
+        )
     }
 
     static func safePhysicalOrigin(
@@ -453,26 +584,7 @@ final class VirtualDisplayManager {
         targetSize: CGSize,
         excluding virtualDisplayID: CGDirectDisplayID
     ) -> CGPoint {
-        let physical = physicalDisplayBounds(excluding: virtualDisplayID)
-        let mainBounds = CGDisplayBounds(CGMainDisplayID())
-        let origCenter = CGPoint(x: originalFrame.midX, y: originalFrame.midY)
-        let targetScreen = physical.first(where: { $0.contains(origCenter) }) ?? mainBounds
-        let safeArea = CGRect(
-            x: targetScreen.minX + 20,
-            y: targetScreen.minY + 40,
-            width: max(200, targetScreen.width - 40),
-            height: max(200, targetScreen.height - 60)
-        )
-        let orig = physical.contains(where: { $0.contains(origCenter) })
-            ? originalFrame.origin
-            : CGPoint(
-                x: targetScreen.minX + max(40, (targetScreen.width - targetSize.width) * 0.5),
-                y: targetScreen.minY + max(48, (targetScreen.height - targetSize.height) * 0.5)
-            )
-        return CGPoint(
-            x: min(max(orig.x, safeArea.minX), max(safeArea.minX, safeArea.maxX - targetSize.width)),
-            y: min(max(orig.y, safeArea.minY), max(safeArea.minY, safeArea.maxY - targetSize.height))
-        )
+        safePhysicalTarget(for: originalFrame, targetSize: targetSize, excluding: virtualDisplayID).origin
     }
 
     static func physicalDisplayBounds(excluding virtualDisplayID: CGDirectDisplayID) -> [CGRect] {
@@ -557,20 +669,34 @@ final class VirtualDisplayManager {
 
     private func restoreWindow(
         _ windowID: CGWindowID, entry: MovedWindow, excluding virtualDisplayID: CGDirectDisplayID
-    ) async -> (element: AXUIElement, verified: Bool)? {
-        guard AXIsProcessTrusted(), movedWindows[windowID] == entry, !restoringWindows.contains(windowID),
-              let axWin = Self.trackedWindow(windowID, entry: entry) else { return nil }
+    ) async -> (element: AXUIElement?, verified: Bool, pruned: Bool)? {
+        guard AXIsProcessTrusted(), movedWindows[windowID] == entry, !restoringWindows.contains(windowID) else {
+            return nil
+        }
+        guard let axWin = Self.trackedWindow(windowID, entry: entry) else {
+            if Self.isWindowDefinitivelyGone(
+                pid: entry.pid, windowID: windowID, launchDate: entry.processLaunchDate
+            ) {
+                let pruned = checkpoint(nil, windowID: windowID)
+                OpenUULogger.shared.info("VD", "pruned dead window=\(windowID) pid=\(entry.pid) ok=\(pruned)")
+                return (nil, pruned, pruned)
+            }
+            return nil
+        }
         let expectedDisplayID = displayID
         restoringWindows.insert(windowID)
         defer { restoringWindows.remove(windowID) }
-        let origin = Self.safePhysicalOrigin(
+        let target = Self.safePhysicalTarget(
             for: entry.originalFrame, targetSize: entry.originalFrame.size, excluding: virtualDisplayID
         )
         let verified = await Self.applyFrameVerified(
-            axWin: axWin, targetOrigin: origin, targetSize: entry.originalFrame.size,
+            axWin: axWin,
+            targetOrigin: target.origin,
+            targetSize: target.size,
+            virtualDisplayID: virtualDisplayID,
             shouldContinue: { self.movedWindows[windowID] == entry && self.displayID == expectedDisplayID }
         )
-        return (axWin, verified && checkpoint(nil, windowID: windowID))
+        return (axWin, verified && checkpoint(nil, windowID: windowID), false)
     }
 
     @discardableResult
@@ -582,17 +708,25 @@ final class VirtualDisplayManager {
         guard AXIsProcessTrusted() else { return result }
         let expectedDisplayID = displayID
         var handledAXWindows: [AXUIElement] = []
+        var prunedCount = 0
         for (windowID, entry) in entries {
-            guard displayID == expectedDisplayID else { return result }
+            guard !Task.isCancelled, displayID == expectedDisplayID else { return result }
             if let handled = await restoreWindow(windowID, entry: entry, excluding: virtualDisplayID) {
-                handledAXWindows.append(handled.element)
+                if let el = handled.element { handledAXWindows.append(el) }
+                if handled.pruned { prunedCount += 1 }
                 if handled.verified { result.markRestored(windowID) }
             }
         }
-        guard displayID == expectedDisplayID else { return result }
+        guard !Task.isCancelled, displayID == expectedDisplayID else { return result }
         Self.rescueOrphanedVirtualDisplayWindows(
             excludingHandled: handledAXWindows, extraPIDs: extraPIDs, virtualDisplayID: virtualDisplayID
         )
+        if !entries.isEmpty {
+            OpenUULogger.shared.info(
+                "VD",
+                "restoreWindowsVerified restored=\(result.restored.count) pruned=\(prunedCount) pending=\(result.pending.count)"
+            )
+        }
         return result
     }
 
@@ -603,17 +737,21 @@ final class VirtualDisplayManager {
     ) {
         var handledAXWindows: [AXUIElement] = []
 
-        // 1. Move explicitly tracked windows BACK TO PHYSICAL DISPLAY FIRST, then restore original dimensions.
+        // 1. Shrink oversized windows if needed, move to physical display, then restore exact dimensions.
         for (windowID, entry) in entries {
             if let axWin = trackedWindow(windowID, entry: entry) {
-                let origin = safePhysicalOrigin(
+                let target = safePhysicalTarget(
                     for: entry.originalFrame,
                     targetSize: entry.originalFrame.size,
                     excluding: virtualDisplayID
                 )
-                AXWindowLookup.setPosition(axWin, origin)
-                AXWindowLookup.setSize(axWin, entry.originalFrame.size)
-                AXWindowLookup.setPosition(axWin, origin)
+                if let current = AXWindowLookup.frame(of: axWin),
+                   (current.width > target.size.width + 4 || current.height > target.size.height + 4) {
+                    AXWindowLookup.setSize(axWin, target.size)
+                }
+                AXWindowLookup.setPosition(axWin, target.origin)
+                AXWindowLookup.setSize(axWin, target.size)
+                AXWindowLookup.setPosition(axWin, target.origin)
                 handledAXWindows.append(axWin)
             }
         }
@@ -630,53 +768,72 @@ final class VirtualDisplayManager {
         extraPIDs: Set<pid_t>,
         virtualDisplayID: CGDirectDisplayID
     ) {
-        let mainBounds = CGDisplayBounds(CGMainDisplayID())
-        let safeArea = CGRect(x: mainBounds.minX + 20, y: mainBounds.minY + 40,
-                              width: mainBounds.width - 40, height: mainBounds.height - 60)
         let physicalBounds = physicalDisplayBounds(excluding: virtualDisplayID)
+        let visibleBounds = physicalVisibleBounds(excluding: virtualDisplayID)
+        let mainVisible = visibleBounds.first ?? CGDisplayBounds(CGMainDisplayID())
         let vBounds: CGRect? = {
             guard virtualDisplayID != 0 else { return nil }
             let b = CGDisplayBounds(virtualDisplayID)
             return b.width > 0 && b.height > 0 ? b : nil
         }()
 
-        // CG identifies visible candidates only. Its bounds can be a tiny Stage
-        // Manager tile; check the real AX center before moving any new window.
+        // Scan `.optionOnScreenOnly` for general candidates AND `.optionAll` for known shared PIDs
+        // so windows stranded on a separate virtual-display Space or hidden app are always rescued.
         let sharedPIDs = expandDescendantPIDs(from: extraPIDs)
-        var visibleIDs: [pid_t: Set<CGWindowID>] = [:]
+        var candidateIDs: [pid_t: Set<CGWindowID>] = [:]
         let myPID = ProcessInfo.processInfo.processIdentifier
-        let cgList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-        for info in cgList as? [[String: Any]] ?? [] {
-            guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
-                  let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-                  pid > 0, pid != myPID,
-                  let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
-                  (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0.01 else { continue }
-            visibleIDs[pid, default: []].insert(id)
+        for options in [CGWindowListOption([.optionOnScreenOnly, .excludeDesktopElements]),
+                        CGWindowListOption([.optionAll, .excludeDesktopElements])] {
+            let includeOnlyShared = options.contains(.optionAll)
+            let cgList = CGWindowListCopyWindowInfo(options, kCGNullWindowID)
+            for info in cgList as? [[String: Any]] ?? [] {
+                guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                      let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                      pid > 0, pid != myPID,
+                      let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                      (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0.01 else { continue }
+                if includeOnlyShared && !sharedPIDs.contains(pid) { continue }
+                candidateIDs[pid, default: []].insert(id)
+            }
+        }
+        for pid in sharedPIDs where pid > 0 && pid != myPID {
+            candidateIDs[pid, default: []] = candidateIDs[pid, default: []]
         }
 
         var cascadeIndex = 0
-        for (pid, ids) in visibleIDs {
-            guard NSRunningApplication(processIdentifier: pid)?.isHidden == false else { continue }
+        for (pid, ids) in candidateIDs {
+            let isShared = sharedPIDs.contains(pid)
+            if !isShared && NSRunningApplication(processIdentifier: pid)?.isHidden != false { continue }
             let axList = allAXWindows(for: pid)
             for axWin in axList {
                 if handledAXWindows.contains(where: { CFEqual($0, axWin) }) {
                     continue
                 }
-                guard let id = AXWindowLookup.windowID(of: axWin), ids.contains(id),
-                      !AXWindowLookup.isMinimized(axWin), let frame = AXWindowLookup.frame(of: axWin),
+                if !isShared {
+                    guard let id = AXWindowLookup.windowID(of: axWin), ids.contains(id) else { continue }
+                }
+                guard !AXWindowLookup.isMinimized(axWin), let frame = AXWindowLookup.frame(of: axWin),
                       frame.width >= 100, frame.height >= 80 else {
                     continue
                 }
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 let onVirtual = vBounds?.contains(center) ?? false
                 let onPhysical = physicalBounds.contains { $0.contains(center) }
-                if onVirtual || (!onPhysical && sharedPIDs.contains(pid)) {
+                if onVirtual || (!onPhysical && isShared) {
                     let cascade = CGFloat(cascadeIndex % 8) * 32
                     cascadeIndex += 1
+                    let targetSize = CGSize(
+                        width: min(frame.width, mainVisible.width),
+                        height: min(frame.height, mainVisible.height)
+                    )
+                    if PhysicalDisplayRestoreGeometry.needsPreMoveShrink(
+                        currentSize: frame.size, targetSize: targetSize, destinationVisibleFrame: mainVisible
+                    ) {
+                        AXWindowLookup.setSize(axWin, targetSize)
+                    }
                     let origin = CGPoint(
-                        x: min(max(mainBounds.minX + 120 + cascade, safeArea.minX), max(safeArea.minX, safeArea.maxX - frame.width)),
-                        y: min(max(mainBounds.minY + 100 + cascade, safeArea.minY), max(safeArea.minY, safeArea.maxY - frame.height))
+                        x: min(max(mainVisible.minX + 60 + cascade, mainVisible.minX), max(mainVisible.minX, mainVisible.maxX - targetSize.width)),
+                        y: min(max(mainVisible.minY + 40 + cascade, mainVisible.minY), max(mainVisible.minY, mainVisible.maxY - targetSize.height))
                     )
                     AXWindowLookup.setPosition(axWin, origin)
                 }

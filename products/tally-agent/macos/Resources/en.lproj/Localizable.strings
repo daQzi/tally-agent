@@ -521,6 +521,7 @@
 "menubar.remote_status_on" = "Mobile Companion · Ready";
 "menubar.remote_status_connected" = "Mobile Companion · Connected";
 "menubar.privacy_curtain" = "Privacy Curtain";
+"menubar.rescue_virtual_display" = "Return Windows & Close Virtual Display";
 "menubar.settings" = "Preferences…";
 "menubar.quit" = "Quit Tally";
 "home.pins_empty_title" = "No active monitors";

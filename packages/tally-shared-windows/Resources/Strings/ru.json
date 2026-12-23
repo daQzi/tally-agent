@@ -343,6 +343,7 @@
   "menubar.quit": "Выйти из Tally",
   "menubar.remote_status_connected": "Мобильный помощник · Подключён",
   "menubar.remote_status_on": "Мобильный помощник · Готов",
+  "menubar.rescue_virtual_display": "Вернуть окна и закрыть виртуальный экран",
   "menubar.resume_watch": "Возобновить оповещения",
   "menubar.settings": "Настройки…",
   "nav.agent_companion": "Агент-компаньон",

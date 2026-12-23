@@ -521,6 +521,7 @@
 "menubar.remote_status_on" = "Smartphone-Begleiter · Bereit";
 "menubar.remote_status_connected" = "Smartphone-Begleiter · Verbunden";
 "menubar.privacy_curtain" = "Sichtschutz";
+"menubar.rescue_virtual_display" = "Fenster zurückholen & virtuelles Display schließen";
 "menubar.settings" = "Einstellungen…";
 "menubar.quit" = "Tally beenden";
 "home.pins_empty_title" = "Keine aktive Überwachung";
