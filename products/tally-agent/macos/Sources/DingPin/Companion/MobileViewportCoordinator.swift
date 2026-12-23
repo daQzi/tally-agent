@@ -579,10 +579,15 @@ final class MobileViewportCoordinator {
                    placedHeight: existing.placedHeight,
                    onVirtualDisplay: isOnVirtualDisplay(live)
                ) {
-                existing.userOverridden = true
-                placedRecords[spec.targetWindowID] = existing
-                saveLedger()
-                OpenUULogger.shared.info("MOBILE_VP", "detected host user manual resize on window \(spec.targetWindowID); yielding layout control")
+                let isLikelyMinWidthClamp = lastTelemetryByWindow[spec.targetWindowID]?.status == .minWidthClamped &&
+                    abs(live.height - existing.placedHeight) <= 16 &&
+                    live.width > existing.placedWidth
+                if !isLikelyMinWidthClamp {
+                    existing.userOverridden = true
+                    placedRecords[spec.targetWindowID] = existing
+                    saveLedger()
+                    OpenUULogger.shared.info("MOBILE_VP", "detected host user manual resize on window \(spec.targetWindowID); yielding layout control")
+                }
             }
             existing.processLaunchDate = existing.processLaunchDate ?? runningApp?.launchDate
             record = existing

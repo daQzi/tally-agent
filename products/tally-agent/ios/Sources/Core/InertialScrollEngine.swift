@@ -36,11 +36,20 @@ public final class InertialScrollEngine {
     public static let minStartSpeed: Double = 55.0
     public static let stopSpeedThreshold: Double = 18.0
     public static let velocitySmoothAlpha: Double = 0.42
+    public static let velocityWindowSeconds: CFTimeInterval = 0.08
+    public static let maxVelocitySamples = 16
+
+    private struct VelocitySample {
+        let dx: Double
+        let dy: Double
+        let time: CFTimeInterval
+    }
 
     private let onEmit: (_ nx: Float, _ ny: Float, _ dx: Float, _ dy: Float, _ scrollPhase: UInt32, _ momentumPhase: UInt32) -> Void
     private var displayLink: CADisplayLink?
     private var proxy: DisplayLinkProxy?
     private var lastAnchor = CGPoint(x: 0.5, y: 0.5)
+    private var velocitySamples: [VelocitySample] = []
     private var velX: Double = 0
     private var velY: Double = 0
     private var lastSampleTime: CFTimeInterval = 0
@@ -62,6 +71,7 @@ public final class InertialScrollEngine {
         displayLink?.invalidate()
         displayLink = nil
         proxy = nil
+        velocitySamples.removeAll(keepingCapacity: true)
         velX = 0
         velY = 0
         if wasActive {
@@ -73,6 +83,7 @@ public final class InertialScrollEngine {
     public func onScrollBegan(nx: Float, ny: Float, now: CFTimeInterval = CACurrentMediaTime()) {
         _ = cancelMomentumAndBrake()
         lastAnchor = CGPoint(x: max(0, min(1, CGFloat(nx))), y: max(0, min(1, CGFloat(ny))))
+        velocitySamples.removeAll(keepingCapacity: true)
         velX = 0
         velY = 0
         lastSampleTime = now
@@ -86,13 +97,16 @@ public final class InertialScrollEngine {
         }
         lastAnchor = CGPoint(x: max(0, min(1, CGFloat(nx))), y: max(0, min(1, CGFloat(ny))))
         let elapsed = now - lastSampleTime
-        if elapsed >= 0.1 { velX = 0; velY = 0 }
-        let dt = elapsed > 0 ? max(0.004, elapsed) : (1.0 / 60.0)
+        if elapsed >= 0.1 {
+            velocitySamples.removeAll(keepingCapacity: true)
+        }
         lastSampleTime = now
-        let instVx = Double(dx) / dt
-        let instVy = Double(dy) / dt
-        velX = velX * (1.0 - Self.velocitySmoothAlpha) + instVx * Self.velocitySmoothAlpha
-        velY = velY * (1.0 - Self.velocitySmoothAlpha) + instVy * Self.velocitySmoothAlpha
+        velocitySamples.append(VelocitySample(dx: Double(dx), dy: Double(dy), time: now))
+        let cutoff = now - Self.velocityWindowSeconds
+        velocitySamples.removeAll { $0.time < cutoff }
+        if velocitySamples.count > Self.maxVelocitySamples {
+            velocitySamples.removeFirst(velocitySamples.count - Self.maxVelocitySamples)
+        }
         onEmit(Float(lastAnchor.x), Float(lastAnchor.y), dx, dy, ScrollPhase.changed.rawValue, MomentumPhase.none.rawValue)
     }
 
@@ -101,15 +115,31 @@ public final class InertialScrollEngine {
         activeStarted = false
         onEmit(Float(lastAnchor.x), Float(lastAnchor.y), 0, 0, ScrollPhase.ended.rawValue, MomentumPhase.none.rawValue)
 
-        let speed = hypot(velX, velY)
-        guard !cancelled, now - lastSampleTime < 0.1, speed >= Self.minStartSpeed else {
+        let cutoff = now - Self.velocityWindowSeconds
+        let recent = velocitySamples.filter { $0.time >= cutoff }
+        velocitySamples.removeAll(keepingCapacity: true)
+        guard !cancelled, now - lastSampleTime < Self.velocityWindowSeconds,
+              let first = recent.first, let last = recent.last else {
+            velX = 0
+            velY = 0
+            return
+        }
+        let sumDx = recent.reduce(0.0) { $0 + $1.dx }
+        let sumDy = recent.reduce(0.0) { $0 + $1.dy }
+        let dt: Double = recent.count == 1
+            ? max(0.012, min(0.05, now - first.time))
+            : max(0.012, last.time - first.time)
+        let estVx = sumDx / dt
+        let estVy = sumDy / dt
+        let speed = hypot(estVx, estVy)
+        guard speed >= Self.minStartSpeed else {
             velX = 0
             velY = 0
             return
         }
 
-        velX = max(-4500, min(4500, velX))
-        velY = max(-4500, min(4500, velY))
+        velX = max(-4500, min(4500, estVx))
+        velY = max(-4500, min(4500, estVy))
         prevTickTime = 0
         firstMomentumFrame = true
 

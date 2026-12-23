@@ -22,6 +22,17 @@ final class InputInjector: @unchecked Sendable {
     private var bundleIDCache: [pid_t: String] = [:]
     private var lastScrollWarpAt: CFAbsoluteTime = 0
     private var lastScrollWarpPoint: CGPoint?
+    private var cachedAXTrusted: Bool = false
+    private var cachedAXTrustedAt: CFAbsoluteTime = 0
+    private struct ScrollSessionTarget {
+        let windowID: CGWindowID
+        let pid: pid_t
+        let frame: CGRect
+        let layer: Int
+        let vBounds: CGRect?
+        let resolvedAt: CFAbsoluteTime
+    }
+    private var scrollTargetCache: ScrollSessionTarget?
     private var savedHostCursorPosition: CGPoint?
     private var lastKnownHostCursorPosition: CGPoint?
     private var pendingCursorRestore: DispatchWorkItem?
@@ -60,9 +71,22 @@ final class InputInjector: @unchecked Sendable {
         return AXIsProcessTrusted()
     }
 
+    private func isAXTrustedCached() -> Bool {
+        let now = CFAbsoluteTimeGetCurrent()
+        if cachedAXTrusted && (now - cachedAXTrustedAt) < 2.0 {
+            return true
+        }
+        let trusted = AXIsProcessTrusted()
+        cachedAXTrusted = trusted
+        cachedAXTrustedAt = now
+        return trusted
+    }
+
     func setVirtualDisplayID(_ displayID: CGDirectDisplayID) {
         injectQueue.async { [weak self] in
-            self?.virtualDisplayID = displayID
+            guard let self else { return }
+            self.virtualDisplayID = displayID
+            self.scrollTargetCache = nil
         }
     }
 
@@ -80,6 +104,7 @@ final class InputInjector: @unchecked Sendable {
     func setTargetWindow(_ window: SCWindow?) {
         injectQueue.async { [weak self] in
             guard let self else { return }
+            self.scrollTargetCache = nil
             guard let window else {
                 self.targetWindowID = 0
                 self.targetPID = 0
@@ -208,6 +233,7 @@ final class InputInjector: @unchecked Sendable {
             self.scrollRemainderX = 0
             self.scrollRemainderY = 0
             self.lastScrollWarpPoint = nil
+            self.scrollTargetCache = nil
             self.lastHoverTime = 0
         }
     }
@@ -293,7 +319,7 @@ final class InputInjector: @unchecked Sendable {
     }
 
     private func processControlEvent(_ msg: ControlEventMessage) {
-        let trusted = AXIsProcessTrusted()
+        let trusted = isAXTrustedCached()
         if !trusted {
             onDebugLog?(OpenUUL10n.t("log.input_no_ax"))
             return
@@ -304,13 +330,49 @@ final class InputInjector: @unchecked Sendable {
             pendingFocusProbe?.cancel()
         }
         if effectiveWinID == MultiWindowCaptureManager.fullDesktopWindowID {
+            scrollTargetCache = nil
             processFullDesktopControlEvent(msg)
             return
         }
-        guard let resolved = resolveWindowTarget(for: effectiveWinID) else {
-            if msg.type == "mouse" && msg.event_type == 2 { releaseMouseOnQueue() }
-            onDebugLog?(OpenUUL10n.f("log.input_window_missing", effectiveWinID))
-            return
+        if msg.type != "scroll" {
+            scrollTargetCache = nil
+        }
+
+        let now = CFAbsoluteTimeGetCurrent()
+        let scrollPhase = msg.scroll_phase ?? 0
+        let momentumPhase = msg.momentum_phase ?? 0
+        let isScrollEvent = msg.type == "scroll"
+        var refreshedScrollTarget = false
+        let resolved: (pid: pid_t, frame: CGRect, layer: Int)
+        var cachedVBounds: CGRect? = nil
+
+        if isScrollEvent,
+           scrollPhase != 1,
+           let cache = scrollTargetCache,
+           cache.windowID == effectiveWinID,
+           (now - cache.resolvedAt) < 0.5 {
+            resolved = (cache.pid, cache.frame, cache.layer)
+            cachedVBounds = cache.vBounds
+        } else {
+            guard let live = resolveWindowTarget(for: effectiveWinID) else {
+                scrollTargetCache = nil
+                if msg.type == "mouse" && msg.event_type == 2 { releaseMouseOnQueue() }
+                onDebugLog?(OpenUUL10n.f("log.input_window_missing", effectiveWinID))
+                return
+            }
+            resolved = live
+            if isScrollEvent {
+                cachedVBounds = activeVirtualDisplayBounds()
+                scrollTargetCache = ScrollSessionTarget(
+                    windowID: effectiveWinID,
+                    pid: live.pid,
+                    frame: live.frame,
+                    layer: live.layer,
+                    vBounds: cachedVBounds,
+                    resolvedAt: now
+                )
+                refreshedScrollTarget = true
+            }
         }
         self.targetWindowID = effectiveWinID
         self.targetPID = resolved.pid
@@ -352,27 +414,50 @@ final class InputInjector: @unchecked Sendable {
         case "scroll":
             let relX = relative.x
             let relY = relative.y
-            let prepared = prepareWindowAndClickPoint(
-                windowID: effectiveWinID,
-                rawFrame: resolved.frame,
-                inset: inset,
-                windowLayer: resolved.layer,
-                relX: relX,
-                relY: relY,
-                allowRelocate: true
-            )
-            let point = prepared.point
-            captureHostCursorBeforeWarp()
-            let now = CFAbsoluteTimeGetCurrent()
-            let movedEnough = lastScrollWarpPoint.map { hypot(point.x - $0.x, point.y - $0.y) > 4.0 } ?? true
-            if (msg.scroll_phase ?? 0) == 1 || movedEnough || (now - lastScrollWarpAt) > 0.25 {
+            let isMidScroll = (scrollPhase == 2 || momentumPhase == 1 || momentumPhase == 2) && !refreshedScrollTarget
+            let point: CGPoint
+            if isMidScroll {
+                var rawPoint = CGPoint(
+                    x: resolved.frame.origin.x + inset.x + relX,
+                    y: resolved.frame.origin.y + inset.y + relY
+                )
+                if let vBounds = cachedVBounds {
+                    let safe = vBounds.insetBy(dx: 2, dy: 2)
+                    rawPoint.x = min(max(rawPoint.x, safe.minX), safe.maxX)
+                    rawPoint.y = min(max(rawPoint.y, safe.minY), safe.maxY)
+                }
+                point = rawPoint
+            } else {
+                let prepared = prepareWindowAndClickPoint(
+                    windowID: effectiveWinID,
+                    rawFrame: resolved.frame,
+                    inset: inset,
+                    windowLayer: resolved.layer,
+                    relX: relX,
+                    relY: relY,
+                    allowRelocate: true
+                )
+                point = prepared.point
+            }
+            let movedEnough = lastScrollWarpPoint.map { hypot(point.x - $0.x, point.y - $0.y) > 24.0 } ?? true
+            if scrollPhase == 1 || lastScrollWarpPoint == nil || movedEnough {
+                captureHostCursorBeforeWarp()
                 CGWarpMouseCursorPosition(point)
                 CGAssociateMouseAndMouseCursorPosition(1)
                 lastScrollWarpPoint = point
                 lastScrollWarpAt = now
             }
             postPhasedScrollEvent(at: point, msg: msg)
-            scheduleHostCursorRestore(delayMs: 350)
+            if scrollPhase == 1 || scrollPhase == 2 || momentumPhase == 1 || momentumPhase == 2 {
+                pendingCursorRestore?.cancel()
+                pendingCursorRestore = nil
+            } else if momentumPhase == 3 {
+                scheduleHostCursorRestore(delayMs: 350)
+            } else if scrollPhase == 4 {
+                scheduleHostCursorRestore(delayMs: 600)
+            } else if scrollPhase == 0 && momentumPhase == 0 {
+                scheduleHostCursorRestore(delayMs: 350)
+            }
 
         case "key":
             let rawModifiers = msg.modifiers ?? 0
@@ -729,6 +814,7 @@ final class InputInjector: @unchecked Sendable {
         }
 
         if let sizeVal = AXValueCreate(.cgSize, &desiredSize) {
+            scrollTargetCache = nil
             AXUIElementSetAttributeValue(matched, kAXSizeAttribute as CFString, sizeVal)
             onWindowResized?(windowID)
             injectQueue.asyncAfter(deadline: .now() + .milliseconds(45)) { [weak self] in

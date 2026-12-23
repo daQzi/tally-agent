@@ -177,7 +177,7 @@ public enum RemoteStreamPolicy {
 /// drops below 512 bytes) so static text sharpens quickly without periodic forced-IDR bitrate spikes.
 public struct StillFrameRefiner: Sendable {
     public static let maxRounds = 6
-    public static let initialDelayMs = 200
+    public static let initialDelayMs = 320
     public static let convergedByteThreshold = 512
     public static let minRoundIntervalMs = 33
     public static let maxRoundIntervalMs = 80

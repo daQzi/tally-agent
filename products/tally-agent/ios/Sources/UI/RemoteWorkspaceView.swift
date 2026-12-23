@@ -597,7 +597,7 @@ public struct RemoteWorkspaceView: View {
             let size = geo.size
             let tf = viewportTransform(in: size, isFullDesktop: isFullDesktop)
             ZStack {
-                Color.black
+                isFullDesktop ? Color.black : palette.canvas
 
                 IOSVideoDisplayRenderer(
                     pipeline: viewModel.videoPipeline,
@@ -1174,6 +1174,39 @@ public struct RemoteWorkspaceView: View {
                 isTablet: isTablet
             )
             snugSyncGate.markSynced(windowID: viewModel.activeWindowId, widthPt: curW, heightPt: curH, specSignature: curSig)
+
+            let syncedWindowID = viewModel.activeWindowId
+            guard viewModel.snugController.spec.enabled,
+                  !curFullDesktop,
+                  viewModel.allowControl else {
+                return
+            }
+            for delayMs in [700, 1100] {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard !Task.isCancelled, viewModel.activeWindowId == syncedWindowID else { return }
+                let status = viewModel.activeAdaptState.adaptStatus ?? ""
+                if viewModel.activeAdaptState.mobileStageFitActive ||
+                    status == "permission_missing" ||
+                    status == "read_only_mode" ||
+                    status == "fullscreen_locked" {
+                    return
+                }
+                let retryBundle = viewModel.activeAdaptState.bundleId
+                if !retryBundle.isEmpty && viewModel.snugController.isBundleExcluded(retryBundle) {
+                    return
+                }
+                let retrySize = canvasSizePt.width > 0 ? canvasSizePt : curSize
+                guard retrySize.width >= 180, retrySize.height >= 180,
+                      !showKeyboardDock, keyboardFrame.isNull, zoom <= 1.03 else {
+                    return
+                }
+                viewModel.syncSnugViewport(
+                    canvasWidthPt: Float(retrySize.width),
+                    canvasHeightPt: Float(retrySize.height),
+                    densityScale: scale,
+                    isTablet: isTablet
+                )
+            }
         }
     }
 
@@ -1674,7 +1707,7 @@ private struct WorkspaceTouchSurface: UIViewRepresentable {
                     surface.model.sendHardwarePointer(nx: Float(anchor.x), ny: Float(anchor.y), eventType: 1, button: 0, clickCount: 1)
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 } else if intent == .scroll {
-                    surface.scroll?.onScrollBegan(nx: Float(anchor.x), ny: Float(anchor.y), now: beganAt)
+                    surface.scroll?.onScrollBegan(nx: Float(anchor.x), ny: Float(anchor.y), now: time)
                 }
             }
             let delta = CGSize(width: point.x - previous.x, height: point.y - previous.y)
@@ -1693,8 +1726,32 @@ private struct WorkspaceTouchSurface: UIViewRepresentable {
                                                   clickCount: intent == .drag ? 1 : 0)
                 if surface.trackpad { surface.onFollow(surface.model.cursorPos) }
             case .scroll:
-                surface.scroll?.onScrollDelta(nx: Float(anchor.x), ny: Float(anchor.y), dx: Float(delta.width) * 0.85,
-                                              dy: Float(delta.height) * 0.85, now: time)
+                let tf = surface.projection
+                let renderedW = max(1.0, tf.fittedSize.width * tf.scale)
+                let renderedH = max(1.0, tf.fittedSize.height * tf.scale)
+                let topo = surface.model.windowTopology.first { $0.window_id == surface.windowID }
+                let adapt = surface.model.activeAdaptState
+                let logicalW: CGFloat = {
+                    if let aw = adapt.actualWindowWidth, aw > 1 { return CGFloat(aw) }
+                    if let tw = topo?.width, tw > 1 { return CGFloat(tw) }
+                    if surface.model.videoTelemetry.width > 1 { return CGFloat(surface.model.videoTelemetry.width) * 0.5 }
+                    return 1280
+                }()
+                let logicalH: CGFloat = {
+                    if let ah = adapt.actualWindowHeight, ah > 1 { return CGFloat(ah) }
+                    if let th = topo?.height, th > 1 { return CGFloat(th) }
+                    if surface.model.videoTelemetry.height > 1 { return CGFloat(surface.model.videoTelemetry.height) * 0.5 }
+                    return 720
+                }()
+                let sx = min(3.0, max(0.15, logicalW / renderedW))
+                let sy = min(3.0, max(0.15, logicalH / renderedH))
+                surface.scroll?.onScrollDelta(
+                    nx: Float(anchor.x),
+                    ny: Float(anchor.y),
+                    dx: Float(delta.width * sx),
+                    dy: Float(delta.height * sy),
+                    now: time
+                )
             case .pan, .pinch:
                 let factor = intent == .pinch && previousSpan > 0 ? span / previousSpan : 1
                 surface.onTransform(previous, delta, factor)

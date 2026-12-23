@@ -287,6 +287,26 @@ final class VirtualDisplayManager {
         return applied
     }
 
+    @discardableResult
+    func reconfigureIfNeededAndWait(preferredLogicalSize: CGSize, timeout: TimeInterval = 0.8) async -> Bool {
+        guard reconfigureIfNeeded(preferredLogicalSize: preferredLogicalSize) else {
+            return false
+        }
+        let expectedW = CGFloat(configuredLogicalSize.width)
+        let expectedH = CGFloat(configuredLogicalSize.height)
+        let deadline = Date().addingTimeInterval(timeout)
+        while !Task.isCancelled && Date() < deadline {
+            if let bounds = displayBounds,
+               abs(bounds.width - expectedW) <= 4,
+               abs(bounds.height - expectedH) <= 4 {
+                try? await Task.sleep(for: .milliseconds(60))
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        return true
+    }
+
     func destroyVirtualDisplay() {
         let ledgerAvailable = loadLedgerIfNeeded()
         let snapshot = movedWindows

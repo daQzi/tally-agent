@@ -35,19 +35,44 @@ class InertialScrollEngine(
         const val MIN_VELOCITY_PX_PER_SEC = 55f
         const val STOP_SPEED_THRESHOLD = 18f
         const val VELOCITY_SMOOTH_ALPHA = 0.42f
+        const val VELOCITY_WINDOW_NANOS = 80_000_000L
+        const val MAX_VELOCITY_SAMPLES = 16
+
+        data class VelocitySample(val dx: Float, val dy: Float, val nanos: Long)
 
         /** Pure step helper exposed for deterministic JVM unit tests. */
         fun decayStep(vx: Float, vy: Float, dtSeconds: Float, decayRate: Float = DEFAULT_DECAY_RATE): Pair<Float, Float> {
             val factor = exp((-decayRate * dtSeconds.coerceIn(0f, 0.05f)).toDouble()).toFloat()
             return (vx * factor) to (vy * factor)
         }
+
+        /** Sliding 80ms window velocity estimator resilient to finger-lift jitter spikes. */
+        fun estimateVelocity(samples: List<VelocitySample>, nowNanos: Long): Pair<Float, Float> {
+            val cutoff = nowNanos - VELOCITY_WINDOW_NANOS
+            val recent = samples.filter { it.nanos >= cutoff }
+            if (recent.isEmpty()) return 0f to 0f
+            val firstNanos = recent.first().nanos
+            val lastNanos = recent.last().nanos
+            if (nowNanos - lastNanos >= VELOCITY_WINDOW_NANOS) return 0f to 0f
+            var sumDx = 0f
+            var sumDy = 0f
+            for (sample in recent) {
+                sumDx += sample.dx
+                sumDy += sample.dy
+            }
+            val dtSec = if (recent.size == 1) {
+                ((nowNanos - firstNanos).coerceIn(12_000_000L, 50_000_000L)) / 1_000_000_000f
+            } else {
+                ((lastNanos - firstNanos).coerceAtLeast(12_000_000L)) / 1_000_000_000f
+            }
+            return (sumDx / dtSec) to (sumDy / dtSec)
+        }
     }
 
     private var momentumJob: Job? = null
     private var lastAnchorNx = 0.5f
     private var lastAnchorNy = 0.5f
-    private var velX = 0f
-    private var velY = 0f
+    private val velocitySamples = ArrayDeque<VelocitySample>(MAX_VELOCITY_SAMPLES)
     private var lastSampleNanos = 0L
     private var activeGestureStarted = false
 
@@ -58,8 +83,7 @@ class InertialScrollEngine(
         val wasActive = momentumJob?.isActive == true
         momentumJob?.cancel()
         momentumJob = null
-        velX = 0f
-        velY = 0f
+        velocitySamples.clear()
         if (wasActive) {
             onEmitScroll(lastAnchorNx, lastAnchorNy, 0f, 0f, ScrollPhase.NONE.raw, MomentumPhase.END.raw)
         }
@@ -70,8 +94,7 @@ class InertialScrollEngine(
         cancelMomentumAndBrake()
         lastAnchorNx = nx.coerceIn(0f, 1f)
         lastAnchorNy = ny.coerceIn(0f, 1f)
-        velX = 0f
-        velY = 0f
+        velocitySamples.clear()
         lastSampleNanos = nowNanos
         activeGestureStarted = true
         onEmitScroll(lastAnchorNx, lastAnchorNy, 0f, 0f, ScrollPhase.BEGAN.raw, MomentumPhase.NONE.raw)
@@ -84,13 +107,15 @@ class InertialScrollEngine(
         lastAnchorNx = nx.coerceIn(0f, 1f)
         lastAnchorNy = ny.coerceIn(0f, 1f)
         val elapsed = nowNanos - lastSampleNanos
-        if (elapsed >= 100_000_000L) { velX = 0f; velY = 0f }
-        val dtSec = if (elapsed > 0L) elapsed.coerceAtLeast(4_000_000L) / 1_000_000_000f else 1f / 60f
+        if (elapsed >= 100_000_000L) {
+            velocitySamples.clear()
+        }
         lastSampleNanos = nowNanos
-        val instVx = dx / dtSec
-        val instVy = dy / dtSec
-        velX = velX * (1f - VELOCITY_SMOOTH_ALPHA) + instVx * VELOCITY_SMOOTH_ALPHA
-        velY = velY * (1f - VELOCITY_SMOOTH_ALPHA) + instVy * VELOCITY_SMOOTH_ALPHA
+        velocitySamples.addLast(VelocitySample(dx, dy, nowNanos))
+        val cutoff = nowNanos - VELOCITY_WINDOW_NANOS
+        while (velocitySamples.size > MAX_VELOCITY_SAMPLES || (velocitySamples.isNotEmpty() && velocitySamples.first().nanos < cutoff)) {
+            velocitySamples.removeFirst()
+        }
         onEmitScroll(lastAnchorNx, lastAnchorNy, dx, dy, ScrollPhase.CHANGED.raw, MomentumPhase.NONE.raw)
     }
 
@@ -99,18 +124,20 @@ class InertialScrollEngine(
         activeGestureStarted = false
         onEmitScroll(lastAnchorNx, lastAnchorNy, 0f, 0f, ScrollPhase.ENDED.raw, MomentumPhase.NONE.raw)
 
-        val speed = hypot(velX.toDouble(), velY.toDouble()).toFloat()
+        val (estVx, estVy) = if (cancelled || nowNanos - lastSampleNanos >= VELOCITY_WINDOW_NANOS) {
+            0f to 0f
+        } else {
+            estimateVelocity(velocitySamples, nowNanos)
+        }
+        velocitySamples.clear()
+        val speed = hypot(estVx.toDouble(), estVy.toDouble()).toFloat()
         // Holding still before lifting stops the page. Don't swallow the next tap to brake stale velocity.
-        if (cancelled || nowNanos - lastSampleNanos >= 100_000_000L || speed < MIN_VELOCITY_PX_PER_SEC) {
-            velX = 0f
-            velY = 0f
+        if (cancelled || speed < MIN_VELOCITY_PX_PER_SEC) {
             return
         }
 
-        val initialVx = velX.coerceIn(-4500f, 4500f)
-        val initialVy = velY.coerceIn(-4500f, 4500f)
-        velX = 0f
-        velY = 0f
+        val initialVx = estVx.coerceIn(-4500f, 4500f)
+        val initialVy = estVy.coerceIn(-4500f, 4500f)
 
         momentumJob?.cancel()
         momentumJob = scope.launch {

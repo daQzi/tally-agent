@@ -236,6 +236,7 @@ enum class StreamQualityPreset(
             highRefreshEnabled && link.fastLan && (isAutoOrStable || this == HIGH) -> 120
             highRefreshEnabled && link.fastDirect && link.rttMs in 1..19 && (isAutoOrStable || this == HIGH) -> 90
             (link.fastLan || link.fastDirect) && isAutoOrStable -> 60
+            this == STABLE && link.linkMode in setOf("wan_direct", "tailscale") && link.rttMs in 53..109 -> 45
             link.isRelay && this == STABLE -> when {
                 link.rttMs in 1..54 -> 60
                 link.rttMs in 55..109 -> 45

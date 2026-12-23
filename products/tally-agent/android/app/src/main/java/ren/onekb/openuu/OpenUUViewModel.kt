@@ -2633,6 +2633,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         mainVideoDecoder.detachSurface(surface, onDetached)
     }
 
+    fun detachVideoSurfaceBlocking(surface: Surface) {
+        mainVideoDecoder.detachSurfaceBlocking(surface)
+    }
+
     fun getOrCreatePopoverDecoder(windowId: Int): VideoDecoderSurface {
         return popoverDecoders.getOrPut(windowId) {
             VideoDecoderSurface(

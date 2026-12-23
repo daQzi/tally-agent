@@ -152,4 +152,54 @@ class DecoderSchedulingTest {
         assertEquals(StreamQualityPreset.LOCKED, StreamQualityPreset.fromPref("locked"))
         assertEquals(StreamQualityPreset.LOCKED, StreamQualityPreset.fromModeCode(5))
     }
+
+    @Test
+    fun framePacerSpacesBurstsWithoutAccumulatingUnboundedLatency() {
+        val pacer = FramePacer()
+        pacer.setTargetFps(60f)
+        val t0 = 1_000_000_000L
+        assertEquals(t0, pacer.nextPresentationTimeNs(t0))
+
+        // Back-to-back burst frames are spaced by minInterval (14.5ms) up to 1.5x lead (~21.75ms)
+        val t1 = pacer.nextPresentationTimeNs(t0 + 1_000_000L)
+        assertEquals(t0 + 14_500_000L, t1)
+        val t2 = pacer.nextPresentationTimeNs(t0 + 2_000_000L)
+        assertEquals(t0 + 2_000_000L + 21_750_000L, t2)
+
+        // After idle gap, pacing returns immediately to nowNs with zero added delay
+        val tIdle = t0 + 200_000_000L
+        assertEquals(tIdle, pacer.nextPresentationTimeNs(tIdle))
+
+        pacer.reset()
+        assertEquals(t0, pacer.nextPresentationTimeNs(t0))
+        pacer.setTargetFps(120f)
+        assertEquals(t0 + 8_333_333L, pacer.nextPresentationTimeNs(t0 + 1_000_000L))
+    }
+
+    @Test
+    fun annexBScannerHandles3And4ByteStartCodesAndRegionEquals() {
+        val h264 = byteArrayOf(
+            0, 0, 0, 1, 0x67, 0x42, 0x1E,
+            0, 0, 1, 0x68, 0xCE.toByte(),
+            0, 0, 0, 1, 0x65, 0x88.toByte(), 0x84.toByte()
+        )
+        val found = ArrayList<Pair<Int, Int>>()
+        val ok = scanAnnexBNalus(h264) { offset, length -> found.add(offset to length) }
+        assertTrue(ok)
+        assertEquals(listOf(4 to 3, 10 to 2, 16 to 3), found)
+        assertTrue(regionEquals(byteArrayOf(0x67, 0x42, 0x1E), h264, 4, 3))
+        assertFalse(regionEquals(byteArrayOf(0x67, 0x42, 0x1F), h264, 4, 3))
+        assertFalse(regionEquals(byteArrayOf(0x67, 0x42), h264, 4, 3))
+
+        val hevc = byteArrayOf(
+            0, 0, 0, 1, 0x40, 0x01,
+            0, 0, 0, 1, 0x42, 0x01,
+            0, 0, 1, 0x44, 0x01,
+            0, 0, 0, 1, 0x26, 0x01
+        )
+        val hevcTypes = ArrayList<Int>()
+        assertTrue(scanAnnexBNalus(hevc) { offset, _ -> hevcTypes.add((hevc[offset].toInt() shr 1) and 0x3F) })
+        assertEquals(listOf(32, 33, 34, 19), hevcTypes)
+        assertFalse(scanAnnexBNalus(byteArrayOf(1, 2, 3, 4)) { _, _ -> })
+    }
 }

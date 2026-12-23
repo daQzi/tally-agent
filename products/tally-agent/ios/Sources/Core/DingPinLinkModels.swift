@@ -288,6 +288,8 @@ public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Se
             resolvedFPS = 90
         } else if (link.fastLAN || link.fastDirect) && isAutoOrStable {
             resolvedFPS = 60
+        } else if self == .stable && (link.linkMode == "wan_direct" || link.linkMode == "tailscale") && link.rttMs >= 53 && link.rttMs < 110 {
+            resolvedFPS = 45
         } else if link.isRelay && self == .stable {
             if link.rttMs > 0 && link.rttMs < 55 {
                 resolvedFPS = 60

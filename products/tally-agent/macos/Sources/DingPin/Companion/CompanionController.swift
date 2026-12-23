@@ -57,6 +57,7 @@ public final class CompanionController {
     private let openuuInjector = InputInjector()
     private let openuuVirtualDisplay = VirtualDisplayManager()
     private var lastMobileVirtualDisplaySize: CGSize?
+    private var pendingMobileViewportEvent: ControlEventMessage?
     private let openuuClipboard = ClipboardSyncManager()
     private let openuuSleepPreventer = SleepPreventer()
     private var openuuIdentityPollTask: Task<Void, Never>?
@@ -669,6 +670,16 @@ public final class CompanionController {
             bridge.captureGeneration.sendIfCurrent(session) {
                 bridge.sendWindowTopology(items)
             }
+            if let pending = self.pendingMobileViewportEvent,
+               let pendingID = pending.target_window_id,
+               pendingID != 0,
+               capManager.acceptsMobileViewport(windowID: pendingID) {
+                self.pendingMobileViewportEvent = nil
+                Task { @MainActor [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    await self.applyMobileViewportEvent(pending)
+                }
+            }
         }
         capManager.onWindowContentInset = { [weak self] winID, inset, size in
             self?.openuuInjector.setContentInset(for: winID, inset: inset, croppedSize: size)
@@ -866,6 +877,7 @@ public final class CompanionController {
         openuuVirtualDisplay.restoreCrashLeftoversOnStartup()
         mobileViewportCoordinator.restoreCrashLeftoversOnStartup()
         mobileViewportCoordinator.onWindowFitted = { [weak self] winID in
+            self?.openuuCaptureManager?.notifyWindowResized(windowID: winID)
             self?.openuuCaptureManager?.requestKeyframe(windowID: winID)
         }
         refreshOpenUUDiagState()
@@ -897,6 +909,7 @@ public final class CompanionController {
         cancelOpenUUSessionEvents()
         stopSessionVDTeardownTask?.cancel()
         stopSessionVDTeardownTask = nil
+        pendingMobileViewportEvent = nil
         mobileViewportCoordinator.restoreAllNow(reason: "host_stop")
         openuuIdentityPollTask?.cancel()
         openuuIdentityPollTask = nil
@@ -1119,6 +1132,66 @@ public final class CompanionController {
         privacyCurtainManager.updateExcludedVirtualDisplay(openuuVirtualDisplay.displayID)
     }
 
+    private func applyMobileViewportEvent(_ evt: ControlEventMessage) async {
+        guard allowControl else { return }
+        let targetID = evt.target_window_id ?? 0
+        let changesWindow = evt.enabled == true && evt.force_restore_all != true
+        if changesWindow && dedicatedDisplayFailed { return }
+        if changesWindow && openuuCaptureManager?.acceptsMobileViewport(windowID: targetID) != true {
+            if targetID != 0 {
+                pendingMobileViewportEvent = evt
+            }
+            return
+        }
+        if evt.force_restore_all == true {
+            pendingMobileViewportEvent = nil
+            lastMobileVirtualDisplaySize = nil
+        } else if evt.enabled == true {
+            let vdSize = VirtualDisplayLayoutPolicy.preferredVirtualDisplaySize(
+                canvasWidthPt: CGFloat(evt.canvas_width_pt ?? 0),
+                canvasHeightPt: CGFloat(evt.canvas_height_pt ?? 0),
+                preferredBaseWidth: evt.preferred_base_width ?? 0,
+                deviceKind: evt.device_kind ?? "phone"
+            )
+            lastMobileVirtualDisplaySize = vdSize
+            if openuuCaptureManager?.useVirtualDisplayMode == true,
+               openuuVirtualDisplay.isActive,
+               let vdSize {
+                await openuuVirtualDisplay.reconfigureIfNeededAndWait(preferredLogicalSize: vdSize)
+            }
+        } else {
+            lastMobileVirtualDisplaySize = nil
+        }
+        guard !Task.isCancelled else { return }
+        if changesWindow && openuuCaptureManager?.acceptsMobileViewport(windowID: targetID) != true {
+            if targetID != 0 {
+                pendingMobileViewportEvent = evt
+            }
+            return
+        }
+        await mobileViewportCoordinator.applyViewport(
+            enabled: evt.enabled ?? false,
+            canvasWidthPt: evt.canvas_width_pt ?? 0,
+            canvasHeightPt: evt.canvas_height_pt ?? 0,
+            devicePixelRatio: evt.device_pixel_ratio ?? 2.0,
+            preferredBaseWidth: evt.preferred_base_width ?? 0,
+            deviceKind: evt.device_kind ?? "phone",
+            targetWindowID: targetID,
+            fontZoomDelta: evt.font_zoom_delta ?? 0,
+            hasDefaultZoomOverride: evt.has_default_zoom_override ?? false,
+            defaultZoomSteps: evt.default_zoom_steps ?? 0,
+            heightOverflowPolicy: evt.height_overflow_policy ?? 0,
+            deferRestoreUntilDisconnect: evt.defer_restore_until_disconnect ?? false,
+            hasDisconnectGraceOverride: evt.has_disconnect_grace_override ?? false,
+            disconnectGraceSecs: evt.disconnect_grace_secs ?? 0,
+            forceRestoreAll: evt.force_restore_all ?? false
+        )
+        if pendingMobileViewportEvent?.target_window_id == targetID {
+            pendingMobileViewportEvent = nil
+        }
+        pushOpenUUAdaptState()
+    }
+
     private func pushOpenUUAdaptState() {
         guard openuuClientConnected, let bridge = openuuBridge else { return }
         let useVD = openuuCaptureManager?.useVirtualDisplayMode ?? false
@@ -1283,6 +1356,7 @@ public final class CompanionController {
             mobileViewportCoordinator.stopViewportFitting()
             openuuCaptureManager?.isRelocationPaused = false
             if bid == MultiWindowCaptureManager.fullDesktopBundleID {
+                pendingMobileViewportEvent = nil
                 await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
                 await mobileViewportCoordinator.restoreAllNowVerified(reason: "switch_full_desktop", forceRestoreGeometry: true)
                 guard !Task.isCancelled else { return }
@@ -1300,11 +1374,21 @@ public final class CompanionController {
                 }
                 pushOpenUUAdaptState()
                 await openuuCaptureManager?.addSharedApp(bundleID: bid, requestedWindowID: evt.window_id ?? 0)
+                if let pending = pendingMobileViewportEvent,
+                   let pendingID = pending.target_window_id,
+                   pendingID != 0,
+                   openuuCaptureManager?.acceptsMobileViewport(windowID: pendingID) == true {
+                    pendingMobileViewportEvent = nil
+                    await applyMobileViewportEvent(pending)
+                }
                 refreshOpenUUDiagState()
             }
 
         case "stop_session":
             let winID = evt.window_id ?? 0
+            if winID == 0 || pendingMobileViewportEvent?.target_window_id == winID {
+                pendingMobileViewportEvent = nil
+            }
             let focused = openuuCaptureManager?.mobileFocusWindowID
             if winID == 0 || focused == nil || focused == winID {
                 openuuInjector.releaseRemoteInput()
@@ -1332,50 +1416,7 @@ public final class CompanionController {
             refreshOpenUUDiagState()
 
         case "mobile_viewport":
-            guard allowControl else { return }
-            let targetID = evt.target_window_id ?? 0
-            let changesWindow = evt.enabled == true && evt.force_restore_all != true
-            if changesWindow && dedicatedDisplayFailed { return }
-            if changesWindow && openuuCaptureManager?.acceptsMobileViewport(windowID: targetID) != true { return }
-            if evt.force_restore_all == true {
-                lastMobileVirtualDisplaySize = nil
-            } else if evt.enabled == true {
-                let vdSize = VirtualDisplayLayoutPolicy.preferredVirtualDisplaySize(
-                    canvasWidthPt: CGFloat(evt.canvas_width_pt ?? 0),
-                    canvasHeightPt: CGFloat(evt.canvas_height_pt ?? 0),
-                    preferredBaseWidth: evt.preferred_base_width ?? 0,
-                    deviceKind: evt.device_kind ?? "phone"
-                )
-                lastMobileVirtualDisplaySize = vdSize
-                if openuuCaptureManager?.useVirtualDisplayMode == true,
-                   openuuVirtualDisplay.isActive,
-                   let vdSize,
-                   openuuVirtualDisplay.reconfigureIfNeeded(preferredLogicalSize: vdSize) {
-                    try? await Task.sleep(for: .milliseconds(120))
-                }
-            } else {
-                lastMobileVirtualDisplaySize = nil
-            }
-            guard !Task.isCancelled else { return }
-            if changesWindow && openuuCaptureManager?.acceptsMobileViewport(windowID: targetID) != true { return }
-            await mobileViewportCoordinator.applyViewport(
-                enabled: evt.enabled ?? false,
-                canvasWidthPt: evt.canvas_width_pt ?? 0,
-                canvasHeightPt: evt.canvas_height_pt ?? 0,
-                devicePixelRatio: evt.device_pixel_ratio ?? 2.0,
-                preferredBaseWidth: evt.preferred_base_width ?? 0,
-                deviceKind: evt.device_kind ?? "phone",
-                targetWindowID: targetID,
-                fontZoomDelta: evt.font_zoom_delta ?? 0,
-                hasDefaultZoomOverride: evt.has_default_zoom_override ?? false,
-                defaultZoomSteps: evt.default_zoom_steps ?? 0,
-                heightOverflowPolicy: evt.height_overflow_policy ?? 0,
-                deferRestoreUntilDisconnect: evt.defer_restore_until_disconnect ?? false,
-                hasDisconnectGraceOverride: evt.has_disconnect_grace_override ?? false,
-                disconnectGraceSecs: evt.disconnect_grace_secs ?? 0,
-                forceRestoreAll: evt.force_restore_all ?? false
-            )
-            pushOpenUUAdaptState()
+            await applyMobileViewportEvent(evt)
 
         case "request_keyframe":
             openuuCaptureManager?.requestKeyframe(windowID: evt.window_id ?? 0)

@@ -706,6 +706,7 @@ final class MultiWindowCaptureManager {
 
     func notifyWindowResized(windowID: UInt32) {
         engines[windowID]?.checkWindowSizeNow()
+        schedulePostInteractionSync()
     }
 
     func cancelWindowFollow() {

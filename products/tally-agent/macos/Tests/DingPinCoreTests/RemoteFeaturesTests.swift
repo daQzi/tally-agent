@@ -603,6 +603,16 @@ struct RemoteFeaturesTests {
         let phoneResolved = VirtualDisplayLayoutPolicy.resolveLogicalSize(forPreferredSize: phonePref)
         #expect(phoneResolved.width >= 1440 && phoneResolved.height >= 1280)
 
+        // Portrait phone with unbumped preferredBaseWidth 430 aligns to the 520/560pt virtual display height tier
+        let bumpedPhonePref = VirtualDisplayLayoutPolicy.preferredVirtualDisplaySize(
+            canvasWidthPt: 390,
+            canvasHeightPt: 844,
+            preferredBaseWidth: 430,
+            deviceKind: "phone"
+        )
+        let bumpedPhoneResolved = VirtualDisplayLayoutPolicy.resolveLogicalSize(forPreferredSize: bumpedPhonePref)
+        #expect(bumpedPhoneResolved.width >= 1440 && bumpedPhoneResolved.height >= 1280 && bumpedPhoneResolved.height < 1920)
+
         // Tall portrait iPad (834x1366, preferredBaseWidth 720): height scales >= 1430
         let ipadPref = VirtualDisplayLayoutPolicy.preferredVirtualDisplaySize(
             canvasWidthPt: 834,

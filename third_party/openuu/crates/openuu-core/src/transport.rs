@@ -690,7 +690,8 @@ fn burst_mbps(bytes: usize, elapsed: Duration) -> f64 {
 }
 
 // One FIFO for synchronous FFI producers. Only adjacent absolute hover events
-// may replace each other; button, drag, key and scroll events are barriers.
+// or continuous mid-phase scroll/momentum deltas may coalesce; button, drag,
+// key, discrete wheel, and scroll phase boundaries are barriers.
 #[derive(Default)]
 struct ControlMailbox {
     queue: std::sync::Mutex<VecDeque<pb::ControlEnvelope>>,
@@ -699,7 +700,7 @@ struct ControlMailbox {
 
 impl ControlMailbox {
     fn push(&self, env: pb::ControlEnvelope) -> bool {
-        use pb::control_envelope::Payload::MouseEvent;
+        use pb::control_envelope::Payload::{MouseEvent, ScrollEvent};
         let mut queue = self.queue.lock().unwrap();
         if let (Some(MouseEvent(prev)), Some(MouseEvent(next))) =
             (queue.back().and_then(|e| e.payload.as_ref()), env.payload.as_ref())
@@ -709,6 +710,26 @@ impl ControlMailbox {
                 && prev.click_count == next.click_count
             {
                 queue.pop_back();
+            }
+        }
+        if let (Some(ScrollEvent(prev)), Some(ScrollEvent(next))) =
+            (queue.back_mut().and_then(|e| e.payload.as_mut()), env.payload.as_ref())
+        {
+            let is_mid_phase = (prev.scroll_phase == 2 && prev.momentum_phase == 0)
+                || (prev.scroll_phase == 0 && prev.momentum_phase == 2);
+            if is_mid_phase
+                && prev.is_continuous
+                && next.is_continuous
+                && prev.window_id == next.window_id
+                && prev.modifiers == next.modifiers
+                && prev.scroll_phase == next.scroll_phase
+                && prev.momentum_phase == next.momentum_phase
+            {
+                prev.delta_x += next.delta_x;
+                prev.delta_y += next.delta_y;
+                prev.x = next.x;
+                prev.y = next.y;
+                return true;
             }
         }
         if queue.len() >= 512 {
@@ -3407,6 +3428,70 @@ mod tests {
         for seq in [2, 3, 4, 5, 6, 7, 8, 10] {
             assert_eq!(queue.next().await.seq, seq);
         }
+    }
+
+    #[tokio::test]
+    async fn scroll_coalescing_merges_continuous_mid_phase_and_preserves_phase_barriers() {
+        let queue = ControlMailbox::default();
+        let make = |seq: u64, window_id: u32, modifiers: u32, cont: bool, sp: u32, mp: u32, x: f32, y: f32, dx: f32, dy: f32| {
+            pb::ControlEnvelope {
+                seq,
+                payload: Some(pb::control_envelope::Payload::ScrollEvent(pb::ScrollEvent {
+                    window_id,
+                    x,
+                    y,
+                    delta_x: dx,
+                    delta_y: dy,
+                    is_continuous: cont,
+                    modifiers,
+                    scroll_phase: sp,
+                    momentum_phase: mp,
+                })),
+            }
+        };
+
+        // 1: BEGAN barrier
+        assert!(queue.push(make(1, 10, 0, true, 1, 0, 10.0, 20.0, 0.0, 0.0)));
+        // 2+3: continuous CHANGED same window/mods -> merged into seq 2
+        assert!(queue.push(make(2, 10, 0, true, 2, 0, 11.0, 21.0, 1.5, -4.0)));
+        assert!(queue.push(make(3, 10, 0, true, 2, 0, 12.0, 22.0, 2.5, -6.0)));
+        // 4: different modifiers -> NOT merged
+        assert!(queue.push(make(4, 10, 1, true, 2, 0, 12.0, 22.0, 0.0, -3.0)));
+        // 5: different window -> NOT merged
+        assert!(queue.push(make(5, 11, 1, true, 2, 0, 12.0, 22.0, 0.0, -2.0)));
+        // 6: ENDED barrier
+        assert!(queue.push(make(6, 11, 1, true, 4, 0, 12.0, 22.0, 0.0, 0.0)));
+        // 7: momentum BEGIN barrier
+        assert!(queue.push(make(7, 11, 1, true, 0, 1, 12.0, 22.0, 0.0, -1.0)));
+        // 8+9: momentum CONTINUE same window/mods -> merged into seq 8
+        assert!(queue.push(make(8, 11, 1, true, 0, 2, 13.0, 23.0, -1.0, -5.0)));
+        assert!(queue.push(make(9, 11, 1, true, 0, 2, 14.0, 24.0, -2.0, -7.0)));
+        // 10: momentum END barrier
+        assert!(queue.push(make(10, 11, 1, true, 0, 3, 14.0, 24.0, 0.0, 0.0)));
+        // 11+12: discrete wheel -> NOT merged
+        assert!(queue.push(make(11, 11, 1, false, 2, 0, 14.0, 24.0, 0.0, -1.0)));
+        assert!(queue.push(make(12, 11, 1, false, 2, 0, 14.0, 24.0, 0.0, -1.0)));
+        // 13+14: unphased continuous (0, 0) -> NOT merged
+        assert!(queue.push(make(13, 11, 1, true, 0, 0, 14.0, 24.0, 0.0, -1.0)));
+        assert!(queue.push(make(14, 11, 1, true, 0, 0, 14.0, 24.0, 0.0, -1.0)));
+
+        assert_eq!(queue.queue.lock().unwrap().len(), 12);
+        let mut drained = Vec::new();
+        for _ in 0..12 {
+            drained.push(queue.next().await);
+        }
+        assert_eq!(
+            drained.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![1, 2, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14]
+        );
+        let Some(pb::control_envelope::Payload::ScrollEvent(changed)) = drained[1].payload.as_ref() else {
+            panic!("expected ScrollEvent");
+        };
+        assert_eq!((changed.x, changed.y, changed.delta_x, changed.delta_y), (12.0, 22.0, 4.0, -10.0));
+        let Some(pb::control_envelope::Payload::ScrollEvent(momentum)) = drained[6].payload.as_ref() else {
+            panic!("expected ScrollEvent");
+        };
+        assert_eq!((momentum.x, momentum.y, momentum.delta_x, momentum.delta_y), (14.0, 24.0, -3.0, -12.0));
     }
 
     fn video(id: u32, key: bool, pts: u64) -> VideoFrame {

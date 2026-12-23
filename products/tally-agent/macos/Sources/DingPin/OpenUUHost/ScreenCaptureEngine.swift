@@ -640,6 +640,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.croppedPixelBuffer = nil
             self.hasDetectedAlphaTrim = isNativeMenuPopover
             self.resizeDropBudget = sizeChanged ? 6 : 0
+        } else {
+            self.resizeDropBudget = sizeChanged ? 4 : 0
         }
         self.expectedCaptureWidth = encW
         self.expectedCaptureHeight = encH
@@ -1291,22 +1293,33 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     self.encodeCapturedSampleBuffer(latest, ignoreIdleStatus: true)
                 }
                 deferredFlush = flush
-                let delayMs = self.networkTier == .lan ? 25 : 45
+                let delayMs = self.networkTier == .lan ? max(8, 1000 / max(60, self.currentFPS)) : 45
                 captureQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: flush)
                 return
             }
         }
 
-        // Briefly skip pre-resize frames right after a dynamic popover resize (`resizeDropBudget > 0`),
-        // but NEVER drop indefinitely on 1x external monitors where SCStream delivers native 1x buffers!
-        if isFloatingPopover && resizeDropBudget > 0 && expectedCaptureWidth > 0 && expectedCaptureHeight > 0 {
+        // Briefly skip pre-resize frames right after a dynamic resize (`resizeDropBudget > 0`):
+        // exact pixel check for floating popovers, scale-invariant aspect ratio check for main windows
+        // so 1x external monitors never stall while stale pre-resize letterbox frames are dropped.
+        if resizeDropBudget > 0 && expectedCaptureWidth > 0 && expectedCaptureHeight > 0 {
             let bufW = CVPixelBufferGetWidth(imageBuffer)
             let bufH = CVPixelBufferGetHeight(imageBuffer)
-            if abs(bufW - expectedCaptureWidth) > 2 || abs(bufH - expectedCaptureHeight) > 2 {
-                resizeDropBudget -= 1
-                return
+            if isFloatingPopover {
+                if abs(bufW - expectedCaptureWidth) > 2 || abs(bufH - expectedCaptureHeight) > 2 {
+                    resizeDropBudget -= 1
+                    return
+                }
+                resizeDropBudget = 0
+            } else if bufW > 0 && bufH > 0 {
+                let bufAspect = Double(bufW) / Double(bufH)
+                let expAspect = Double(expectedCaptureWidth) / Double(expectedCaptureHeight)
+                if abs(bufAspect - expAspect) / max(0.01, expAspect) > 0.04 {
+                    resizeDropBudget -= 1
+                    return
+                }
+                resizeDropBudget = 0
             }
-            resizeDropBudget = 0
         }
 
         // Skip 100% transparent empty popover shells (e.g. WeChat's idle `layer = 3` placeholder overlay whose

@@ -16,8 +16,11 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.util.Base64
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
@@ -26,6 +29,7 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -597,6 +601,52 @@ fun RemoteWorkspaceView(
         snugSyncGate.markSynced(activeWindowId, settledW, settledH, currentSyncSignature)
     }
 
+    LaunchedEffect(
+        activeWindowId,
+        currentSyncSignature,
+        activeAdaptState.mobileStageFitActive,
+        activeAdaptState.adaptStatus,
+        isFullDesktop,
+        isKeyboardUiVisible,
+        zoom > 1.03f,
+        allowControl
+    ) {
+        if (!hasActiveWindow || isFullDesktop || !allowControl || !snugSpec.enabled || isKeyboardUiVisible || zoom > 1.03f) {
+            return@LaunchedEffect
+        }
+        val status = activeAdaptState.adaptStatus.orEmpty()
+        if (activeAdaptState.mobileStageFitActive ||
+            status == "permission_missing" ||
+            status == "read_only_mode" ||
+            status == "fullscreen_locked"
+        ) {
+            return@LaunchedEffect
+        }
+        if (activeAdaptState.bundleId.isNotEmpty() && viewModel.isSnugBundleExcluded(activeAdaptState.bundleId)) {
+            return@LaunchedEffect
+        }
+        for (delayMs in listOf(700L, 1100L)) {
+            delay(delayMs)
+            val (retryW, retryH) = viewportSizeDp
+            if (retryW < 180f || retryH < 180f) return@LaunchedEffect
+            val curAdapt = viewModel.activeAdaptState.value
+            val curStatus = curAdapt.adaptStatus.orEmpty()
+            if (curAdapt.mobileStageFitActive ||
+                curStatus == "permission_missing" ||
+                curStatus == "read_only_mode" ||
+                curStatus == "fullscreen_locked"
+            ) {
+                return@LaunchedEffect
+            }
+            viewModel.syncSnugViewport(
+                canvasWidthDp = retryW,
+                canvasHeightDp = retryH,
+                densityScale = density.density,
+                isTablet = isTabletLayout
+            )
+        }
+    }
+
     BackHandler(enabled = isActive) {
         when {
             showDiagSheet -> showDiagSheet = false
@@ -677,6 +727,7 @@ fun RemoteWorkspaceView(
                 popoverReadyIds = popoverReadyIds,
                 touchMode = touchMode,
                 videoFitMode = if (chatPanes == null) videoFitMode else VideoFitMode.FIT,
+                isFullDesktop = isFullDesktop,
                 chatPanes = chatPanes,
                 splitFocus = visiblePane,
                 zoom = zoom,
@@ -2078,6 +2129,7 @@ private fun RemoteVideoCanvas(
     popoverReadyIds: Set<Int>,
     touchMode: TouchMode,
     videoFitMode: VideoFitMode,
+    isFullDesktop: Boolean = false,
     chatPanes: ChatPanes?,
     splitFocus: DingPinSplitFocus,
     zoom: Float,
@@ -2113,7 +2165,7 @@ private fun RemoteVideoCanvas(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(if (isFullDesktop) Color.Black else colors.canvas)
             .clipToBounds()
     ) {
         val containerW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -2227,6 +2279,7 @@ private fun RemoteVideoCanvas(
         val currentImeOcclusionPx by rememberUpdatedState(safeLiftReserve)
         val currentAnimatedImeLiftY by rememberUpdatedState(animatedImeLiftY)
         val currentContainerSize by rememberUpdatedState(Size(containerW, containerH))
+        val currentParentLogicalSize by rememberUpdatedState(safeParentW to safeParentH)
         // Keep the decoder surfaces mounted, but don't intercept touches before the first frame.
         val visiblePopovers = remember(placedPopovers, popoverReadyIds) {
             placedPopovers.filter { it.item.windowId in popoverReadyIds }
@@ -2376,6 +2429,101 @@ private fun RemoteVideoCanvas(
         val fittedWDp = with(density) { fittedW.toDp() }
         val fittedHDp = with(density) { fittedH.toDp() }
 
+        // Main video renders directly via SurfaceView (lowest compositor latency on Android).
+        // Sizing/translation/clipBounds are updated directly on the View inside a full-size FrameLayout
+        // so zoomed HWC layers never bleed outside the viewport on OEM compositors.
+        key(activeWindowId) {
+            val mainSurfaceRef = remember(activeWindowId) { arrayOfNulls<Surface>(1) }
+            DisposableEffect(activeWindowId) {
+                onDispose {
+                    val s = mainSurfaceRef[0]
+                    mainSurfaceRef[0] = null
+                    if (s != null) {
+                        viewModel.detachVideoSurfaceBlocking(s)
+                    }
+                }
+            }
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    val surfaceView = SurfaceView(ctx).apply {
+                        setZOrderOnTop(false)
+                        setZOrderMediaOverlay(false)
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                val s = holder.surface
+                                mainSurfaceRef[0] = s
+                                viewModel.attachVideoSurface(s)
+                            }
+
+                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                val s = holder.surface
+                                if (mainSurfaceRef[0] === s) {
+                                    mainSurfaceRef[0] = null
+                                }
+                                viewModel.detachVideoSurfaceBlocking(s)
+                            }
+                        })
+                    }
+                    FrameLayout(ctx).apply {
+                        clipChildren = true
+                        clipToPadding = true
+                        addView(
+                            surfaceView,
+                            FrameLayout.LayoutParams(
+                                fittedW.roundToInt().coerceAtLeast(1),
+                                fittedH.roundToInt().coerceAtLeast(1),
+                                Gravity.CENTER
+                            )
+                        )
+                    }
+                },
+                update = { container ->
+                    val sv = container.getChildAt(0) as SurfaceView
+                    val scaledW = (fittedW * effectiveScale).roundToInt().coerceAtLeast(1)
+                    val scaledH = (fittedH * effectiveScale).roundToInt().coerceAtLeast(1)
+                    val lp = sv.layoutParams as FrameLayout.LayoutParams
+                    if (lp.width != scaledW || lp.height != scaledH) {
+                        lp.width = scaledW
+                        lp.height = scaledH
+                        lp.gravity = Gravity.CENTER
+                        sv.layoutParams = lp
+                    }
+                    sv.translationX = effectivePan.x
+                    sv.translationY = effectivePan.y
+                    val svLeft = (containerW - scaledW) / 2f + effectivePan.x
+                    val svTop = (containerH - scaledH) / 2f + effectivePan.y
+                    val clipLeft = (-svLeft).roundToInt().coerceIn(0, scaledW)
+                    val clipTop = (-svTop).roundToInt().coerceIn(0, scaledH)
+                    val clipRight = (containerW - svLeft).roundToInt().coerceIn(clipLeft, scaledW)
+                    val clipBottom = (containerH - svTop).roundToInt().coerceIn(clipTop, scaledH)
+                    val cached = sv.tag as? android.graphics.Rect
+                    if (cached == null ||
+                        cached.left != clipLeft ||
+                        cached.top != clipTop ||
+                        cached.right != clipRight ||
+                        cached.bottom != clipBottom
+                    ) {
+                        val next = (cached ?: android.graphics.Rect()).apply {
+                            set(clipLeft, clipTop, clipRight, clipBottom)
+                        }
+                        sv.tag = next
+                        sv.clipBounds = next
+                    }
+                },
+                onRelease = {
+                    val s = mainSurfaceRef[0]
+                    mainSurfaceRef[0] = null
+                    if (s != null) {
+                        viewModel.detachVideoSurfaceBlocking(s)
+                    }
+                }
+            )
+        }
+
+        // Translucent floating popovers stay on TextureView overlays in the app window above the SurfaceView.
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -2387,62 +2535,6 @@ private fun RemoteVideoCanvas(
                     translationY = effectivePan.y
                 }
         ) {
-            key(activeWindowId) {
-                val mainSurfaceRef = remember(activeWindowId) { arrayOfNulls<Surface>(1) }
-                DisposableEffect(activeWindowId) {
-                    onDispose {
-                        val s = mainSurfaceRef[0]
-                        mainSurfaceRef[0] = null
-                        if (s != null) {
-                            viewModel.detachVideoSurface(s) { s.release() }
-                        }
-                    }
-                }
-                AndroidView(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .let { base ->
-                            if (cornerRadiusDp > 0f) base.clip(RoundedCornerShape(cornerRadiusDp.dp)) else base
-                        },
-                    factory = { ctx ->
-                        TextureView(ctx).apply {
-                            isOpaque = true
-                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                    mainSurfaceRef[0]?.let { prev ->
-                                        mainSurfaceRef[0] = null
-                                        viewModel.detachVideoSurface(prev) { prev.release() }
-                                    }
-                                    val s = Surface(st)
-                                    mainSurfaceRef[0] = s
-                                    viewModel.attachVideoSurface(s)
-                                }
-
-                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
-
-                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                    val s = mainSurfaceRef[0]
-                                    mainSurfaceRef[0] = null
-                                    if (s != null) {
-                                        viewModel.detachVideoSurface(s) { s.release() }
-                                    }
-                                    return true
-                                }
-
-                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                            }
-                        }
-                    },
-                    onRelease = {
-                        val s = mainSurfaceRef[0]
-                        mainSurfaceRef[0] = null
-                        if (s != null) {
-                            viewModel.detachVideoSurface(s) { s.release() }
-                        }
-                    }
-                )
-            }
-
             for (placed in placedPopovers) {
                 val pop = placed.item
                 val isPopReady = pop.windowId in popoverReadyIds
@@ -2628,6 +2720,7 @@ private fun RemoteVideoCanvas(
                         getBaseRect = { currentBaseRect },
                         getZoom = { currentZoom },
                         getEffectiveScale = { currentZoom * currentFillScale },
+                        getParentLogicalSize = { currentParentLogicalSize },
                         getZoomLocked = { currentZoomLocked },
                         getZoomSingleFingerMode = { currentZoomSingleFingerMode },
                         getPan = { currentPan },
@@ -2839,6 +2932,20 @@ private fun RemoteVideoCanvas(
     }
 }
 
+internal fun scaleScrollDeltaToLogical(
+    deltaX: Float,
+    deltaY: Float,
+    renderedWidth: Float,
+    renderedHeight: Float,
+    logicalWidth: Float,
+    logicalHeight: Float,
+    gain: Float = 1f
+): Pair<Float, Float> {
+    val sx = (logicalWidth / renderedWidth.coerceAtLeast(1f)).coerceIn(0.15f, 3.0f)
+    val sy = (logicalHeight / renderedHeight.coerceAtLeast(1f)).coerceIn(0.15f, 3.0f)
+    return (deltaX * sx * gain) to (deltaY * sy * gain)
+}
+
 internal fun computeTrackpadCursor(
     current: Offset,
     delta: Offset,
@@ -2863,6 +2970,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
     getBaseRect: () -> Rect,
     getZoom: () -> Float,
     getEffectiveScale: () -> Float,
+    getParentLogicalSize: () -> Pair<Float, Float>,
     getZoomLocked: () -> Boolean,
     getZoomSingleFingerMode: () -> ZoomSingleFingerMode,
     getPan: () -> Offset,
@@ -2949,10 +3057,21 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
         var threeFingerTotalMove = 0f
         var threeFingerSwipeTriggered = false
 
-        // The single- and two-finger gains are calibrated for raw pointer pixels, as in 1.5.
+        // Scale pointer deltas from rendered screen pixels into host logical points for 1:1 finger tracking across DPIs & zoom.
         fun sendScroll(delta: Offset, gain: Float, timeMs: Long) {
-            val step = delta * gain
-            scroll.onScrollDelta(scrollAnchorNorm.x, scrollAnchorNorm.y, step.x, step.y, timeMs * 1_000_000L)
+            val rect = getBaseRect()
+            val eff = getEffectiveScale().coerceAtLeast(1f)
+            val (logicalW, logicalH) = getParentLogicalSize()
+            val (dx, dy) = scaleScrollDeltaToLogical(
+                deltaX = delta.x,
+                deltaY = delta.y,
+                renderedWidth = rect.width * eff,
+                renderedHeight = rect.height * eff,
+                logicalWidth = logicalW,
+                logicalHeight = logicalH,
+                gain = gain
+            )
+            scroll.onScrollDelta(scrollAnchorNorm.x, scrollAnchorNorm.y, dx, dy, timeMs * 1_000_000L)
         }
 
         fun clearVisual() = onVisualStateChange(GestureVisualState())
@@ -3154,8 +3273,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                             TwoFingerIntent.SCROLL -> {
                                 mode = GestureSubMode.TWO_FINGER_SCROLL
                                 scrollAnchorNorm = if (touchMode == TouchMode.DIRECT_TOUCH) screenToNormalized(twoFingerStartCentroid) else getCursor()
-                                panChange = centroid - twoFingerStartCentroid
-                                scroll.onScrollBegan(scrollAnchorNorm.x, scrollAnchorNorm.y, twoFingerStartTimeMs * 1_000_000L)
+                                scroll.onScrollBegan(scrollAnchorNorm.x, scrollAnchorNorm.y, now * 1_000_000L)
                             }
                             TwoFingerIntent.PENDING -> Unit
                         }
@@ -3171,7 +3289,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                             onVisualStateChange(GestureVisualState(persistentBadge = L10n.t("ws.badge_zoom", nextZ)))
                         }
                         GestureSubMode.TWO_FINGER_SCROLL -> if (panChange != Offset.Zero) {
-                            sendScroll(panChange, 0.75f, now)
+                            sendScroll(panChange, 1.0f, now)
                         }
                         else -> Unit
                     }
@@ -3266,8 +3384,10 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                                         mode = GestureSubMode.DIRECT_SCROLL
                                         scrollAnchorNorm = screenToNormalized(downPos)
                                         clearVisual()
-                                        scroll.onScrollBegan(scrollAnchorNorm.x, scrollAnchorNorm.y, downTimeMs * 1_000_000L)
-                                        sendScroll(curPos - downPos, 0.85f, now)
+                                        scroll.onScrollBegan(scrollAnchorNorm.x, scrollAnchorNorm.y, now * 1_000_000L)
+                                        if (delta != Offset.Zero) {
+                                            sendScroll(delta, 1.0f, now)
+                                        }
                                     }
                                 }
                             } else if (startDrag) {
@@ -3312,7 +3432,7 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
                         change.consume()
                     }
                     GestureSubMode.DIRECT_SCROLL -> if (delta != Offset.Zero) {
-                        sendScroll(delta, 0.85f, now)
+                        sendScroll(delta, 1.0f, now)
                         change.consume()
                     }
                     GestureSubMode.VIEWPORT_PAN -> if (delta != Offset.Zero) {

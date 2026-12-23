@@ -596,13 +596,24 @@ public enum VirtualDisplayLayoutPolicy {
         let ratio = min(max(Double(canvasHeightPt / max(canvasWidthPt, 1)), 0.36), 2.25)
         let baseW: Double
         if preferredBaseWidth > 0 {
-            baseW = Double(min(max(preferredBaseWidth, 300), 1920))
+            let clamped = Double(min(max(preferredBaseWidth, 300), 1920))
+            if deviceKind.lowercased() == "phone" && ratio >= 1.0 {
+                switch preferredBaseWidth {
+                case 0...380: baseW = 430.0
+                case 381...465: baseW = 520.0
+                case 466...560: baseW = 620.0
+                default: baseW = clamped
+                }
+            } else {
+                baseW = clamped
+            }
         } else if deviceKind.lowercased() == "tablet" {
             baseW = max(640.0, Double(canvasWidthPt) / 1.24)
         } else {
             baseW = ratio >= 1.0 ? 520.0 : max(760.0, 430.0 / ratio)
         }
-        let expectedSnugH = baseW * ratio
+        let expectedBaseW = (deviceKind.lowercased() == "phone" && ratio >= 1.0) ? max(baseW, 560.0) : baseW
+        let expectedSnugH = expectedBaseW * ratio
         let widthMargin = 48.0
         let heightMargin = 64.0
         if ratio >= 1.0 {

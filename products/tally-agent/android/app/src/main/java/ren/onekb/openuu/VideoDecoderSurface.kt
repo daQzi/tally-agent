@@ -12,6 +12,8 @@ import android.util.Log
 import android.view.Surface
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class VideoDecoderSurface(
@@ -66,10 +68,11 @@ class VideoDecoderSurface(
 
     private var surface: Surface? = null
     private var targetFrameRate = 0f
+    private val framePacer = FramePacer()
     private var codec: MediaCodec? = null
     private var activeCodecToken = 0L
     private val availableInputIndices = ArrayDeque<Int>(8)
-    private val pendingInputSlices = ArrayDeque<QueuedInputSlice>(6)
+    private val pendingInputSlices = ArrayDeque<QueuedInputSlice>(8)
     private var configuredCodecType: Int = 0
     private var configuredWidth: Int = 0
     private var configuredHeight: Int = 0
@@ -164,6 +167,7 @@ class VideoDecoderSurface(
         handler.post {
             if (released.get() || targetFrameRate == rate) return@post
             targetFrameRate = rate
+            framePacer.setTargetFps(rate)
             surface?.let { applyFrameRateHint(it) }
         }
     }
@@ -223,6 +227,25 @@ class VideoDecoderSurface(
         }
     }
 
+    fun detachSurfaceBlocking(oldSurface: Surface, timeoutMs: Long = 500L) {
+        if (released.get()) return
+        if (Thread.currentThread() === handlerThread) {
+            if (surface === oldSurface) detachSurfaceOnThread()
+            return
+        }
+        val latch = CountDownLatch(1)
+        val posted = handler.post {
+            try {
+                if (surface === oldSurface) detachSurfaceOnThread()
+            } finally {
+                latch.countDown()
+            }
+        }
+        if (posted) {
+            runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }
+        }
+    }
+
     private fun detachSurfaceOnThread() {
         surface = null
         recovery.reset()
@@ -234,6 +257,7 @@ class VideoDecoderSurface(
         return inbox.reset { generation ->
             renderedGeneration = generation
             recovery.reset()
+            framePacer.reset()
             stopAndReleaseCodec()
             cachedVps = null
             cachedSps = null
@@ -317,7 +341,7 @@ class VideoDecoderSurface(
         if (isIdr) {
             // A fresh IDR supersedes any older queued frames waiting for an input slot.
             pendingInputSlices.clear()
-        } else if (pendingInputSlices.size >= 4) {
+        } else if (pendingInputSlices.size >= 8) {
             // Input pipeline backed up: signal loss to request a clean IDR instead of queuing stale frames.
             return false
         }
@@ -358,28 +382,25 @@ class VideoDecoderSurface(
         height: Int,
         data: ByteArray
     ) {
-        val nalus = splitAnnexBNalus(data)
-        if (nalus.isEmpty()) return
-
         var csdChanged = false
         var hasSlice = false
         var isIdr = (flags and FLAG_KEYFRAME) != 0
 
-        if (codecType == CODEC_HEVC) {
-            for (nalu in nalus) {
-                if (nalu.isEmpty()) continue
-                val naluType = (nalu[0].toInt() shr 1) and 0x3F
+        val foundNalus = if (codecType == CODEC_HEVC) {
+            scanAnnexBNalus(data) { offset, length ->
+                if (length <= 0) return@scanAnnexBNalus
+                val naluType = (data[offset].toInt() shr 1) and 0x3F
                 when (naluType) {
-                    32 -> if (cachedVps == null || !cachedVps.contentEquals(nalu)) {
-                        cachedVps = nalu
+                    32 -> if (!regionEquals(cachedVps, data, offset, length)) {
+                        cachedVps = data.copyOfRange(offset, offset + length)
                         csdChanged = true
                     }
-                    33 -> if (cachedSps == null || !cachedSps.contentEquals(nalu)) {
-                        cachedSps = nalu
+                    33 -> if (!regionEquals(cachedSps, data, offset, length)) {
+                        cachedSps = data.copyOfRange(offset, offset + length)
                         csdChanged = true
                     }
-                    34 -> if (cachedPps == null || !cachedPps.contentEquals(nalu)) {
-                        cachedPps = nalu
+                    34 -> if (!regionEquals(cachedPps, data, offset, length)) {
+                        cachedPps = data.copyOfRange(offset, offset + length)
                         csdChanged = true
                     }
                     in 16..21 -> {
@@ -392,16 +413,16 @@ class VideoDecoderSurface(
                 }
             }
         } else {
-            for (nalu in nalus) {
-                if (nalu.isEmpty()) continue
-                val naluType = nalu[0].toInt() and 0x1F
+            scanAnnexBNalus(data) { offset, length ->
+                if (length <= 0) return@scanAnnexBNalus
+                val naluType = data[offset].toInt() and 0x1F
                 when (naluType) {
-                    7 -> if (cachedSps == null || !cachedSps.contentEquals(nalu)) {
-                        cachedSps = nalu
+                    7 -> if (!regionEquals(cachedSps, data, offset, length)) {
+                        cachedSps = data.copyOfRange(offset, offset + length)
                         csdChanged = true
                     }
-                    8 -> if (cachedPps == null || !cachedPps.contentEquals(nalu)) {
-                        cachedPps = nalu
+                    8 -> if (!regionEquals(cachedPps, data, offset, length)) {
+                        cachedPps = data.copyOfRange(offset, offset + length)
                         csdChanged = true
                     }
                     5 -> {
@@ -414,6 +435,7 @@ class VideoDecoderSurface(
                 }
             }
         }
+        if (!foundNalus) return
 
         val safeW = if (width > 0) width else configuredWidth.coerceAtLeast(if (isPopover) 160 else 1280)
         val safeH = if (height > 0) height else configuredHeight.coerceAtLeast(if (isPopover) 120 else 720)
@@ -425,16 +447,16 @@ class VideoDecoderSurface(
             safeH != configuredHeight ||
             csdChanged
 
-        // Cache latest IDR always; skip per-P-frame ByteArray.copyOf() when the live Surface is attached
-        // on main streams to avoid GC/memcpy jitter at 60-120fps.
+        // Cache latest IDR always without copying (JNI frame buffers are immutable after delivery);
+        // skip caching P-frames while a live main Surface is attached to keep heap pressure minimal.
         val surfaceLive = surface?.isValid == true
         if (hasSlice) {
             if (isIdr || formatChanged) {
                 cachedGop.clear()
                 cachedGopTruncated = false
-                cachedGop.add(CachedEncodedFrame(codecType, flags, timestampUs, safeW, safeH, data.copyOf(), isIdr))
+                cachedGop.add(CachedEncodedFrame(codecType, flags, timestampUs, safeW, safeH, data, isIdr))
             } else if ((!surfaceLive || isPopover) && cachedGop.isNotEmpty() && cachedGop.size < MAX_CACHED_GOP_FRAMES) {
-                cachedGop.add(CachedEncodedFrame(codecType, flags, timestampUs, safeW, safeH, data.copyOf(), isIdr))
+                cachedGop.add(CachedEncodedFrame(codecType, flags, timestampUs, safeW, safeH, data, isIdr))
             } else if (cachedGop.isNotEmpty()) {
                 cachedGopTruncated = true
             }
@@ -490,8 +512,9 @@ class VideoDecoderSurface(
         val isVideoFrame = (info.flags and (MediaCodec.BUFFER_FLAG_CODEC_CONFIG or MediaCodec.BUFFER_FLAG_END_OF_STREAM)) == 0
         val render = isVideoFrame && surface?.isValid == true
         if (render) {
-            // Instant presentation timestamp bypasses MediaCodec VSync queueing (~8-16ms latency win).
-            activeCodec.releaseOutputBuffer(outIdx, System.nanoTime())
+            // Bounded frame pacing spaces burst frames cleanly across VSync slots without accumulating latency.
+            val renderTs = if (isPopover) System.nanoTime() else framePacer.nextPresentationTimeNs(System.nanoTime())
+            activeCodec.releaseOutputBuffer(outIdx, renderTs)
             outputDrain.rendered(info.presentationTimeUs)
             hevcFailures = 0
             totalDecodedFrames++
@@ -763,6 +786,7 @@ class VideoDecoderSurface(
         activeCodecToken += 1L
         availableInputIndices.clear()
         pendingInputSlices.clear()
+        framePacer.reset()
         outputDrain.reset()
         val active = codec ?: return
         codec = null
@@ -774,38 +798,5 @@ class VideoDecoderSurface(
             active.release()
         } catch (_: Throwable) {
         }
-    }
-
-    private fun splitAnnexBNalus(data: ByteArray): List<ByteArray> {
-        val starts = ArrayList<Int>(8)
-        val lengths = ArrayList<Int>(8)
-        var i = 0
-        val n = data.size
-        while (i + 3 <= n) {
-            if (data[i] == 0.toByte() && data[i + 1] == 0.toByte()) {
-                if (i + 3 < n && data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte()) {
-                    starts.add(i)
-                    lengths.add(4)
-                    i += 4
-                    continue
-                } else if (data[i + 2] == 1.toByte()) {
-                    starts.add(i)
-                    lengths.add(3)
-                    i += 3
-                    continue
-                }
-            }
-            i++
-        }
-        if (starts.isEmpty()) return emptyList()
-        val result = ArrayList<ByteArray>(starts.size)
-        for (idx in starts.indices) {
-            val payloadStart = starts[idx] + lengths[idx]
-            val payloadEnd = if (idx + 1 < starts.size) starts[idx + 1] else n
-            if (payloadEnd > payloadStart) {
-                result.add(data.copyOfRange(payloadStart, payloadEnd))
-            }
-        }
-        return result
     }
 }

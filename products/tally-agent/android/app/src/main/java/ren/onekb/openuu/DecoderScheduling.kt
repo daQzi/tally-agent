@@ -1,6 +1,80 @@
 package ren.onekb.openuu
 
-internal const val MAX_PENDING_QUEUE_FRAMES = 2
+internal const val MAX_PENDING_QUEUE_FRAMES = 8
+
+/** Bounded display-synced release scheduler to eliminate burst VSync collisions without drifting latency. */
+internal class FramePacer {
+    private var lastReleaseTargetNs: Long = 0L
+    private var minIntervalNs: Long = 14_500_000L
+
+    fun setTargetFps(fps: Float) {
+        minIntervalNs = if (fps >= 90f) {
+            (1_000_000_000L / fps.toLong()).coerceIn(7_000_000L, 12_000_000L)
+        } else {
+            14_500_000L
+        }
+    }
+
+    fun nextPresentationTimeNs(nowNs: Long): Long {
+        val target = if (lastReleaseTargetNs <= 0L) {
+            nowNs
+        } else {
+            val nextSlot = lastReleaseTargetNs + minIntervalNs
+            val maxLead = nowNs + (minIntervalNs * 3L) / 2L
+            when {
+                nextSlot <= nowNs -> nowNs
+                nextSlot <= maxLead -> nextSlot
+                else -> maxLead
+            }
+        }
+        lastReleaseTargetNs = target
+        return target
+    }
+
+    fun reset() {
+        lastReleaseTargetNs = 0L
+    }
+}
+
+/** Zero-allocation linear Annex-B NALU scanner supporting 3-byte and 4-byte start codes. */
+internal inline fun scanAnnexBNalus(data: ByteArray, onNalu: (offset: Int, length: Int) -> Unit): Boolean {
+    val n = data.size
+    var i = 0
+    var payloadStart = -1
+    var found = false
+    while (i + 2 < n) {
+        if (data[i].toInt() == 0 && data[i + 1].toInt() == 0) {
+            val scLen = when {
+                data[i + 2].toInt() == 1 -> 3
+                i + 3 < n && data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1 -> 4
+                else -> 0
+            }
+            if (scLen != 0) {
+                if (payloadStart >= 0 && i > payloadStart) {
+                    onNalu(payloadStart, i - payloadStart)
+                    found = true
+                }
+                i += scLen
+                payloadStart = i
+                continue
+            }
+        }
+        i++
+    }
+    if (payloadStart >= 0 && n > payloadStart) {
+        onNalu(payloadStart, n - payloadStart)
+        found = true
+    }
+    return found
+}
+
+internal fun regionEquals(cached: ByteArray?, data: ByteArray, offset: Int, length: Int): Boolean {
+    if (cached == null || cached.size != length) return false
+    for (idx in 0 until length) {
+        if (cached[idx] != data[offset + idx]) return false
+    }
+    return true
+}
 
 /** Queue callbacks run on the decoder handler. Input and reset can arrive on different threads. */
 internal class DecoderInbox<T : Any>(
