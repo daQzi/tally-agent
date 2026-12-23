@@ -349,8 +349,8 @@
 "quality.high.detail" = "Crisp high resolution (up to 2560P · 60fps)";
 "quality.locked" = "Locked Original";
 "quality.locked.detail" = "Keep original resolution on slow links (reduces frame rate instead)";
-"quality.stable" = "Stable FPS";
-"quality.stable.detail" = "Fixed resolution. Up to 60 fps on low-latency LANs, 30 fps otherwise.";
+"quality.stable" = "Clear & Stable";
+"quality.stable.detail" = "Prioritizes up to 2560P and higher bitrate on LAN; adapts under congestion.";
 "quality.balanced" = "Balanced";
 "quality.balanced.detail" = "Clarity & responsiveness (1080P · 45fps)";
 "quality.smooth" = "Smooth";

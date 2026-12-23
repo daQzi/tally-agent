@@ -417,6 +417,7 @@ class RemoteFeaturesUnitTest {
             highRefreshEnabled = true
         )
         assertEquals(120, autoLanHighRefresh.maxFps)
+        assertEquals(22000, autoLanHighRefresh.maxBitrateKbps)
 
         val autoRelay = StreamQualityPreset.AUTO.resolveForLink(ControlEvent.LinkQuality("wan_relay", 120, ""))
         assertEquals(0, autoRelay.maxFps)
@@ -432,18 +433,27 @@ class RemoteFeaturesUnitTest {
         val baseline = stable.resolveForLink(link)
         assertEquals(30, baseline.maxFps)
         assertEquals(4500, baseline.maxBitrateKbps)
-        val lanBoosted = baseline.copy(maxFps = 60, maxBitrateKbps = 7500, preferHevc = false)
+        val lanBoosted = baseline.copy(
+            maxLongEdge = 2560, maxFps = 60, maxBitrateKbps = 16000, preferHevc = false
+        )
+        val directBoosted = baseline.copy(maxFps = 60, maxBitrateKbps = 7500, preferHevc = false)
         fun update(mode: String, rtt: Int) {
             link = ControlEvent.LinkQuality(mode, rtt, "").following(link)
         }
-        for ((rtt, expected) in listOf(8 to lanBoosted, 58 to lanBoosted, 65 to baseline, 58 to baseline)) {
+        // LAN keeps its clarity request; the host owns RTT/congestion adaptation.
+        for (rtt in listOf(8, 58, 65, 320)) {
             update("lan", rtt)
-            assertEquals(expected, stable.resolveForLink(link))
+            assertEquals(lanBoosted, stable.resolveForLink(link))
         }
+        assertEquals(120, stable.resolveForLink(link, highRefreshEnabled = true).maxFps)
+        assertEquals(22000, stable.resolveForLink(link, highRefreshEnabled = true).maxBitrateKbps)
+        assertEquals(16000, StreamQualityPreset.HIGH.resolveForLink(link).maxBitrateKbps)
+        assertEquals(16000, StreamQualityPreset.LOCKED.resolveForLink(link).maxBitrateKbps)
+        assertEquals(2560, StreamQualityPreset.LOCKED.resolveForLink(link).maxLongEdge)
         // Fast P2P / Tailscale (< 40ms) also boosts to 60fps H.264 low-latency
         for (mode in listOf("wan_direct", "tailscale")) {
             update(mode, 18)
-            assertEquals(lanBoosted, stable.resolveForLink(link))
+            assertEquals(directBoosted, stable.resolveForLink(link))
             val highRefreshP2p = stable.resolveForLink(link, highRefreshEnabled = true)
             assertEquals(90, highRefreshP2p.maxFps)
         }

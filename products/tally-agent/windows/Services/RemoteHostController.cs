@@ -524,7 +524,7 @@ public sealed partial class RemoteHostController : IDisposable
                 _stableFps = evt.QualityMode == 6;
                 _highQuality = evt.QualityMode is 1 or 5;
                 _requestedFps = RemoteVideoPolicy.Limit(evt.MaxFps, 30, 15, 120);
-                _requestedBitrateKbps = RemoteVideoPolicy.Limit(evt.MaxBitrateKbps, _stableFps ? 4500 : 3000, 600, 12000);
+                _requestedBitrateKbps = RemoteVideoPolicy.Limit(evt.MaxBitrateKbps, _stableFps ? 4500 : 3000, 600, 32000);
                 _requestedLongEdge = _lockedOriginal
                     ? RemoteVideoPolicy.Limit(evt.MaxLongEdge, 2560, 640, 2560)
                     : _stableFps
@@ -1126,7 +1126,7 @@ public sealed partial class RemoteHostController : IDisposable
         lock (_rateLock)
         {
             var reqFps = Math.Clamp(_requestedFps, 15, _linkMode == "lan" ? 120 : 60);
-            var reqBitrate = Math.Clamp(_requestedBitrateKbps, 600, _linkMode == "lan" ? 12000 : 10000);
+            var reqBitrate = Math.Clamp(_requestedBitrateKbps, 600, _linkMode == "lan" ? 32000 : 10000);
 
             int capFps = reqFps;
             int capBitrate = reqBitrate;
@@ -1172,7 +1172,7 @@ public sealed partial class RemoteHostController : IDisposable
             }
 
             _targetFps = _stableFps && _linkMode != "lan" ? reqFps : Math.Clamp(capFps, _lockedOriginal ? 1 : 15, 120);
-            _targetBitrateKbps = Math.Clamp(capBitrate, 600, 12000);
+            _targetBitrateKbps = Math.Clamp(capBitrate, 600, 32000);
         }
     }
 

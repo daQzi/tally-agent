@@ -225,7 +225,9 @@ enum class StreamQualityPreset(
 
     fun resolveForLink(link: ControlEvent.LinkQuality, highRefreshEnabled: Boolean = false): ResolvedStreamQuality {
         val isAutoOrStable = this == STABLE || this == AUTO
-        val preferH264LowLatency = (link.fastLan || (link.fastDirect && link.rttMs in 1..39)) &&
+        val isLan = link.linkMode == "lan"
+        val preferenceOrderedLan = isLan && this in setOf(STABLE, HIGH, LOCKED)
+        val preferH264LowLatency = (isLan || (link.fastDirect && link.rttMs in 1..39)) &&
             this != SMOOTH && this != LOW
         val resolvedPreferHevc = when {
             link.isRelay -> true
@@ -233,9 +235,9 @@ enum class StreamQualityPreset(
             else -> preferHevc
         }
         val resolvedFps = when {
-            highRefreshEnabled && link.fastLan && (isAutoOrStable || this == HIGH) -> 120
+            highRefreshEnabled && isLan && (isAutoOrStable || this == HIGH) -> 120
             highRefreshEnabled && link.fastDirect && link.rttMs in 1..19 && (isAutoOrStable || this == HIGH) -> 90
-            (link.fastLan || link.fastDirect) && isAutoOrStable -> 60
+            (isLan || link.fastDirect) && isAutoOrStable -> 60
             this == STABLE && link.linkMode in setOf("wan_direct", "tailscale") && link.rttMs in 53..109 -> 45
             link.isRelay && this == STABLE -> when {
                 link.rttMs in 1..54 -> 60
@@ -245,14 +247,16 @@ enum class StreamQualityPreset(
             else -> maxFps
         }
         val resolvedBitrate = when {
-            highRefreshEnabled && link.fastLan && (this == STABLE || this == HIGH) -> 12000
-            (link.fastLan || link.fastDirect) && this == STABLE -> 7500
+            highRefreshEnabled && isLan && (this == AUTO || this == STABLE || this == HIGH) -> 22000
+            preferenceOrderedLan -> 16000
+            link.fastDirect && this == STABLE -> 7500
             link.isRelay && this == STABLE && link.rttMs in 1..54 -> 5500
             else -> maxBitrateKbps
         }
+        val resolvedLongEdge = if (isLan && this == STABLE) 2560 else maxLongEdge
         return ResolvedStreamQuality(
             qualityMode = modeCode,
-            maxLongEdge = maxLongEdge,
+            maxLongEdge = resolvedLongEdge,
             maxFps = resolvedFps,
             maxBitrateKbps = resolvedBitrate,
             preferHevc = resolvedPreferHevc

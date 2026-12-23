@@ -461,7 +461,7 @@ public final class DingPinTransportBridge: @unchecked Sendable {
         _ = openuu_send_stream_quality(
             runtime,
             preset.modeCode,
-            preset.maxLongEdge,
+            resolved.maxLongEdge,
             resolved.maxFPS,
             resolved.maxBitrateKbps,
             resolved.preferHEVC,

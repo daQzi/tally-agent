@@ -159,7 +159,10 @@ public struct LANStreamBudget: Sendable {
     public enum Level: Int, Sendable {
         case fast, normal, busy, slow, stalled
         public var fps: Int { [120, 60, 60, 45, 30][rawValue] }
-        public var bitrateCeiling: Int { [22_000_000, 10_000_000, 5_500_000, 3_600_000, 2_000_000][rawValue] }
+        // RTT alone is a poor bandwidth estimate, especially on Wi-Fi. Keep enough
+        // budget for desktop text here; measured path pressure and congestion still
+        // apply their own lower caps.
+        public var bitrateCeiling: Int { [32_000_000, 24_000_000, 16_000_000, 10_000_000, 6_000_000][rawValue] }
     }
     public private(set) var level: Level = .normal
     private var improvementSince: TimeInterval?

@@ -8,9 +8,9 @@ static void Check(bool ok, string message)
 var link = new LanVideoBudget();
 Check(link.Update(12, false, 0).Fps == 60, "Cold start must not assume 120 Hz");
 Check(link.Update(12, false, 3000).Fps == 120, "Healthy LAN");
-Check(link.Update(12, true, 3100) == (60, 5500), "Backlog despite low RTT");
-Check(link.Update(65, false, 3200) == (45, 3600), "Slow LAN");
-Check(link.Update(320, false, 3500) == (30, 2000), "Stalled LAN");
+Check(link.Update(12, true, 3100) == (60, 16000), "Backlog despite low RTT");
+Check(link.Update(65, false, 3200) == (45, 10000), "Slow LAN");
+Check(link.Update(320, false, 3500) == (30, 6000), "Stalled LAN");
 Check(link.Update(10, false, 4000).Fps == 30, "Ignore a short recovery");
 Check(link.Update(305, false, 5000).Fps == 30, "Stall resets recovery");
 Check(link.Update(90, false, 6000).Fps == 30, "Still holding");

@@ -349,8 +349,8 @@
 "quality.high.detail" = "선명한 고화질 (최대 2560P · 60fps)";
 "quality.locked" = "원본 고정";
 "quality.locked.detail" = "느린 네트워크에서도 해상도 유지(대신 프레임률 조절)";
-"quality.stable" = "고정 프레임";
-"quality.stable.detail" = "해상도 고정. 지연이 낮은 LAN에서는 최대 60fps, 그 외에는 최대 30fps";
+"quality.stable" = "선명한 안정";
+"quality.stable.detail" = "LAN에서 최대 2560P와 높은 비트레이트를 우선하며 혼잡 시 화질과 FPS를 조절합니다";
 "quality.balanced" = "균형";
 "quality.balanced.detail" = "선명도와 반응성 균형 (1080P · 45fps)";
 "quality.smooth" = "부드러움";

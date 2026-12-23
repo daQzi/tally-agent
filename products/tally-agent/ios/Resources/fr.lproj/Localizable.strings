@@ -349,8 +349,8 @@
 "quality.high.detail" = "HD nette (jusqu'à 2560p · 60 FPS)";
 "quality.locked" = "Original verrouillé";
 "quality.locked.detail" = "Conserver la résolution d'origine sur réseau lent (réduit les IPS)";
-"quality.stable" = "IPS stables";
-"quality.stable.detail" = "Résolution fixe. Jusqu’à 60 i/s sur un réseau local à faible latence, 30 i/s sinon.";
+"quality.stable" = "Net et stable";
+"quality.stable.detail" = "Privilégie jusqu’à 2560p et un débit plus élevé en LAN ; s’adapte en cas de congestion.";
 "quality.balanced" = "Équilibrée";
 "quality.balanced.detail" = "Netteté équilibrée (1080p · 45 FPS)";
 "quality.smooth" = "Fluide";

@@ -207,6 +207,7 @@ public enum SplitFocusMode: String, CaseIterable, Identifiable, Sendable {
 }
 
 struct ResolvedStreamQuality: Equatable, Sendable {
+    let maxLongEdge: UInt32
     let maxFPS: UInt32
     let maxBitrateKbps: UInt32
     let preferHEVC: Bool
@@ -272,7 +273,9 @@ public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Se
 
     func resolve(for link: LinkQualityState, highRefreshEnabled: Bool = false) -> ResolvedStreamQuality {
         let isAutoOrStable = self == .stable || self == .auto
-        let preferH264LowLatency = (link.fastLAN || (link.fastDirect && link.rttMs > 0 && link.rttMs < 40)) &&
+        let isLAN = link.linkMode == "lan"
+        let clarityLAN = isLAN && [.stable, .high, .locked].contains(self)
+        let preferH264LowLatency = (isLAN || (link.fastDirect && link.rttMs > 0 && link.rttMs < 40)) &&
             self != .smooth && self != .low
         let resolvedPreferHEVC: Bool = if link.isRelay {
             true
@@ -282,11 +285,11 @@ public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Se
             preferHEVC
         }
         let resolvedFPS: UInt32
-        if highRefreshEnabled && link.fastLAN && (isAutoOrStable || self == .high) {
+        if highRefreshEnabled && isLAN && (isAutoOrStable || self == .high) {
             resolvedFPS = 120
         } else if highRefreshEnabled && link.fastDirect && link.rttMs > 0 && link.rttMs < 20 && (isAutoOrStable || self == .high) {
             resolvedFPS = 90
-        } else if (link.fastLAN || link.fastDirect) && isAutoOrStable {
+        } else if (isLAN || link.fastDirect) && isAutoOrStable {
             resolvedFPS = 60
         } else if self == .stable && (link.linkMode == "wan_direct" || link.linkMode == "tailscale") && link.rttMs >= 53 && link.rttMs < 110 {
             resolvedFPS = 45
@@ -302,9 +305,11 @@ public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Se
             resolvedFPS = maxFPS
         }
         let resolvedBitrate: UInt32
-        if highRefreshEnabled && link.fastLAN && (self == .stable || self == .high) {
-            resolvedBitrate = 12000
-        } else if (link.fastLAN || link.fastDirect) && self == .stable {
+        if highRefreshEnabled && isLAN && (self == .auto || self == .stable || self == .high) {
+            resolvedBitrate = 22000
+        } else if clarityLAN {
+            resolvedBitrate = 16000
+        } else if link.fastDirect && self == .stable {
             resolvedBitrate = 7500
         } else if link.isRelay && self == .stable && link.rttMs > 0 && link.rttMs < 55 {
             resolvedBitrate = 5500
@@ -312,6 +317,7 @@ public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Se
             resolvedBitrate = maxBitrateKbps
         }
         return ResolvedStreamQuality(
+            maxLongEdge: isLAN && self == .stable ? 2560 : maxLongEdge,
             maxFPS: resolvedFPS,
             maxBitrateKbps: resolvedBitrate,
             preferHEVC: resolvedPreferHEVC

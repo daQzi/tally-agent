@@ -877,8 +877,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         var bps: Int
         switch networkTier {
         case .lan:
-            let base60 = min(16_000_000, max(6_000_000, Int(Double(pixels) * 4.2)))
-            bps = max(4_000_000, min(22_000_000, Int(Double(base60) * fpsFactor)))
+            let base60 = min(24_000_000, max(8_000_000, Int(Double(pixels) * 4.8)))
+            bps = max(6_000_000, min(32_000_000, Int(Double(base60) * fpsFactor)))
         case .tailscale, .wanDirect:
             let base45 = min(9_500_000, max(2_800_000, Int(Double(pixels) * 2.9)))
             bps = max(1_800_000, min(12_000_000, Int(Double(base45) * fpsFactor)))

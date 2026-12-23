@@ -69,23 +69,26 @@ enum LiveWorkspaceReplay {
         precondition(StreamQualityPreset.stable.preferHEVC)
         let stable = StreamQualityPreset.stable
         var link = LinkQualityState()
-        let baseline = ResolvedStreamQuality(maxFPS: 30, maxBitrateKbps: 4500, preferHEVC: true)
-        let boostedH264 = ResolvedStreamQuality(maxFPS: 60, maxBitrateKbps: 7500, preferHEVC: false)
-        let boostedHighRefreshLan = ResolvedStreamQuality(maxFPS: 120, maxBitrateKbps: 12000, preferHEVC: false)
-        let boostedHighRefreshP2P = ResolvedStreamQuality(maxFPS: 90, maxBitrateKbps: 7500, preferHEVC: false)
-        let relayFast = ResolvedStreamQuality(maxFPS: 60, maxBitrateKbps: 5500, preferHEVC: true)
-        let relayMid = ResolvedStreamQuality(maxFPS: 45, maxBitrateKbps: 4500, preferHEVC: true)
+        let baseline = ResolvedStreamQuality(maxLongEdge: 1920, maxFPS: 30, maxBitrateKbps: 4500, preferHEVC: true)
+        let clarityLan = ResolvedStreamQuality(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 16000, preferHEVC: false)
+        let directBoosted = ResolvedStreamQuality(maxLongEdge: 1920, maxFPS: 60, maxBitrateKbps: 7500, preferHEVC: false)
+        let boostedHighRefreshLan = ResolvedStreamQuality(maxLongEdge: 2560, maxFPS: 120, maxBitrateKbps: 22000, preferHEVC: false)
+        let boostedHighRefreshP2P = ResolvedStreamQuality(maxLongEdge: 1920, maxFPS: 90, maxBitrateKbps: 7500, preferHEVC: false)
+        let relayFast = ResolvedStreamQuality(maxLongEdge: 1920, maxFPS: 60, maxBitrateKbps: 5500, preferHEVC: true)
+        let relayMid = ResolvedStreamQuality(maxLongEdge: 1920, maxFPS: 45, maxBitrateKbps: 4500, preferHEVC: true)
         precondition(stable.resolve(for: link) == baseline)
-        for (rtt, expected) in [(8, boostedH264), (58, boostedH264), (65, baseline), (58, baseline)] {
+        for rtt in [8, 58, 65, 320] {
             link = LinkQualityState(linkMode: "lan", rttMs: UInt32(rtt), previous: link)
-            precondition(stable.resolve(for: link) == expected)
+            precondition(stable.resolve(for: link) == clarityLan)
         }
+        precondition(StreamQualityPreset.high.resolve(for: link).maxBitrateKbps == 16000)
+        precondition(StreamQualityPreset.locked.resolve(for: link) == ResolvedStreamQuality(maxLongEdge: 2560, maxFPS: 60, maxBitrateKbps: 16000, preferHEVC: false))
         link = LinkQualityState(linkMode: "lan", rttMs: 4)
         precondition(stable.resolve(for: link, highRefreshEnabled: true) == boostedHighRefreshLan)
-        precondition(StreamQualityPreset.auto.resolve(for: link) == ResolvedStreamQuality(maxFPS: 60, maxBitrateKbps: 0, preferHEVC: false))
+        precondition(StreamQualityPreset.auto.resolve(for: link) == ResolvedStreamQuality(maxLongEdge: 0, maxFPS: 60, maxBitrateKbps: 0, preferHEVC: false))
         for mode in ["wan_direct", "tailscale"] {
             link = LinkQualityState(linkMode: mode, rttMs: 12)
-            precondition(stable.resolve(for: link) == boostedH264)
+            precondition(stable.resolve(for: link) == directBoosted)
             precondition(stable.resolve(for: link, highRefreshEnabled: true) == boostedHighRefreshP2P)
         }
         link = LinkQualityState(linkMode: "wan_relay", rttMs: 30)

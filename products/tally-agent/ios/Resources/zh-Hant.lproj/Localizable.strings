@@ -349,8 +349,8 @@
 "quality.high.detail" = "高畫質銳利（最高 2560P · 60幀）";
 "quality.locked" = "鎖定原畫";
 "quality.locked.detail" = "保持原畫解析度不降級（弱網自動降影格率）";
-"quality.stable" = "穩定影格率";
-"quality.stable.detail" = "固定解析度，低延遲區域網路最高 60 幀，其他網路最高 30 幀";
+"quality.stable" = "清晰穩定";
+"quality.stable.detail" = "區域網路優先保持最高 2560P 與更高碼率，出現壅塞時自動調節影格率與清晰度";
 "quality.balanced" = "均衡";
 "quality.balanced.detail" = "清晰均衡（1080P · 45幀）";
 "quality.smooth" = "流暢";

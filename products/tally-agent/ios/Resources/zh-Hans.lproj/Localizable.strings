@@ -349,8 +349,8 @@
 "quality.high.detail" = "高清锐利（最高 2560P · 60帧）";
 "quality.locked" = "锁定原画";
 "quality.locked.detail" = "保持原画分辨率不降级（弱网自动降帧率）";
-"quality.stable" = "稳定帧率";
-"quality.stable.detail" = "固定分辨率，低延迟局域网最高 60 帧，其他网络最高 30 帧";
+"quality.stable" = "清晰稳定";
+"quality.stable.detail" = "局域网优先保持最高 2560P 与更高码率，出现拥塞时自动调节帧率与清晰度";
 "quality.balanced" = "均衡";
 "quality.balanced.detail" = "清晰均衡（1080P · 45帧）";
 "quality.smooth" = "流畅";

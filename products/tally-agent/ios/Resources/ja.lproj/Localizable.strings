@@ -349,8 +349,8 @@
 "quality.high.detail" = "高精細シャープ（最大 2560P · 60fps）";
 "quality.locked" = "原画固定";
 "quality.locked.detail" = "低速回線でも解像度を維持（代わりにフレームレートを抑制）";
-"quality.stable" = "安定FPS";
-"quality.stable.detail" = "解像度は固定。低遅延のLANでは最大60fps、それ以外は最大30fps";
+"quality.stable" = "高画質・安定";
+"quality.stable.detail" = "LANでは最大2560Pと高ビットレートを優先し、輻輳時に画質とFPSを調整します";
 "quality.balanced" = "バランス";
 "quality.balanced.detail" = "画質と応答のバランス（1080P · 45fps）";
 "quality.smooth" = "スムーズ";

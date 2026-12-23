@@ -349,8 +349,8 @@
 "quality.high.detail" = "Чёткое HD (до 2560P · 60 FPS)";
 "quality.locked" = "Фикс. оригинал";
 "quality.locked.detail" = "Сохранять исходное разрешение при слабой сети (снижает FPS)";
-"quality.stable" = "Стаб. FPS";
-"quality.stable.detail" = "Фиксированное разрешение. До 60 кадр/с в локальной сети с низкой задержкой, иначе до 30 кадр/с.";
+"quality.stable" = "Чётко и стабильно";
+"quality.stable.detail" = "Приоритет до 2560P и высокой битрейта в LAN; адаптируется при перегрузке.";
 "quality.balanced" = "Баланс";
 "quality.balanced.detail" = "Баланс чёткости (1080P · 45 FPS)";
 "quality.smooth" = "Плавно";

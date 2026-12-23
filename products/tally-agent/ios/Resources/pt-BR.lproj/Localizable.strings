@@ -349,8 +349,8 @@
 "quality.high.detail" = "HD nítido (até 2560P · 60 FPS)";
 "quality.locked" = "Original fixo";
 "quality.locked.detail" = "Manter resolução original em rede lenta (reduz a taxa de quadros)";
-"quality.stable" = "FPS estável";
-"quality.stable.detail" = "Resolução fixa. Até 60 fps em redes locais de baixa latência e 30 fps nas demais.";
+"quality.stable" = "Nítido e estável";
+"quality.stable.detail" = "Prioriza até 2560P e maior bitrate na LAN; adapta-se à congestão.";
 "quality.balanced" = "Equilibrada";
 "quality.balanced.detail" = "Nitidez equilibrada (1080P · 45 FPS)";
 "quality.smooth" = "Fluida";
