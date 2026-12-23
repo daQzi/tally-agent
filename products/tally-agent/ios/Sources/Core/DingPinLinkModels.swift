@@ -294,13 +294,9 @@ public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Se
         } else if self == .stable && (link.linkMode == "wan_direct" || link.linkMode == "tailscale") && link.rttMs >= 53 && link.rttMs < 110 {
             resolvedFPS = 45
         } else if link.isRelay && self == .stable {
-            if link.rttMs > 0 && link.rttMs < 55 {
-                resolvedFPS = 60
-            } else if link.rttMs >= 55 && link.rttMs < 110 {
-                resolvedFPS = 45
-            } else {
-                resolvedFPS = 30
-            }
+            // Keep a fixed ceiling on Relay; the host's hysteresis-guarded RelayRTTProfile
+            // and Rust VideoPacer own real-time RTT/congestion adaptation without client flapping.
+            resolvedFPS = 60
         } else {
             resolvedFPS = maxFPS
         }
@@ -311,7 +307,7 @@ public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Se
             resolvedBitrate = 16000
         } else if link.fastDirect && self == .stable {
             resolvedBitrate = 7500
-        } else if link.isRelay && self == .stable && link.rttMs > 0 && link.rttMs < 55 {
+        } else if link.isRelay && self == .stable {
             resolvedBitrate = 5500
         } else {
             resolvedBitrate = maxBitrateKbps

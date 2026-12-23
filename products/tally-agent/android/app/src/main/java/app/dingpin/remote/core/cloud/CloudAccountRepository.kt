@@ -656,6 +656,8 @@ class CloudAccountRepository(
             val ticket = obj.optString("ticket", "")
             val relayUrl = obj.optString("relay_url", "").trim()
             val ttlSec = obj.optInt("ttl_seconds", 55)
+            val udpEnabled = if (obj.has("udp_relay_enabled")) obj.optBoolean("udp_relay_enabled", true) else true
+            val udpPort = if (udpEnabled) obj.optInt("udp_relay_port", 7842).coerceIn(0, 65535) else 0
             if (ticket.isBlank() || relayUrl.isBlank()) return@runCatching false
             activeRelayTicket = ticket
             val token = RelayTokenResponse(
@@ -664,7 +666,9 @@ class CloudAccountRepository(
                 relayUrls = listOf(relayUrl),
                 relayAuthToken = ticket,
                 relayProfile = "pro",
-                expiresAtMs = System.currentTimeMillis() + ttlSec * 1000L
+                expiresAtMs = System.currentTimeMillis() + ttlSec * 1000L,
+                udpRelayEnabled = udpEnabled,
+                udpRelayPort = udpPort
             )
             _state.update { it.copy(relayToken = token) }
             onRelayTokenUpdated?.invoke(token)

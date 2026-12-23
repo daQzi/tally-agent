@@ -339,6 +339,8 @@ public struct RelayTokenResponse: Codable, Sendable, Equatable {
     public let relayProfile: RelayProfileKind
     public let pushQuotaToken: String
     public let expiresAtMs: Int64
+    public let udpRelayEnabled: Bool
+    public let udpRelayPort: Int
 
     public init(
         coordURL: String,
@@ -347,7 +349,9 @@ public struct RelayTokenResponse: Codable, Sendable, Equatable {
         relayAuthToken: String,
         relayProfile: RelayProfileKind = .economy,
         pushQuotaToken: String = "",
-        expiresAtMs: Int64 = 0
+        expiresAtMs: Int64 = 0,
+        udpRelayEnabled: Bool = true,
+        udpRelayPort: Int = 7842
     ) {
         self.coordURL = coordURL
         self.relayURL = relayURL
@@ -356,6 +360,8 @@ public struct RelayTokenResponse: Codable, Sendable, Equatable {
         self.relayProfile = relayProfile
         self.pushQuotaToken = pushQuotaToken
         self.expiresAtMs = expiresAtMs
+        self.udpRelayEnabled = udpRelayEnabled
+        self.udpRelayPort = udpRelayPort
     }
 
     enum CodingKeys: String, CodingKey {
@@ -366,6 +372,8 @@ public struct RelayTokenResponse: Codable, Sendable, Equatable {
         case relayProfile = "relay_profile"
         case pushQuotaToken = "push_quota_token"
         case expiresAtMs = "expires_at_ms"
+        case udpRelayEnabled = "udp_relay_enabled"
+        case udpRelayPort = "udp_relay_port"
     }
 
     public init(from decoder: Decoder) throws {
@@ -377,6 +385,8 @@ public struct RelayTokenResponse: Codable, Sendable, Equatable {
         relayProfile = try c.decodeIfPresent(RelayProfileKind.self, forKey: .relayProfile) ?? .economy
         pushQuotaToken = try c.decodeIfPresent(String.self, forKey: .pushQuotaToken) ?? ""
         expiresAtMs = try c.decodeIfPresent(Int64.self, forKey: .expiresAtMs) ?? 0
+        udpRelayEnabled = try c.decodeIfPresent(Bool.self, forKey: .udpRelayEnabled) ?? true
+        udpRelayPort = try c.decodeIfPresent(Int.self, forKey: .udpRelayPort) ?? (udpRelayEnabled ? 7842 : 0)
     }
 }
 

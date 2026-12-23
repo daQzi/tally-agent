@@ -293,6 +293,9 @@ struct ControlEventMessage: Codable, Sendable {
     let rtt_ms: UInt32?
     let write_fps: UInt32?
     let queue_ms: UInt32?
+    let write_timeouts: UInt32?
+    let stream_resets: UInt32?
+    let idr_nudges: UInt32?
     let remote_addr: String?
     let audio_enabled: Bool?
     let mute_host: Bool?
@@ -441,6 +444,8 @@ final class OpenUUBridge: @unchecked Sendable {
             let relay_url: String?
             let relay_auth_token: String?
             let relay_profile: String?
+            let udp_relay_enabled: Bool?
+            let udp_relay_port: Int?
             let cloud_url: String?
             let cloud_bearer_token: String?
             let clear_relay: Bool
@@ -450,6 +455,8 @@ final class OpenUUBridge: @unchecked Sendable {
             relay_url: token?.relayURL,
             relay_auth_token: token?.relayAuthToken,
             relay_profile: token?.relayProfile.rawValue,
+            udp_relay_enabled: token?.udpRelayEnabled,
+            udp_relay_port: token?.udpRelayPort,
             cloud_url: cloudURL.isEmpty ? nil : cloudURL,
             cloud_bearer_token: clearAll ? "" : (cloudBearerToken.isEmpty ? nil : cloudBearerToken),
             clear_relay: clearRelay,

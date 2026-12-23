@@ -340,7 +340,7 @@ final class MultiWindowCaptureManager {
         }
     }
 
-    func takeVideoMetrics(windowID: UInt32) -> (captureFPS: Int, encodedFPS: Int, encodeMs: Int)? {
+    func takeVideoMetrics(windowID: UInt32) -> (captureFPS: Int, encodedFPS: Int, encodeMs: Int, encoderRebuilds: Int, keyframesSent: Int)? {
         guard !popoverEngines.contains(windowID), !shouldPauseEncoding(windowID),
               let engine = engines[windowID], engine.canPublish else { return nil }
         return engine.takeMetrics()

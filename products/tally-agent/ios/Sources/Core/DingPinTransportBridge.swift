@@ -351,6 +351,8 @@ public final class DingPinTransportBridge: @unchecked Sendable {
             let relay_url: String?
             let relay_auth_token: String?
             let relay_profile: String?
+            let udp_relay_enabled: Bool?
+            let udp_relay_port: Int?
             let clear_relay: Bool
             let clear_all: Bool
         }
@@ -358,6 +360,8 @@ public final class DingPinTransportBridge: @unchecked Sendable {
             relay_url: token?.relayURL,
             relay_auth_token: token?.relayAuthToken,
             relay_profile: token?.relayProfile.rawValue,
+            udp_relay_enabled: token?.udpRelayEnabled,
+            udp_relay_port: token?.udpRelayPort,
             clear_relay: clearRelay,
             clear_all: clearAll
         )

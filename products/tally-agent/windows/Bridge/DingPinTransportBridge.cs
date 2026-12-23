@@ -509,6 +509,8 @@ public sealed class DingPinTransportBridge : IDisposable
                 relay_url = token?.RelayUrl,
                 relay_auth_token = token?.RelayAuthToken,
                 relay_profile = token?.RelayProfile,
+                udp_relay_enabled = token?.UdpRelayEnabled,
+                udp_relay_port = token?.UdpRelayPort,
                 cloud_url = string.IsNullOrEmpty(cloudUrl) ? null : cloudUrl,
                 cloud_bearer_token = clearAll ? string.Empty : (string.IsNullOrEmpty(cloudBearerToken) ? null : cloudBearerToken),
                 clear_relay = clearRelay,

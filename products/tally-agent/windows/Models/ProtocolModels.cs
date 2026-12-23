@@ -76,6 +76,9 @@ public sealed class ControlEventEnvelope
     [JsonPropertyName("rtt_ms")] public uint? RttMs { get; set; }
     [JsonPropertyName("write_fps")] public uint? WriteFps { get; set; }
     [JsonPropertyName("queue_ms")] public uint? QueueMs { get; set; }
+    [JsonPropertyName("write_timeouts")] public uint? WriteTimeouts { get; set; }
+    [JsonPropertyName("stream_resets")] public uint? StreamResets { get; set; }
+    [JsonPropertyName("idr_nudges")] public uint? IdrNudges { get; set; }
     [JsonPropertyName("remote_addr")] public string? RemoteAddr { get; set; }
     [JsonPropertyName("peer_os")] public string? PeerOs { get; set; }
     [JsonPropertyName("audio_enabled")] public bool? AudioEnabled { get; set; }

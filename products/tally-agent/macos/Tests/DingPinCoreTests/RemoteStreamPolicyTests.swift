@@ -40,7 +40,7 @@ struct RemoteStreamPolicyTests {
         #expect(inbox.take() == nil)
     }
 
-    @Test("Relay RTT profile unlocks Pro 45-60fps tiers and keeps 12ms hysteresis around step boundaries")
+    @Test("Relay RTT profile keeps 1920 clarity up to 250ms and uses 22ms hysteresis around severe step boundaries")
     func relayHysteresis() {
         let fastPro = RelayRTTProfile.resolve(32)
         #expect(fastPro.maxLongEdge == 1920)
@@ -48,28 +48,30 @@ struct RemoteStreamPolicyTests {
         #expect(fastPro.maxAutoBitrate == 5_500_000)
 
         let midPro = RelayRTTProfile.resolve(80)
+        #expect(midPro.maxLongEdge == 1920)
         #expect(midPro.maxFPS == 45)
         #expect(midPro.maxAutoBitrate == 4_000_000)
 
-        let initial = RelayRTTProfile.resolve(155)
-        #expect(initial.maxLongEdge == 1920)
-        #expect(initial.maxFPS == 30)
-        #expect(initial.maxAutoBitrate == 2_600_000)
+        let elevated = RelayRTTProfile.resolve(185, previous: midPro)
+        #expect(elevated.maxLongEdge == 1920)
+        #expect(elevated.maxFPS == 30)
+        #expect(elevated.maxAutoBitrate == 2_600_000)
 
-        let elevated = RelayRTTProfile.resolve(185, previous: initial)
-        #expect(elevated.maxLongEdge == 1600)
-        #expect(elevated.maxFPS == 24)
-        #expect(elevated.maxAutoBitrate == 1_800_000)
+        // Only severe RTT (>= 280ms) drops encode resolution to 1600
+        let severe = RelayRTTProfile.resolve(290, previous: elevated)
+        #expect(severe.maxLongEdge == 1600)
+        #expect(severe.maxFPS == 18)
+        #expect(severe.maxAutoBitrate == 1_300_000)
 
-        // Small improvement inside the 12ms margin stays in the safer 180ms band
-        let sticky = RelayRTTProfile.resolve(170, previous: elevated)
-        #expect(sticky == elevated)
+        // Small improvement inside the 22ms hysteresis margin stays in the severe band
+        let sticky = RelayRTTProfile.resolve(265, previous: severe)
+        #expect(sticky == severe)
 
-        // Larger improvement below 180 - 12 = 168ms steps back to 110ms/1920/30fps
-        let recovered = RelayRTTProfile.resolve(167, previous: elevated)
+        // Larger improvement below 280 - 22 = 258ms steps back to the 200ms 1920/24fps band
+        let recovered = RelayRTTProfile.resolve(250, previous: severe)
         #expect(recovered.maxLongEdge == 1920)
-        #expect(recovered.maxFPS == 30)
-        #expect(recovered.maxAutoBitrate == 2_600_000)
+        #expect(recovered.maxFPS == 24)
+        #expect(recovered.maxAutoBitrate == 1_800_000)
     }
 
     @Test("Direct RTT profile unlocks 60fps on fast P2P and keeps 12ms hysteresis around recovery thresholds")
@@ -104,7 +106,7 @@ struct RemoteStreamPolicyTests {
         relay.recordCongestion()
         #expect(relay.level == 1)
         #expect(relay.ramp == .initial)
-        #expect(relay.nextDelayMs == 6_000)
+        #expect(relay.nextDelayMs == 8_000)
 
         relay.recordCongestion()
         relay.recordCongestion()

@@ -1196,6 +1196,9 @@ enum ControlEventJson {
         window_id: u32,
         write_fps: u32,
         queue_ms: u32,
+        write_timeouts: u32,
+        stream_resets: u32,
+        idr_nudges: u32,
     },
     ResizeWindow {
         window_id: u32,
@@ -1819,10 +1822,15 @@ fn attach_session_callbacks(
             let elapsed = delivery_start.elapsed();
             if elapsed >= Duration::from_secs(1) {
                 delivery_start = Instant::now();
-                for (window_id, write_fps, queue_ms) in session.take_video_delivery(elapsed) {
+                for snap in session.take_video_delivery(elapsed) {
                     if !is_current_session(&active_for_link.current, &Arc::downgrade(&session)) { break; }
                     emit_control_json(on_control, ctx, &ControlEventJson::VideoDelivery {
-                        window_id, write_fps, queue_ms,
+                        window_id: snap.window_id,
+                        write_fps: snap.write_fps,
+                        queue_ms: snap.queue_ms,
+                        write_timeouts: snap.write_timeouts,
+                        stream_resets: snap.stream_resets,
+                        idr_nudges: snap.idr_nudges,
                     });
                 }
             }
@@ -2227,16 +2235,26 @@ pub unsafe extern "C" fn openuu_set_runtime_relay_auth_json(
         return -3;
     };
 
-    let (applied, relay_changed, coord_changed) = if let Ok(mut guard) = rt.identity.lock() {
-        let before_relay = RelayBindKey::from_wan(&guard.wan_config);
-        let before_coord = guard.wan_config.coord_url.clone();
-        let applied = auth.apply_in_memory(&mut guard);
-        let after_relay = RelayBindKey::from_wan(&guard.wan_config);
-        let after_coord = guard.wan_config.coord_url.clone();
-        (applied, applied && before_relay != after_relay, applied && before_coord != after_coord)
-    } else {
-        return -4;
-    };
+    let (applied, relay_changed, coord_changed, udp_re_enabled) =
+        if let Ok(mut guard) = rt.identity.lock() {
+            let before_relay = RelayBindKey::from_wan(&guard.wan_config);
+            let before_coord = guard.wan_config.coord_url.clone();
+            let before_udp_active =
+                guard.wan_config.udp_relay_enabled && guard.wan_config.udp_relay_port > 0;
+            let applied = auth.apply_in_memory(&mut guard);
+            let after_relay = RelayBindKey::from_wan(&guard.wan_config);
+            let after_coord = guard.wan_config.coord_url.clone();
+            let after_udp_active =
+                guard.wan_config.udp_relay_enabled && guard.wan_config.udp_relay_port > 0;
+            (
+                applied,
+                applied && before_relay != after_relay,
+                applied && before_coord != after_coord,
+                applied && !before_udp_active && after_udp_active,
+            )
+        } else {
+            return -4;
+        };
 
     if !applied {
         return 1;
@@ -2244,6 +2262,13 @@ pub unsafe extern "C" fn openuu_set_runtime_relay_auth_json(
     if coord_changed {
         rt.shared_iroh.network_change.send_replace(Some(Instant::now()));
         rt.shared_iroh.network_change_notify.notify_waiters();
+    }
+    if udp_re_enabled {
+        if let Ok(g) = rt.active_session.current.lock() {
+            if let Some(session) = g.as_ref() {
+                session.request_holepunch_retry();
+            }
+        }
     }
     if relay_changed {
         rt.shared_iroh
@@ -10298,6 +10323,7 @@ mod tests {
             direct_only_no_relay: false,
             enable_public_fallback: false,
             allow_insecure_tls: false,
+            ..WanConfig::default()
         };
         let custom_relays = parse_custom_relay_urls("https://selfhosted.example.com");
 

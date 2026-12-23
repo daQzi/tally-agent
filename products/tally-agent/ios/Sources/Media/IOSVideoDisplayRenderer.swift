@@ -23,6 +23,9 @@ public final class IOSVideoPipeline: @unchecked Sendable {
     private var cachedVPS: Data?
     private var lastCodec: UInt8 = 0
     private var hevcFailures = 0
+    private var lastDecodedAtNs: UInt64 = 0
+    private var burstGapDetected = false
+    private var pendingPacedDrain: DispatchWorkItem?
     private var lastKeyframeRequestAt: CFAbsoluteTime = 0
 
     // Telemetry accumulators
@@ -103,6 +106,10 @@ public final class IOSVideoPipeline: @unchecked Sendable {
             self.cachedPPS = nil
             self.cachedVPS = nil
             self.lastCodec = 0
+            self.lastDecodedAtNs = 0
+            self.burstGapDetected = false
+            self.pendingPacedDrain?.cancel()
+            self.pendingPacedDrain = nil
             self.framesInWindow = 0
             self.bytesInWindow = 0
             self.totalDecodedFrames = 0
@@ -181,24 +188,49 @@ public final class IOSVideoPipeline: @unchecked Sendable {
         }
     }
 
-    private func scheduleDrain(_ selection: UInt64) {
-        decodeQueue.async { [weak self] in
+    private func scheduleDrain(_ selection: UInt64, delayMs: Int = 0) {
+        let block = { [weak self] in
             guard let self, self.selection == selection else { return }
+            self.pendingPacedDrain = nil
+            let nowNs = DispatchTime.now().uptimeNanoseconds
             let work = self.inputLock.withLock {
-                self.inbox.take(selection: selection, at: DispatchTime.now().uptimeNanoseconds)
+                self.inbox.take(selection: selection, at: nowNs)
             }
             switch work {
             case .frame(let packet, let waitMs):
                 self.maxWaitMs = max(self.maxWaitMs, waitMs)
+                // Detect clumped WAN/Relay bursts (multiple frames arriving < 8ms apart after a >= 45ms gap)
+                // and gently space consecutive renders by up to 16ms so VSync does not skip clumped frames.
+                let deltaMs = self.lastDecodedAtNs > 0 && nowNs > self.lastDecodedAtNs
+                    ? Int((nowNs - self.lastDecodedAtNs) / 1_000_000)
+                    : 0
+                if deltaMs >= 45 {
+                    self.burstGapDetected = true
+                } else if deltaMs >= 14 {
+                    self.burstGapDetected = false
+                }
+                self.lastDecodedAtNs = nowNs
                 self.decodeFrame(packet)
+                let nextDelayMs = (self.burstGapDetected && waitMs < 32 && deltaMs < 8) ? 14 : 0
+                self.scheduleDrain(selection, delayMs: nextDelayMs)
+                return
             case .resync:
                 self.resyncs += 1
                 self.pendingKeyframe = nil
+                self.burstGapDetected = false
                 self.startup.requireKeyframe()
                 self.requestKeyframeThrottled(self.startup.windowID)
             case nil: return
             }
             self.scheduleDrain(selection)
+        }
+        if delayMs > 0 {
+            pendingPacedDrain?.cancel()
+            let item = DispatchWorkItem(block: block)
+            pendingPacedDrain = item
+            decodeQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: item)
+        } else {
+            decodeQueue.async(execute: block)
         }
     }
 

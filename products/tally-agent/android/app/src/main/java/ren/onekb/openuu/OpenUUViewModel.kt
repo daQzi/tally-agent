@@ -1089,6 +1089,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                     .put("relay_url", token.relayUrl)
                     .put("relay_auth_token", token.relayAuthToken)
                     .put("relay_profile", token.relayProfile)
+                    .put("udp_relay_enabled", token.udpRelayEnabled)
+                    .put("udp_relay_port", token.udpRelayPort)
                     .put("clear_relay", false)
                     .toString()
             } else {

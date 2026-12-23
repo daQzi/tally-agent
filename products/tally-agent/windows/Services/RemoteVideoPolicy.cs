@@ -48,6 +48,38 @@ internal sealed class LanVideoBudget
     }
 }
 
+// Hysteresis-guarded relay RTT tiers matching macOS RelayRTTProfile (22ms hysteresis, 1080p locked).
+internal sealed class RelayVideoBudget
+{
+    private const uint HysteresisMs = 22;
+    private static readonly (uint ThresholdMs, int Fps, int Kbps)[] Tiers =
+    {
+        (280, 18, 1300),
+        (200, 24, 1800),
+        (120, 30, 2600),
+        (60, 45, 4000),
+    };
+    private uint _thresholdMs;
+
+    internal void Reset() => _thresholdMs = 0;
+
+    internal (int Fps, int Kbps) Update(uint rttMs)
+    {
+        foreach (var (threshold, fps, kbps) in Tiers)
+        {
+            var wasAbove = _thresholdMs >= threshold;
+            var entry = wasAbove ? threshold - HysteresisMs : threshold;
+            if (rttMs >= entry)
+            {
+                _thresholdMs = threshold;
+                return (fps, kbps);
+            }
+        }
+        _thresholdMs = 0;
+        return (60, 5500);
+    }
+}
+
 // Count consecutive misses only. The cooldown avoids rebuilding a slow encoder every frame.
 internal struct HighRefreshGuard
 {

@@ -153,11 +153,22 @@ pub struct DirectQuicUpgradeHandle {
     ctrl_tx: mpsc::Sender<Bytes>,
     alive: Arc<AtomicBool>,
     via_stage: u8,
+    udp_relay_socket: Option<Arc<crate::udp_relay::UdpRelaySocket>>,
 }
 
 impl DirectQuicUpgradeHandle {
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Relaxed) && self.conn.close_reason().is_none()
+    }
+
+    pub fn is_udp_relay(&self) -> bool {
+        self.via_stage == 3
+    }
+
+    pub fn was_disabled_by_server(&self) -> bool {
+        self.udp_relay_socket
+            .as_ref()
+            .is_some_and(|sock| sock.was_disabled_by_server())
     }
 
     pub fn mark_dead(&self) {
@@ -180,6 +191,14 @@ impl DirectQuicUpgradeHandle {
             return None;
         }
         let addr = self.conn.remote_address();
+        let rtt_ms = self.conn.rtt().as_millis().min(9999) as u32;
+        if self.via_stage == 3 {
+            return Some(LinkTelemetry {
+                mode: LinkMode::WanRelay,
+                rtt_ms,
+                remote_addr: format!("udp-relay://{addr}"),
+            });
+        }
         let mode = if is_tailscale_ip(addr.ip()) {
             LinkMode::Tailscale
         } else if is_lan_or_private_ip(addr.ip()) {
@@ -187,7 +206,6 @@ impl DirectQuicUpgradeHandle {
         } else {
             LinkMode::WanDirect
         };
-        let rtt_ms = self.conn.rtt().as_millis().min(9999) as u32;
         Some(LinkTelemetry {
             mode,
             rtt_ms,
@@ -202,6 +220,7 @@ impl DirectQuicUpgradeHandle {
         let addr = self.conn.remote_address();
         let is_v6 = addr.is_ipv6();
         let proto = match (tel.mode, is_v6, self.via_stage) {
+            (_, _, 3) => "QUIC UDP Relay (UDP)",
             (LinkMode::Tailscale, true, _) => "Direct QUIC Tailscale (IPv6 UDP)",
             (LinkMode::Tailscale, false, _) => "Direct QUIC Tailscale (IPv4 UDP)",
             (LinkMode::Lan, true, _) => "Direct QUIC LAN (IPv6 UDP)",
@@ -223,6 +242,9 @@ impl DirectQuicUpgradeHandle {
 
     pub fn shutdown(&self) {
         self.alive.store(false, Ordering::Relaxed);
+        if let Some(ref sock) = self.udp_relay_socket {
+            sock.shutdown();
+        }
         self.conn.close(0u32.into(), b"direct upgrade closed");
         self.endpoint.close(0u32.into(), b"direct upgrade closed");
     }
@@ -234,6 +256,7 @@ impl DirectQuicUpgradeHandle {
         mut quic_ctrl_tx: SendStream,
         quic_ctrl_rx: RecvStream,
         via_stage: u8,
+        udp_relay_socket: Option<Arc<crate::udp_relay::UdpRelaySocket>>,
         ctrl_out_tx: mpsc::Sender<pb::ControlEnvelope>,
         vid_out_tx: mpsc::Sender<VideoFrame>,
         aud_out_tx: mpsc::Sender<AudioFrame>,
@@ -250,7 +273,26 @@ impl DirectQuicUpgradeHandle {
             ctrl_tx: tx,
             alive: Arc::clone(&alive),
             via_stage,
+            udp_relay_socket: udp_relay_socket.clone(),
         };
+
+        if let Some(u_sock) = udp_relay_socket {
+            let alive_rev = Arc::clone(&alive);
+            let conn_rev = conn.clone();
+            let ep_rev = endpoint.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = u_sock.wait_revoked() => {
+                        alive_rev.store(false, Ordering::Relaxed);
+                        conn_rev.close(1u32.into(), b"udp relay revoked");
+                        ep_rev.close(1u32.into(), b"udp relay revoked");
+                    }
+                    _ = conn_rev.closed() => {
+                        u_sock.shutdown();
+                    }
+                }
+            });
+        }
 
         let _ = quic_ctrl_tx.set_priority(10);
 
@@ -517,6 +559,7 @@ pub(crate) async fn connect_direct_quic_on_punched_socket(
         ctrl_tx,
         ctrl_rx,
         via_stage,
+        None,
         ctrl_out_tx,
         vid_out_tx,
         aud_out_tx,
@@ -524,6 +567,38 @@ pub(crate) async fn connect_direct_quic_on_punched_socket(
         host_diag,
         diag_waiters,
     ))
+}
+
+fn quinn_server_config_udp_relay(identity: &DeviceIdentity) -> Result<quinn::ServerConfig> {
+    init_crypto();
+    let (certs, key) = identity.rustls_cert_and_key();
+    let mut server_crypto = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| OpenUUError::Crypto(format!("udp relay server tls failed: {e}")))?;
+    server_crypto.alpn_protocols = vec![ALPN_OPENUU.to_vec()];
+    let quic_server_cfg = QuicServerConfig::try_from(server_crypto)
+        .map_err(|e| OpenUUError::Crypto(format!("udp relay quic server failed: {e}")))?;
+    let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(quic_server_cfg));
+    cfg.transport_config(crate::udp_relay::udp_relay_transport_config());
+    Ok(cfg)
+}
+
+fn quinn_client_config_udp_relay(expected_fingerprint: Option<String>) -> Result<quinn::ClientConfig> {
+    init_crypto();
+    let verifier = PinnedOrTofuVerifier {
+        expected_fingerprint,
+    };
+    let mut client_crypto = rustls::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    client_crypto.alpn_protocols = vec![ALPN_OPENUU.to_vec()];
+    let quic_client_cfg = QuicClientConfig::try_from(client_crypto)
+        .map_err(|e| OpenUUError::Crypto(format!("udp relay quic client failed: {e}")))?;
+    let mut cfg = quinn::ClientConfig::new(Arc::new(quic_client_cfg));
+    cfg.transport_config(crate::udp_relay::udp_relay_transport_config());
+    Ok(cfg)
 }
 
 pub(crate) async fn accept_direct_quic_on_punched_sockets(
@@ -602,6 +677,7 @@ pub(crate) async fn accept_direct_quic_on_punched_sockets(
                 ctrl_tx,
                 ctrl_rx,
                 via_stage,
+                None,
                 ctrl_out_tx,
                 vid_out_tx,
                 aud_out_tx,
@@ -941,12 +1017,34 @@ pub(crate) fn spawn_host_holepunch_coordinator(
                         .await;
                     }));
                 }
+                pb::hole_punch_signal::Kind::UdpRelayOffer => {
+                    if let Some(prev) = active_task.take() {
+                        prev.abort();
+                    }
+                    let id = host_identity.clone();
+                    let stx = sig_tx.clone();
+                    let slot = Arc::clone(&direct_quic_slot);
+                    let cout = ctrl_out_tx.clone();
+                    let vout = vid_out_tx.clone();
+                    let aout = aud_out_tx.clone();
+                    let cin = ctrl_in_tx.clone();
+                    let hdiag = Arc::clone(&host_diag);
+                    let dw = Arc::clone(&diag_waiters);
+                    active_task = Some(tokio::spawn(async move {
+                        run_host_stage3_udp_relay(
+                            sig, id, stx, slot, cout, vout, aout, cin, hdiag, dw,
+                        )
+                        .await;
+                    }));
+                }
                 pb::hole_punch_signal::Kind::PunchAbort => {
                     if let Some(prev) = active_task.take() {
                         prev.abort();
                     }
                 }
-                pb::hole_punch_signal::Kind::PunchAck | pb::hole_punch_signal::Kind::PunchReady => {}
+                pb::hole_punch_signal::Kind::PunchAck
+                | pb::hole_punch_signal::Kind::PunchReady
+                | pb::hole_punch_signal::Kind::UdpRelayReady => {}
             }
         }
         if let Some(prev) = active_task.take() {
@@ -1013,6 +1111,7 @@ async fn run_host_stage1(
             ipv4_addrs: v4_addrs,
             start_delay_ms: 40,
             spray_port_count: 0,
+            ..Default::default()
         },
     )
     .await;
@@ -1151,6 +1250,7 @@ async fn run_host_stage2(
             ipv4_addrs: host_v4_strs,
             start_delay_ms: 85,
             spray_port_count: STAGE2_SPRAY_PORTS as u32,
+            ..Default::default()
         },
     )
     .await;
@@ -1233,7 +1333,455 @@ async fn run_host_stage2(
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn run_host_stage3_udp_relay(
+    offer: pb::HolePunchSignal,
+    host_identity: DeviceIdentity,
+    sig_tx: mpsc::Sender<Bytes>,
+    direct_quic_slot: Arc<std::sync::RwLock<Option<DirectQuicUpgradeHandle>>>,
+    ctrl_out_tx: mpsc::Sender<pb::ControlEnvelope>,
+    vid_out_tx: mpsc::Sender<VideoFrame>,
+    aud_out_tx: mpsc::Sender<AudioFrame>,
+    ctrl_in_tx: mpsc::Sender<(Bytes, ControlRoute)>,
+    host_diag: Arc<std::sync::RwLock<HostDiagSnapshot>>,
+    diag_waiters: DiagWaiterMap,
+) {
+    let nonce = offer.session_nonce;
+    let Ok(session_id) = <[u8; 16]>::try_from(offer.udp_session_id.as_slice()) else {
+        return;
+    };
+    let wan = host_identity.live_wan_config();
+    if !wan.udp_relay_enabled || wan.udp_relay_port == 0 || wan.direct_only_no_relay {
+        send_holepunch_signal(
+            &sig_tx,
+            pb::HolePunchSignal {
+                kind: pb::hole_punch_signal::Kind::PunchAbort as i32,
+                stage: 3,
+                session_nonce: nonce,
+                nat_type: "udp_disabled".to_string(),
+                ..Default::default()
+            },
+        )
+        .await;
+        return;
+    }
+
+    let Some(expected_host) = crate::udp_relay::extract_relay_host(&wan.relay_url) else {
+        return;
+    };
+    if !offer.udp_relay_host.eq_ignore_ascii_case(&expected_host)
+        || offer.udp_relay_port != wan.udp_relay_port as u32
+    {
+        debug!(
+            offered_host = %offer.udp_relay_host,
+            offered_port = offer.udp_relay_port,
+            expected_host = %expected_host,
+            expected_port = wan.udp_relay_port,
+            "Host rejected Stage 3 UDP relay offer for mismatched relay endpoint"
+        );
+        send_holepunch_signal(
+            &sig_tx,
+            pb::HolePunchSignal {
+                kind: pb::hole_punch_signal::Kind::PunchAbort as i32,
+                stage: 3,
+                session_nonce: nonce,
+                ..Default::default()
+            },
+        )
+        .await;
+        return;
+    }
+
+    let Some(relay_addr) =
+        crate::udp_relay::resolve_udp_relay_addr(&expected_host, wan.udp_relay_port).await
+    else {
+        return;
+    };
+
+    let udp_sock = match crate::udp_relay::UdpRelaySocket::bind_and_connect(
+        relay_addr,
+        session_id,
+        crate::udp_relay::TUR1_ROLE_HOST,
+        *host_identity.iroh_secret.public().as_bytes(),
+        Arc::clone(&host_identity.live_wan),
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(err) => {
+            let reason = match err {
+                crate::udp_relay::UdpRelayBindError::DisabledByServer
+                | crate::udp_relay::UdpRelayBindError::DisabledLocally => "udp_disabled",
+                _ => "",
+            };
+            debug!(%err, "Host Stage 3 TUR1 UDP relay bind declined");
+            send_holepunch_signal(
+                &sig_tx,
+                pb::HolePunchSignal {
+                    kind: pb::hole_punch_signal::Kind::PunchAbort as i32,
+                    stage: 3,
+                    session_nonce: nonce,
+                    nat_type: reason.to_string(),
+                    ..Default::default()
+                },
+            )
+            .await;
+            return;
+        }
+    };
+
+    let Some(runtime) = quinn::default_runtime() else {
+        udp_sock.shutdown();
+        return;
+    };
+    let Ok(server_cfg) = quinn_server_config_udp_relay(&host_identity) else {
+        udp_sock.shutdown();
+        return;
+    };
+    let Ok(ep) = Endpoint::new_with_abstract_socket(
+        EndpointConfig::default(),
+        Some(server_cfg),
+        udp_sock.clone(),
+        runtime,
+    ) else {
+        udp_sock.shutdown();
+        return;
+    };
+
+    send_holepunch_signal(
+        &sig_tx,
+        pb::HolePunchSignal {
+            kind: pb::hole_punch_signal::Kind::UdpRelayReady as i32,
+            stage: 3,
+            session_nonce: nonce,
+            cert_fingerprint: host_identity.cert_fingerprint.clone(),
+            udp_session_id: session_id.to_vec(),
+            udp_relay_host: expected_host,
+            udp_relay_port: wan.udp_relay_port as u32,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let accepted = async {
+        let incoming = tokio::time::timeout(Duration::from_secs(5), ep.accept())
+            .await
+            .ok()??;
+        let conn = tokio::time::timeout(Duration::from_secs(4), incoming)
+            .await
+            .ok()?
+            .ok()?;
+        let (ctrl_tx, mut ctrl_rx) = tokio::time::timeout(Duration::from_secs(3), conn.accept_bi())
+            .await
+            .ok()?
+            .ok()?;
+        let mut marker = [0u8; 1];
+        tokio::time::timeout(Duration::from_secs(2), ctrl_rx.read_exact(&mut marker))
+            .await
+            .ok()?
+            .ok()?;
+        Some((conn, ctrl_tx, ctrl_rx))
+    }
+    .await;
+
+    let Some((conn, ctrl_tx, ctrl_rx)) = accepted else {
+        udp_sock.shutdown();
+        ep.close(0u32.into(), b"udp relay accept timed out");
+        return;
+    };
+
+    let handle = DirectQuicUpgradeHandle::spawn_attached(
+        ep,
+        conn,
+        ctrl_tx,
+        ctrl_rx,
+        3,
+        Some(udp_sock),
+        ctrl_out_tx.clone(),
+        vid_out_tx,
+        aud_out_tx,
+        ctrl_in_tx,
+        host_diag,
+        diag_waiters,
+    );
+    info!(%relay_addr, "Host upgraded connection via Stage 3 TUR1 QUIC UDP Relay");
+    if let Ok(mut g) = direct_quic_slot.write() {
+        if let Some(old) = g.replace(handle) {
+            old.shutdown();
+        }
+    }
+    send_holepunch_signal(
+        &sig_tx,
+        pb::HolePunchSignal {
+            kind: pb::hole_punch_signal::Kind::PunchAck as i32,
+            stage: 3,
+            session_nonce: nonce,
+            ..Default::default()
+        },
+    )
+    .await;
+    let _ = ctrl_out_tx.try_send(pb::ControlEnvelope {
+        seq: 0,
+        payload: Some(pb::control_envelope::Payload::RequestKeyframe(
+            pb::RequestKeyframe { window_id: 0 },
+        )),
+    });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HolePunchUpgradeOutcome {
+    Upgraded,
+    UdpDisabled,
+    Failed,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_client_holepunch_upgrade(
+    punch_rx: &mut mpsc::Receiver<pb::HolePunchSignal>,
+    sig_tx: mpsc::Sender<Bytes>,
+    client_identity: DeviceIdentity,
+    session_key: [u8; 32],
+    direct_quic_slot: Arc<std::sync::RwLock<Option<DirectQuicUpgradeHandle>>>,
+    ctrl_out_tx: mpsc::Sender<pb::ControlEnvelope>,
+    vid_out_tx: mpsc::Sender<VideoFrame>,
+    aud_out_tx: mpsc::Sender<AudioFrame>,
+    ctrl_in_tx: mpsc::Sender<(Bytes, ControlRoute)>,
+    host_diag: Arc<std::sync::RwLock<HostDiagSnapshot>>,
+    diag_waiters: DiagWaiterMap,
+) -> HolePunchUpgradeOutcome {
+    if try_client_p2p_stages_1_and_2(
+        punch_rx,
+        sig_tx.clone(),
+        session_key,
+        Arc::clone(&direct_quic_slot),
+        ctrl_out_tx.clone(),
+        vid_out_tx.clone(),
+        aud_out_tx.clone(),
+        ctrl_in_tx.clone(),
+        Arc::clone(&host_diag),
+        Arc::clone(&diag_waiters),
+    )
+    .await
+    {
+        return HolePunchUpgradeOutcome::Upgraded;
+    }
+
+    try_client_stage3_udp_relay(
+        punch_rx,
+        sig_tx,
+        client_identity,
+        direct_quic_slot,
+        ctrl_out_tx,
+        vid_out_tx,
+        aud_out_tx,
+        ctrl_in_tx,
+        host_diag,
+        diag_waiters,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn try_client_stage3_udp_relay(
+    punch_rx: &mut mpsc::Receiver<pb::HolePunchSignal>,
+    sig_tx: mpsc::Sender<Bytes>,
+    client_identity: DeviceIdentity,
+    direct_quic_slot: Arc<std::sync::RwLock<Option<DirectQuicUpgradeHandle>>>,
+    ctrl_out_tx: mpsc::Sender<pb::ControlEnvelope>,
+    vid_out_tx: mpsc::Sender<VideoFrame>,
+    aud_out_tx: mpsc::Sender<AudioFrame>,
+    ctrl_in_tx: mpsc::Sender<(Bytes, ControlRoute)>,
+    host_diag: Arc<std::sync::RwLock<HostDiagSnapshot>>,
+    diag_waiters: DiagWaiterMap,
+) -> HolePunchUpgradeOutcome {
+    let wan = client_identity.live_wan_config();
+    if !wan.udp_relay_enabled || wan.udp_relay_port == 0 || wan.direct_only_no_relay {
+        return HolePunchUpgradeOutcome::UdpDisabled;
+    }
+    if wan.relay_auth_token.trim().is_empty() {
+        return HolePunchUpgradeOutcome::Failed;
+    }
+    let Some(relay_host) = crate::udp_relay::extract_relay_host(&wan.relay_url) else {
+        return HolePunchUpgradeOutcome::Failed;
+    };
+    let Some(relay_addr) =
+        crate::udp_relay::resolve_udp_relay_addr(&relay_host, wan.udp_relay_port).await
+    else {
+        return HolePunchUpgradeOutcome::Failed;
+    };
+
+    let nonce = (rand::random::<u64>() | 1).max(1);
+    let session_id: [u8; 16] = rand::random();
+    send_holepunch_signal(
+        &sig_tx,
+        pb::HolePunchSignal {
+            kind: pb::hole_punch_signal::Kind::UdpRelayOffer as i32,
+            stage: 3,
+            session_nonce: nonce,
+            udp_session_id: session_id.to_vec(),
+            udp_relay_host: relay_host,
+            udp_relay_port: wan.udp_relay_port as u32,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let ready = match wait_for_udp_relay_ready(punch_rx, nonce, Duration::from_millis(3500)).await {
+        UdpRelaySignalWait::Ready(sig) => sig,
+        UdpRelaySignalWait::Disabled => return HolePunchUpgradeOutcome::UdpDisabled,
+        UdpRelaySignalWait::AbortedOrTimeout => return HolePunchUpgradeOutcome::Failed,
+    };
+
+    let host_fp = Some(ready.cert_fingerprint.clone()).filter(|s| !s.is_empty());
+    let udp_sock = match crate::udp_relay::UdpRelaySocket::bind_and_connect(
+        relay_addr,
+        session_id,
+        crate::udp_relay::TUR1_ROLE_CLIENT,
+        *client_identity.iroh_secret.public().as_bytes(),
+        Arc::clone(&client_identity.live_wan),
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(err) => {
+            debug!(%err, "Client Stage 3 TUR1 UDP relay bind declined");
+            let disabled = matches!(
+                err,
+                crate::udp_relay::UdpRelayBindError::DisabledByServer
+                    | crate::udp_relay::UdpRelayBindError::DisabledLocally
+            );
+            send_holepunch_signal(
+                &sig_tx,
+                pb::HolePunchSignal {
+                    kind: pb::hole_punch_signal::Kind::PunchAbort as i32,
+                    stage: 3,
+                    session_nonce: nonce,
+                    nat_type: if disabled { "udp_disabled" } else { "" }.to_string(),
+                    ..Default::default()
+                },
+            )
+            .await;
+            return if disabled {
+                HolePunchUpgradeOutcome::UdpDisabled
+            } else {
+                HolePunchUpgradeOutcome::Failed
+            };
+        }
+    };
+
+    let Some(runtime) = quinn::default_runtime() else {
+        udp_sock.shutdown();
+        return HolePunchUpgradeOutcome::Failed;
+    };
+    let Ok(client_cfg) = quinn_client_config_udp_relay(host_fp) else {
+        udp_sock.shutdown();
+        return HolePunchUpgradeOutcome::Failed;
+    };
+    let Ok(mut ep) = Endpoint::new_with_abstract_socket(
+        EndpointConfig::default(),
+        None,
+        udp_sock.clone(),
+        runtime,
+    ) else {
+        udp_sock.shutdown();
+        return HolePunchUpgradeOutcome::Failed;
+    };
+    ep.set_default_client_config(client_cfg);
+
+    let connected = async {
+        let connecting = ep.connect(relay_addr, "openuu.local").ok()?;
+        let conn = tokio::time::timeout(Duration::from_secs(4), connecting)
+            .await
+            .ok()?
+            .ok()?;
+        let (mut ctrl_tx, ctrl_rx) = tokio::time::timeout(Duration::from_secs(3), conn.open_bi())
+            .await
+            .ok()?
+            .ok()?;
+        ctrl_tx.write_all(&[0x01]).await.ok()?;
+        Some((conn, ctrl_tx, ctrl_rx))
+    }
+    .await;
+
+    let Some((conn, ctrl_tx, ctrl_rx)) = connected else {
+        let disabled = udp_sock.was_disabled_by_server();
+        udp_sock.shutdown();
+        ep.close(0u32.into(), b"udp relay connect failed");
+        return if disabled {
+            HolePunchUpgradeOutcome::UdpDisabled
+        } else {
+            HolePunchUpgradeOutcome::Failed
+        };
+    };
+
+    let handle = DirectQuicUpgradeHandle::spawn_attached(
+        ep,
+        conn,
+        ctrl_tx,
+        ctrl_rx,
+        3,
+        Some(udp_sock),
+        ctrl_out_tx,
+        vid_out_tx,
+        aud_out_tx,
+        ctrl_in_tx,
+        host_diag,
+        diag_waiters,
+    );
+    info!(%relay_addr, "Client upgraded connection via Stage 3 TUR1 QUIC UDP Relay");
+    if let Ok(mut g) = direct_quic_slot.write() {
+        if let Some(old) = g.replace(handle) {
+            old.shutdown();
+        }
+    }
+    send_holepunch_signal(
+        &sig_tx,
+        pb::HolePunchSignal {
+            kind: pb::hole_punch_signal::Kind::PunchAck as i32,
+            stage: 3,
+            session_nonce: nonce,
+            ..Default::default()
+        },
+    )
+    .await;
+    HolePunchUpgradeOutcome::Upgraded
+}
+
+enum UdpRelaySignalWait {
+    Ready(pb::HolePunchSignal),
+    Disabled,
+    AbortedOrTimeout,
+}
+
+async fn wait_for_udp_relay_ready(
+    rx: &mut mpsc::Receiver<pb::HolePunchSignal>,
+    want_nonce: u64,
+    timeout_dur: Duration,
+) -> UdpRelaySignalWait {
+    let deadline = Instant::now() + timeout_dur;
+    while Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(rem, rx.recv()).await {
+            Ok(Some(sig)) if sig.session_nonce == want_nonce && sig.stage == 3 => {
+                if sig.kind == pb::hole_punch_signal::Kind::UdpRelayReady as i32 {
+                    return UdpRelaySignalWait::Ready(sig);
+                }
+                if sig.kind == pb::hole_punch_signal::Kind::PunchAbort as i32 {
+                    return if sig.nat_type == "udp_disabled" {
+                        UdpRelaySignalWait::Disabled
+                    } else {
+                        UdpRelaySignalWait::AbortedOrTimeout
+                    };
+                }
+            }
+            Ok(Some(_)) => continue,
+            _ => break,
+        }
+    }
+    UdpRelaySignalWait::AbortedOrTimeout
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn try_client_p2p_stages_1_and_2(
     punch_rx: &mut mpsc::Receiver<pb::HolePunchSignal>,
     sig_tx: mpsc::Sender<Bytes>,
     session_key: [u8; 32],
@@ -1244,7 +1792,7 @@ pub(crate) async fn run_client_holepunch_upgrade(
     ctrl_in_tx: mpsc::Sender<(Bytes, ControlRoute)>,
     host_diag: Arc<std::sync::RwLock<HostDiagSnapshot>>,
     diag_waiters: DiagWaiterMap,
-) {
+) -> bool {
     let nonce = (rand::random::<u64>() | 1).max(1);
     let sock_v6 = match detect_primary_outbound_ipv6() {
         Some(v6) => UdpSocket::bind(SocketAddr::new(IpAddr::V6(v6), 0)).await.ok(),
@@ -1265,7 +1813,7 @@ pub(crate) async fn run_client_holepunch_upgrade(
     let v4_addrs: Vec<String> = v4_addrs_raw.iter().map(ToString::to_string).collect();
 
     if v6_addrs.is_empty() && v4_addrs.is_empty() {
-        return;
+        return false;
     }
 
     send_holepunch_signal(
@@ -1280,13 +1828,14 @@ pub(crate) async fn run_client_holepunch_upgrade(
             ipv4_addrs: v4_addrs.clone(),
             start_delay_ms: 0,
             spray_port_count: 0,
+            ..Default::default()
         },
     )
     .await;
 
     let ready_1 = wait_for_punch_ready(punch_rx, 1, nonce, Duration::from_secs(2)).await;
     let Some(ready_1) = ready_1 else {
-        return;
+        return false;
     };
 
     let host_fp = Some(ready_1.cert_fingerprint.clone()).filter(|s| !s.is_empty());
@@ -1372,12 +1921,15 @@ pub(crate) async fn run_client_holepunch_upgrade(
                 },
             )
             .await;
-            return;
+            return true;
         }
     }
 
-    // Stage 2 escalation: only if both sides have STUN public IPv4.
-    if v4_addrs.is_empty() || ready_1.ipv4_addrs.is_empty() {
+    // Stage 2 escalation: only if both sides have STUN public IPv4 and NOT both symmetric.
+    if v4_addrs.is_empty()
+        || ready_1.ipv4_addrs.is_empty()
+        || (client_nat == "symmetric" && ready_1.nat_type == "symmetric")
+    {
         send_holepunch_signal(
             &sig_tx,
             pb::HolePunchSignal {
@@ -1388,7 +1940,7 @@ pub(crate) async fn run_client_holepunch_upgrade(
             },
         )
         .await;
-        return;
+        return false;
     }
 
     send_holepunch_signal(
@@ -1403,17 +1955,18 @@ pub(crate) async fn run_client_holepunch_upgrade(
             ipv4_addrs: v4_addrs,
             start_delay_ms: 0,
             spray_port_count: STAGE2_SPRAY_PORTS as u32,
+            ..Default::default()
         },
     )
     .await;
 
     let Some(ready_2) = wait_for_punch_ready(punch_rx, 2, nonce, Duration::from_secs(2)).await
     else {
-        return;
+        return false;
     };
     let host_v4_2 = parse_socket_addrs(&ready_2.ipv4_addrs, false);
     if host_v4_2.is_empty() {
-        return;
+        return false;
     }
     let host_fp_2 = Some(ready_2.cert_fingerprint.clone())
         .filter(|s| !s.is_empty())
@@ -1431,13 +1984,13 @@ pub(crate) async fn run_client_holepunch_upgrade(
         .await
     } else {
         let Ok(single_sock) = UdpSocket::bind("0.0.0.0:0").await else {
-            return;
+            return false;
         };
         let Some(host_pub_ip) = host_v4_2.iter().find_map(|sa| match sa.ip() {
             IpAddr::V4(v4) => Some(v4),
             IpAddr::V6(_) => None,
         }) else {
-            return;
+            return false;
         };
         tokio::time::sleep(Duration::from_millis(95)).await;
         let seeds: Vec<u16> = host_v4_2.iter().map(|sa| sa.port()).collect();
@@ -1485,7 +2038,7 @@ pub(crate) async fn run_client_holepunch_upgrade(
                 },
             )
             .await;
-            return;
+            return true;
         }
     }
 
@@ -1499,6 +2052,7 @@ pub(crate) async fn run_client_holepunch_upgrade(
         },
     )
     .await;
+    false
 }
 
 async fn wait_for_punch_ready(

@@ -357,14 +357,19 @@ message HolePunchSignal {
     PUNCH_STAGE2_REQ = 2; // Client -> Host: Stage 1 failed; coordinate Stage 2 birthday attack (96x384)
     PUNCH_ACK = 3;        // Bidirectional: punch succeeded / QUIC direct takeover active
     PUNCH_ABORT = 4;      // Bidirectional: stop punching, remain on base session
+    UDP_RELAY_OFFER = 5;  // Client -> Host: Stage 3 TUR1 UDP relay offer (after P2P fails)
+    UDP_RELAY_READY = 6;  // Host -> Client: Stage 3 TUR1 UDP relay bound & listening for QUIC
   }
   Kind kind = 1;
-  uint32 stage = 2;              // 1 = IPv6/Cone simultaneous open, 2 = IPv4 96x384 birthday attack
+  uint32 stage = 2;              // 1 = IPv6/Cone simultaneous open, 2 = IPv4 96x384 birthday attack, 3 = TUR1 UDP relay
   uint64 session_nonce = 3;      // Random per-attempt nonce mixed into OUP1 HMAC
-  string nat_type = 4;           // "cone", "symmetric", "unknown"
+  string nat_type = 4;           // "cone", "symmetric", "unknown", or abort reason ("udp_disabled")
   string cert_fingerprint = 5;   // Host TLS SHA-256 fingerprint (sent over authenticated Iroh control stream)
   repeated string ipv6_addrs = 6;// Exact outbound global IPv6 `ip:port` candidates
   repeated string ipv4_addrs = 7;// STUN public IPv4 `ip:port` candidates
   uint32 start_delay_ms = 8;     // Coordinated simultaneous-open launch offset
   uint32 spray_port_count = 9;   // Stage 2 probe count (e.g. 96 sockets / 384 targets)
+  bytes udp_session_id = 10;     // Stage 3: 16-byte random TUR1 UDP relay session id
+  string udp_relay_host = 11;    // Stage 3: Relay hostname/IP from configured relay_url
+  uint32 udp_relay_port = 12;    // Stage 3: Relay UDP port (e.g. 7842)
 }

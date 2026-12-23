@@ -130,6 +130,8 @@
         "relay_urls": { "type": "array", "items": { "type": "string" } },
         "relay_auth_token": { "type": "string", "maxLength": 1024 },
         "relay_profile": { "type": "string", "enum": ["economy", "pro"] },
+        "udp_relay_enabled": { "type": "boolean" },
+        "udp_relay_port": { "type": "integer", "minimum": 0, "maximum": 65535 },
         "push_quota_token": { "type": "string" },
         "expires_at_ms": { "type": "integer" }
       }

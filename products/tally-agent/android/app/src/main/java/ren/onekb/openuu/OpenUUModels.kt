@@ -239,18 +239,16 @@ enum class StreamQualityPreset(
             highRefreshEnabled && link.fastDirect && link.rttMs in 1..19 && (isAutoOrStable || this == HIGH) -> 90
             (isLan || link.fastDirect) && isAutoOrStable -> 60
             this == STABLE && link.linkMode in setOf("wan_direct", "tailscale") && link.rttMs in 53..109 -> 45
-            link.isRelay && this == STABLE -> when {
-                link.rttMs in 1..54 -> 60
-                link.rttMs in 55..109 -> 45
-                else -> 30
-            }
+            // Keep a fixed ceiling on Relay; the host's hysteresis-guarded RelayRTTProfile
+            // and Rust VideoPacer own real-time RTT/congestion adaptation without client flapping.
+            link.isRelay && this == STABLE -> 60
             else -> maxFps
         }
         val resolvedBitrate = when {
             highRefreshEnabled && isLan && (this == AUTO || this == STABLE || this == HIGH) -> 22000
             preferenceOrderedLan -> 16000
             link.fastDirect && this == STABLE -> 7500
-            link.isRelay && this == STABLE && link.rttMs in 1..54 -> 5500
+            link.isRelay && this == STABLE -> 5500
             else -> maxBitrateKbps
         }
         val resolvedLongEdge = if (isLan && this == STABLE) 2560 else maxLongEdge

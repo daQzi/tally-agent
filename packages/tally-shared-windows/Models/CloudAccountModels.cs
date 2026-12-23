@@ -97,7 +97,9 @@ public sealed record RelayTokenResponse(
     [property: JsonPropertyName("relay_auth_token")] string RelayAuthToken = "",
     [property: JsonPropertyName("relay_profile")] string RelayProfile = "economy",
     [property: JsonPropertyName("push_quota_token")] string PushQuotaToken = "",
-    [property: JsonPropertyName("expires_at_ms")] long ExpiresAtMs = 0);
+    [property: JsonPropertyName("expires_at_ms")] long ExpiresAtMs = 0,
+    [property: JsonPropertyName("udp_relay_enabled")] bool UdpRelayEnabled = true,
+    [property: JsonPropertyName("udp_relay_port")] int UdpRelayPort = 7842);
 
 public sealed record CloudDeviceRegistration(
     [property: JsonPropertyName("device_id")] string DeviceId,

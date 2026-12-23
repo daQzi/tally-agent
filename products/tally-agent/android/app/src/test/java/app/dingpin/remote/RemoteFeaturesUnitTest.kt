@@ -457,15 +457,14 @@ class RemoteFeaturesUnitTest {
             val highRefreshP2p = stable.resolveForLink(link, highRefreshEnabled = true)
             assertEquals(90, highRefreshP2p.maxFps)
         }
-        // Fast domestic Pro Relay (< 55ms) unlocks 60fps HEVC up to 5.5 Mbps; slow relay stays 30fps
-        update("wan_relay", 32)
-        val fastRelay = stable.resolveForLink(link)
-        assertEquals(60, fastRelay.maxFps)
-        assertEquals(5500, fastRelay.maxBitrateKbps)
-        assertTrue(fastRelay.preferHevc)
-
-        update("wan_relay", 130)
-        assertEquals(baseline, stable.resolveForLink(link))
+        // Relay keeps a stable ceiling (60fps / 5500kbps HEVC) across RTT changes; host ABR owns adaptation.
+        for (rtt in listOf(32, 75, 130)) {
+            update("wan_relay", rtt)
+            val relayResolved = stable.resolveForLink(link)
+            assertEquals(60, relayResolved.maxFps)
+            assertEquals(5500, relayResolved.maxBitrateKbps)
+            assertTrue(relayResolved.preferHevc)
+        }
     }
 
     @Test
@@ -693,10 +692,12 @@ class RemoteFeaturesUnitTest {
 
         val relayFast = StreamQualityPreset.STABLE.resolveForLink(fastRelay, highRefreshEnabled = false)
         assertEquals(60, relayFast.maxFps)
+        assertEquals(5500, relayFast.maxBitrateKbps)
         assertTrue(relayFast.preferHevc)
 
         val relayMid = StreamQualityPreset.STABLE.resolveForLink(midRelay, highRefreshEnabled = false)
-        assertEquals(45, relayMid.maxFps)
+        assertEquals(60, relayMid.maxFps)
+        assertEquals(5500, relayMid.maxBitrateKbps)
     }
 
     private fun remoteWindow(id: Int, bundleId: String, parentId: Int = 0) = WindowTopologyItem(

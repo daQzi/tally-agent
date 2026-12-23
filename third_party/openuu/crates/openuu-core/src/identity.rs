@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -48,6 +48,14 @@ where
     Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+fn default_udp_relay_enabled() -> bool {
+    true
+}
+
+fn default_udp_relay_port() -> u16 {
+    7842
+}
+
 /// Effective settings for the current transport runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WanConfig {
@@ -64,6 +72,12 @@ pub struct WanConfig {
     /// Pure direct mode: strictly forbid any relay traffic (LAN / Tailscale / IPv6 / direct hole-punch only).
     #[serde(default)]
     pub direct_only_no_relay: bool,
+    /// Ops-controlled switch: whether Stage 3 TUR1 UDP relay acceleration is permitted.
+    #[serde(default = "default_udp_relay_enabled")]
+    pub udp_relay_enabled: bool,
+    /// UDP port on the relay server serving TUR1 UDP relay (0 = disabled).
+    #[serde(default = "default_udp_relay_port")]
+    pub udp_relay_port: u16,
 }
 
 impl Default for WanConfig {
@@ -75,6 +89,8 @@ impl Default for WanConfig {
             enable_public_fallback: false,
             allow_insecure_tls: false,
             direct_only_no_relay: false,
+            udp_relay_enabled: default_udp_relay_enabled(),
+            udp_relay_port: default_udp_relay_port(),
         }
     }
 }
@@ -203,6 +219,8 @@ pub(crate) struct RuntimeRelayAuth {
     pub relay_url: Option<String>,
     pub relay_auth_token: Option<String>,
     pub relay_profile: Option<String>,
+    pub udp_relay_enabled: Option<bool>,
+    pub udp_relay_port: Option<u16>,
     pub cloud_url: Option<String>,
     pub cloud_bearer_token: Option<String>,
     pub direct_domains: Option<Vec<String>>,
@@ -305,6 +323,7 @@ impl RuntimeRelayAuth {
                 }
             }
             identity.wan_config = WanConfig::managed(identity.wan_config.direct_only_no_relay);
+            identity.sync_live_wan();
             return true;
         }
         if let Some(ref cloud_url) = self.cloud_url {
@@ -332,6 +351,8 @@ impl RuntimeRelayAuth {
         if self.clear_relay {
             next.relay_url = default_relay_url();
             next.relay_auth_token = network::endpoints().relay_auth_token.clone();
+            next.udp_relay_enabled = default_udp_relay_enabled();
+            next.udp_relay_port = default_udp_relay_port();
         } else {
             if let Some(ref relay_url) = self.relay_url {
                 next.relay_url = relay_url.clone();
@@ -339,8 +360,15 @@ impl RuntimeRelayAuth {
             if let Some(ref relay_auth_token) = self.relay_auth_token {
                 next.relay_auth_token = relay_auth_token.clone();
             }
+            if let Some(udp_enabled) = self.udp_relay_enabled {
+                next.udp_relay_enabled = udp_enabled;
+            }
+            if let Some(udp_port) = self.udp_relay_port {
+                next.udp_relay_port = udp_port;
+            }
         }
         identity.wan_config = next;
+        identity.sync_live_wan();
         true
     }
 }
@@ -459,6 +487,7 @@ pub struct DeviceIdentity {
     pub iroh_secret: SecretKey,
     pub device_code: String,
     pub wan_config: WanConfig,
+    pub(crate) live_wan: Arc<RwLock<WanConfig>>,
     pub config_path: PathBuf,
     pub trusted_peers: HashMap<String, TrustedPeer>,
     pub cloud_url: String,
@@ -497,6 +526,19 @@ pub fn default_cache_dir() -> PathBuf {
 }
 
 impl DeviceIdentity {
+    pub(crate) fn sync_live_wan(&self) {
+        if let Ok(mut g) = self.live_wan.write() {
+            *g = self.wan_config.clone();
+        }
+    }
+
+    pub(crate) fn live_wan_config(&self) -> WanConfig {
+        self.live_wan
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| self.wan_config.clone())
+    }
+
     pub fn effective_direct_domains(&self) -> Vec<String> {
         self.runtime_direct_domains
             .clone()
@@ -616,6 +658,7 @@ impl DeviceIdentity {
                 }
             }
 
+            let effective_wan = network_override.apply(cfg.wan_config.direct_only_no_relay);
             return Ok(Self {
                 device_id: cfg.device_id,
                 device_name: cfg.device_name,
@@ -624,7 +667,8 @@ impl DeviceIdentity {
                 cert_fingerprint,
                 iroh_secret,
                 device_code,
-                wan_config: network_override.apply(cfg.wan_config.direct_only_no_relay),
+                live_wan: Arc::new(RwLock::new(effective_wan.clone())),
+                wan_config: effective_wan,
                 config_path,
                 trusted_peers: cfg.trusted_peers,
                 cloud_url: String::new(),
@@ -653,6 +697,7 @@ impl DeviceIdentity {
         };
         write_identity_config(&config_path, &cfg)?;
 
+        let effective_wan = network_override.apply(wan_config.direct_only_no_relay);
         Ok(Self {
             device_id,
             device_name: name,
@@ -661,7 +706,8 @@ impl DeviceIdentity {
             cert_fingerprint,
             iroh_secret,
             device_code,
-            wan_config: network_override.apply(wan_config.direct_only_no_relay),
+            live_wan: Arc::new(RwLock::new(effective_wan.clone())),
+            wan_config: effective_wan,
             config_path,
             trusted_peers: HashMap::new(),
             cloud_url: String::new(),
@@ -677,6 +723,7 @@ impl DeviceIdentity {
         let cert_fingerprint = sha256_hex(&cert_der);
         let iroh_secret = generate_iroh_secret();
         let device_code = derive_device_code(iroh_secret.public().as_bytes());
+        let wan_config = WanConfig::default();
         Ok(Self {
             device_id,
             device_name: device_name.to_string(),
@@ -685,7 +732,8 @@ impl DeviceIdentity {
             cert_fingerprint,
             iroh_secret,
             device_code,
-            wan_config: WanConfig::default(),
+            live_wan: Arc::new(RwLock::new(wan_config.clone())),
+            wan_config,
             config_path: PathBuf::new(),
             trusted_peers: HashMap::new(),
             cloud_url: String::new(),
@@ -781,6 +829,7 @@ impl DeviceIdentity {
             self.wan_config = previous;
             return Err(error);
         }
+        self.sync_live_wan();
         Ok(())
     }
 
@@ -1015,6 +1064,7 @@ mod tests {
             enable_public_fallback: true,
             allow_insecure_tls: true,
             direct_only_no_relay: true,
+            ..WanConfig::default()
         };
         let mut stored: DeviceConfig = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
         stored.wan_config = legacy;
@@ -1091,11 +1141,14 @@ mod tests {
         assert!(!dir.path().join("network-override.json").exists());
 
         // Incremental relay lease patch preserves coord_url and direct_domains
+        let snapshot_before_udp_toggle = id.clone();
         let long_token = "t".repeat(768);
         let relay_patch = RuntimeRelayAuth {
             relay_url: Some("https://pro-relay.example.test/".into()),
             relay_auth_token: Some(long_token.clone()),
             relay_profile: Some("PRO".into()),
+            udp_relay_enabled: Some(false),
+            udp_relay_port: Some(0),
             ..RuntimeRelayAuth::default()
         }
         .normalized()
@@ -1105,6 +1158,11 @@ mod tests {
         assert_eq!(id.wan_config.coord_url, "https://coord.example.test");
         assert_eq!(id.wan_config.relay_url, "https://pro-relay.example.test");
         assert_eq!(id.wan_config.relay_auth_token, long_token);
+        assert!(!id.wan_config.udp_relay_enabled);
+        assert_eq!(id.wan_config.udp_relay_port, 0);
+        // Cloned snapshots observe live UDP ops switch updates immediately via live_wan_config()
+        assert!(!snapshot_before_udp_toggle.live_wan_config().udp_relay_enabled);
+        assert_eq!(snapshot_before_udp_toggle.live_wan_config().udp_relay_port, 0);
         assert_eq!(id.effective_direct_domains(), vec!["example.test".to_string()]);
 
         // clear_relay removes relay lease while preserving coord_url and direct_domains
@@ -1118,6 +1176,9 @@ mod tests {
         assert_eq!(id.wan_config.coord_url, "https://coord.example.test");
         assert_eq!(id.wan_config.relay_url, default_relay_url());
         assert_eq!(id.wan_config.relay_auth_token, network::endpoints().relay_auth_token);
+        assert!(id.wan_config.udp_relay_enabled);
+        assert_eq!(id.wan_config.udp_relay_port, 7842);
+        assert!(snapshot_before_udp_toggle.live_wan_config().udp_relay_enabled);
         assert_eq!(id.effective_direct_domains(), vec!["example.test".to_string()]);
 
         // clear_all resets everything on logout

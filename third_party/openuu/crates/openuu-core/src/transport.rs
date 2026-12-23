@@ -221,13 +221,15 @@ pub(crate) enum BackendRecvStream {
 
 impl SessionBackend {
     fn video_path_sample(&self) -> Option<PathSample> {
+        let mode = self.link_telemetry().mode;
         match self {
             Self::Quinn(c) => {
                 let stats = c.stats();
                 Some(PathSample {
                     path: VideoPath::Direct(c.stable_id()),
                     rtt: c.rtt(),
-                    lan: self.link_telemetry().mode == LinkMode::Lan,
+                    lan: mode == LinkMode::Lan,
+                    is_relay: mode == LinkMode::WanRelay,
                     sent: stats.udp_tx.bytes,
                     lost: stats.path.lost_bytes,
                     estimate_bps: None,
@@ -240,7 +242,8 @@ impl SessionBackend {
                 Some(PathSample {
                     path: VideoPath::Iroh(path.id()),
                     rtt: path.rtt(),
-                    lan: self.link_telemetry().mode == LinkMode::Lan,
+                    lan: mode == LinkMode::Lan,
+                    is_relay: mode == LinkMode::WanRelay || path.is_relay(),
                     sent: stats.sent_bytes,
                     lost: stats.lost_bytes,
                     estimate_bps: stats.bandwidth_estimate,
@@ -777,6 +780,19 @@ struct QueuedVideo {
 struct DeliverySample {
     writes: u32,
     queue_us: u64,
+    write_timeouts: u32,
+    stream_resets: u32,
+    idr_nudges: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct VideoDeliverySnapshot {
+    pub window_id: u32,
+    pub write_fps: u32,
+    pub queue_ms: u32,
+    pub write_timeouts: u32,
+    pub stream_resets: u32,
+    pub idr_nudges: u32,
 }
 
 // The writer drains overflow IDRs together with the channel, under the same lock
@@ -809,6 +825,18 @@ impl VideoAdmission {
         let sample = self.delivery.entry(id).or_default();
         sample.writes += 1;
         sample.queue_us += delay.as_micros() as u64;
+    }
+
+    fn record_stall(&mut self, id: u32, lifetime: &WindowLifetime, timed_out: bool, nudged_idr: bool) {
+        if lifetime.has_changed().is_err() { return; }
+        let sample = self.delivery.entry(id).or_default();
+        if timed_out {
+            sample.write_timeouts = sample.write_timeouts.saturating_add(1);
+        }
+        sample.stream_resets = sample.stream_resets.saturating_add(1);
+        if nudged_idr {
+            sample.idr_nudges = sample.idr_nudges.saturating_add(1);
+        }
     }
 
     fn stop(&mut self, id: u32) {
@@ -1427,10 +1455,22 @@ impl PeerSession {
         !self.video_admission.lock().unwrap().delivery.is_empty()
     }
 
-    pub(crate) fn take_video_delivery(&self, elapsed: Duration) -> Vec<(u32, u32, u32)> {
+    pub(crate) fn take_video_delivery(&self, elapsed: Duration) -> Vec<VideoDeliverySnapshot> {
         self.video_admission.lock().unwrap().delivery.drain().map(|(id, sample)| {
             let fps = (sample.writes as f64 / elapsed.as_secs_f64()).round() as u32;
-            (id, fps, (sample.queue_us / 1000 / u64::from(sample.writes)) as u32)
+            let queue_ms = if sample.writes > 0 {
+                (sample.queue_us / 1000 / u64::from(sample.writes)) as u32
+            } else {
+                0
+            };
+            VideoDeliverySnapshot {
+                window_id: id,
+                write_fps: fps,
+                queue_ms,
+                write_timeouts: sample.write_timeouts,
+                stream_resets: sample.stream_resets,
+                idr_nudges: sample.idr_nudges,
+            }
         }).collect()
     }
 
@@ -1914,7 +1954,7 @@ async fn complete_host_handshake(
         is_web_peer,
         hello.os.clone(),
         hello.device_name.clone(),
-        Some(host_identity.clone()),
+        host_identity.clone(),
         false,
     );
     session.set_host_diag_snapshot(HostDiagSnapshot {
@@ -2383,7 +2423,7 @@ async fn complete_client_handshake(
         false,
         ack.os.clone(),
         ack.device_name.clone(),
-        None,
+        client_identity.clone(),
         true,
     );
     Ok((session, channels, ack, verified_host_pk))
@@ -2461,7 +2501,7 @@ fn spawn_session_loops(
     is_web_host_peer: bool,
     peer_os: String,
     peer_name: String,
-    local_host_identity: Option<DeviceIdentity>,
+    local_identity: DeviceIdentity,
     is_client_role: bool,
 ) -> (Arc<PeerSession>, IncomingChannels) {
     let (ctrl_out_tx, ctrl_out_rx) = mpsc::channel::<pb::ControlEnvelope>(256);
@@ -2515,11 +2555,11 @@ fn spawn_session_loops(
         if let Some(hp_key) = backend.export_holepunch_key() {
             let (hp_tx, mut hp_rx) = mpsc::channel::<pb::HolePunchSignal>(32);
             hp_sig_tx_slot = Some(hp_tx);
-            if let Some(host_id) = local_host_identity {
+            if !is_client_role {
                 crate::holepunch::spawn_host_holepunch_coordinator(
                     hp_rx,
                     signal_in_tx.clone(),
-                    host_id,
+                    local_identity,
                     hp_key,
                     Arc::clone(&direct_quic),
                     ctrl_out_tx.clone(),
@@ -2529,11 +2569,12 @@ fn spawn_session_loops(
                     Arc::clone(&host_diag),
                     Arc::clone(&diag_waiters),
                 );
-            } else if is_client_role {
+            } else {
                 let (retry_tx, mut retry_rx) = mpsc::channel::<()>(1);
                 holepunch_retry_tx_slot = Some(retry_tx);
                 let connection = connection.clone();
                 let sig_tx_hp = signal_in_tx.clone();
+                let client_id_hp = local_identity;
                 let slot_hp = Arc::clone(&direct_quic);
                 let cout_hp = ctrl_out_tx.clone();
                 let vout_hp = vid_out_tx.clone();
@@ -2543,7 +2584,7 @@ fn spawn_session_loops(
                 let dw_hp = Arc::clone(&diag_waiters);
                 holepunch_task = Some(tokio::spawn(async move {
                     let upgrade_loop = async {
-                        // Allow a brief grace window for Iroh's own direct path before launching OUP1.
+                        // Allow a brief grace window for Iroh's own direct path before launching OUP1/TUR1.
                         tokio::time::sleep(Duration::from_millis(350)).await;
                         let mut paths = connection.paths_stream();
                         while paths
@@ -2552,9 +2593,10 @@ fn spawn_session_loops(
                             .is_some()
                         {
                             let _ = retry_rx.try_recv();
-                            crate::holepunch::run_client_holepunch_upgrade(
+                            let outcome = crate::holepunch::run_client_holepunch_upgrade(
                                 &mut hp_rx,
                                 sig_tx_hp.clone(),
+                                client_id_hp.clone(),
                                 hp_key,
                                 Arc::clone(&slot_hp),
                                 cout_hp.clone(),
@@ -2566,16 +2608,43 @@ fn spawn_session_loops(
                             )
                             .await;
 
-                            let direct_connection = slot_hp.read().ok().and_then(|slot| {
-                                slot.as_ref().map(|handle| handle.connection().clone())
+                            let active_upgrade = slot_hp.read().ok().and_then(|slot| {
+                                slot.as_ref().map(|handle| {
+                                    (handle.connection().clone(), handle.is_udp_relay())
+                                })
                             });
-                            if let Some(direct_connection) = direct_connection {
-                                direct_connection.closed().await;
-                                if let Ok(mut slot) = slot_hp.write() {
-                                    if let Some(handle) = slot.take() {
-                                        handle.shutdown();
+                            if let Some((direct_connection, is_udp_relay)) = active_upgrade {
+                                let promoted_to_iroh_direct = if is_udp_relay {
+                                    tokio::select! {
+                                        _ = direct_connection.closed() => false,
+                                        direct = paths.wait_any(|path| path.is_selected() && !path.is_relay()) => direct.is_some(),
                                     }
+                                } else {
+                                    direct_connection.closed().await;
+                                    false
+                                };
+                                let was_disabled = slot_hp
+                                    .write()
+                                    .ok()
+                                    .and_then(|mut slot| slot.take())
+                                    .map(|handle| {
+                                        let disabled = handle.was_disabled_by_server();
+                                        handle.shutdown();
+                                        disabled
+                                    })
+                                    .unwrap_or(false);
+                                if promoted_to_iroh_direct {
+                                    continue;
                                 }
+                                if !was_disabled {
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_secs(4),
+                                        retry_rx.recv(),
+                                    )
+                                    .await;
+                                    continue;
+                                }
+                            } else if outcome == crate::holepunch::HolePunchUpgradeOutcome::Upgraded {
                                 continue;
                             }
 
@@ -2650,7 +2719,10 @@ fn spawn_session_loops(
     // Video stream writer: prefers Direct QUIC upgrade -> WebRTC P2P -> Base QUIC/Iroh per-window streams
     let backend_video_tx = backend.clone();
     let admission_writer = Arc::clone(&video_admission);
-    let mut video_lan = backend.link_telemetry().mode == LinkMode::Lan;
+    let initial_video_tel = backend.link_telemetry();
+    let mut video_lan = initial_video_tel.mode == LinkMode::Lan;
+    let mut video_is_relay = initial_video_tel.mode == LinkMode::WanRelay;
+    let mut video_rtt_ms: u64 = u64::from(initial_video_tel.rtt_ms);
     let direct_for_video_tx = Arc::clone(&direct_quic);
     let bridge_for_video_tx = Arc::clone(&webrtc_bridge);
     let hold_for_video_tx = Arc::clone(&webrtc_hold_until);
@@ -2767,11 +2839,27 @@ fn spawn_session_loops(
                 // WebRTC media need not travel over the QUIC signaling path.
                 if !is_web_host_peer && (now >= next_sample || active_direct_id != direct_video_id) {
                     let sample = match &active_direct {
-                        Some(handle) => SessionBackend::Quinn(handle.connection().clone()).video_path_sample(),
+                        Some(handle) => {
+                            let is_udp_relay = handle.is_udp_relay();
+                            let conn = handle.connection();
+                            let stats = conn.stats();
+                            let mode = handle.link_telemetry().map(|t| t.mode).unwrap_or(LinkMode::WanDirect);
+                            Some(PathSample {
+                                path: VideoPath::Direct(conn.stable_id()),
+                                rtt: conn.rtt(),
+                                lan: mode == LinkMode::Lan,
+                                is_relay: is_udp_relay || mode == LinkMode::WanRelay,
+                                sent: stats.udp_tx.bytes,
+                                lost: stats.path.lost_bytes,
+                                estimate_bps: None,
+                            })
+                        }
                         None => backend_video_tx.video_path_sample(),
                     };
                     if let Some(sample) = sample {
                         video_lan = sample.lan;
+                        video_is_relay = sample.is_relay;
+                        video_rtt_ms = sample.rtt.as_millis() as u64;
                         admission_writer.lock().unwrap().pacer.sample(now, sample);
                     }
                 }
@@ -2836,13 +2924,20 @@ fn spawn_session_loops(
                         old_stream.reset_zero();
                     }
                 }
-                // Opening a stream and sending its header can stall too. Bound the
-                // whole write tightly (220ms for delta, 900ms for IDR) so a momentary Wi-Fi spike
-                // triggers fast stream reset + keyframe recovery instead of queueing half a second of lag.
+                // Bound writes by path RTT: tight on LAN (90ms) to keep cursor crisp,
+                // adaptive on WAN/Relay so ordinary TCP/WAN retransmit jitter does not
+                // reset the video stream and trigger a cascading IDR storm.
                 let write_timeout = if video_lan && !is_idr {
                     Duration::from_millis(90).saturating_sub(batch[i].queued_at.elapsed())
+                } else if video_is_relay {
+                    let ms = if is_idr {
+                        video_rtt_ms.saturating_mul(6).clamp(1200, 2200)
+                    } else {
+                        video_rtt_ms.saturating_mul(4).clamp(450, 1200)
+                    };
+                    Duration::from_millis(ms)
                 } else {
-                    Duration::from_millis(if is_idr { 900 } else { 220 })
+                    Duration::from_millis(if is_idr { 1000 } else { 300 })
                 };
                 let write = async {
                     use std::collections::hash_map::Entry;
@@ -2870,6 +2965,7 @@ fn spawn_session_loops(
                     admission_writer.lock().unwrap().delivered(win_id, &lifetime, queue_delay);
                     continue;
                 }
+                let timed_out = result.is_none();
                 if let Some(handle) = &active_direct {
                     // Give an isolated late delta frame a chance to recover on the
                     // same link. If even the recovery IDR stalls, resume on Iroh.
@@ -2881,6 +2977,18 @@ fn spawn_session_loops(
                     clogged.reset_zero();
                 }
                 stalled_windows.insert(win_id);
+                let kf_cooldown = Duration::from_millis(if video_is_relay { 1500 } else { 350 });
+                let mut nudged_idr = false;
+                let should_nudge = last_kf_req.get(&win_id)
+                    .is_none_or(|prev| prev.elapsed() >= kf_cooldown);
+                if should_nudge {
+                    if let Some(tx) = ctrl_out_tx_for_vid.upgrade() {
+                        if tx.try_send(keyframe_request(win_id)).is_ok() {
+                            last_kf_req.insert(win_id, Instant::now());
+                            nudged_idr = true;
+                        }
+                    }
+                }
                 {
                     let mut state = admission_writer.lock().unwrap();
                     if lifetime.has_changed().is_err() { continue; }
@@ -2888,15 +2996,7 @@ fn spawn_session_loops(
                         state.broken.insert(win_id);
                     }
                     state.reset.insert(win_id);
-                }
-                let should_nudge = last_kf_req.get(&win_id)
-                    .is_none_or(|prev| prev.elapsed() >= Duration::from_millis(350));
-                if should_nudge {
-                    if let Some(tx) = ctrl_out_tx_for_vid.upgrade() {
-                        if tx.try_send(keyframe_request(win_id)).is_ok() {
-                            last_kf_req.insert(win_id, Instant::now());
-                        }
-                    }
+                    state.record_stall(win_id, &lifetime, timed_out, nudged_idr);
                 }
             }
             admission_writer.lock().unwrap().pacer.end_batch();

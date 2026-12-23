@@ -101,7 +101,9 @@ data class RelayTokenResponse(
     @SerialName("relay_auth_token") val relayAuthToken: String = "",
     @SerialName("relay_profile") val relayProfile: String = "economy",
     @SerialName("push_quota_token") val pushQuotaToken: String = "",
-    @SerialName("expires_at_ms") val expiresAtMs: Long = 0L
+    @SerialName("expires_at_ms") val expiresAtMs: Long = 0L,
+    @SerialName("udp_relay_enabled") val udpRelayEnabled: Boolean = true,
+    @SerialName("udp_relay_port") val udpRelayPort: Int = 7842
 )
 
 @Serializable

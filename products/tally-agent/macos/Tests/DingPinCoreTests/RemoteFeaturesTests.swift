@@ -116,6 +116,21 @@ struct RemoteFeaturesTests {
         #expect(budget.level.fps == 120)
     }
 
+    @Test("Relay RTT tiers lock 1080p across normal WAN RTTs and apply 22ms hysteresis")
+    func relayRTTProfileStability() {
+        let healthy = RelayRTTProfile.resolve(35)
+        #expect(healthy.maxLongEdge == 1920 && healthy.maxFPS == 60 && healthy.maxAutoBitrate == 5_500_000)
+        let mid = RelayRTTProfile.resolve(65, previous: healthy)
+        #expect(mid.maxLongEdge == 1920 && mid.maxFPS == 45 && mid.maxAutoBitrate == 4_000_000)
+        // Hysteresis holds the 45fps tier until RTT drops 22ms below the 60ms entry boundary (< 38ms).
+        #expect(RelayRTTProfile.resolve(52, previous: mid) == mid)
+        #expect(RelayRTTProfile.resolve(37, previous: mid) == healthy)
+        let high = RelayRTTProfile.resolve(210, previous: mid)
+        #expect(high.maxLongEdge == 1920 && high.maxFPS == 24 && high.maxAutoBitrate == 1_800_000)
+        let severe = RelayRTTProfile.resolve(290, previous: high)
+        #expect(severe.maxLongEdge == 1600 && severe.maxFPS == 18 && severe.maxAutoBitrate == 1_300_000)
+    }
+
     @Test("Pointer coordinates respect units and the visible target's exclusive edges")
     func remotePointerGeometry() {
         let size = CGSize(width: 1280, height: 800)

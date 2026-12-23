@@ -1439,7 +1439,16 @@ public final class CompanionController {
         case "video_delivery":
             guard let id = evt.window_id, let fps = evt.write_fps, let queueMs = evt.queue_ms,
                   let metrics = openuuCaptureManager?.takeVideoMetrics(windowID: id) else { return }
-            let payload = #"{"windowId":\#(id),"captureFps":\#(metrics.captureFPS),"encodeFps":\#(metrics.encodedFPS),"encodeMs":\#(metrics.encodeMs),"writeFps":\#(fps),"queueMs":\#(queueMs)}"#
+            let timeouts = evt.write_timeouts ?? 0
+            let resets = evt.stream_resets ?? 0
+            let idrNudges = evt.idr_nudges ?? 0
+            if timeouts > 0 || resets > 0 || metrics.encoderRebuilds > 0 || (openuuLinkMode == "wan_relay" && metrics.keyframesSent > 1) {
+                OpenUULogger.shared.info(
+                    "CAPTURE",
+                    "delivery win=\(id) link=\(openuuLinkMode) rttMs=\(openuuLinkRTTMs) capFPS=\(metrics.captureFPS) encFPS=\(metrics.encodedFPS) writeFPS=\(fps) queueMs=\(queueMs) timeouts=\(timeouts) resets=\(resets) idrNudges=\(idrNudges) rebuilds=\(metrics.encoderRebuilds) idrs=\(metrics.keyframesSent)"
+                )
+            }
+            let payload = #"{"windowId":\#(id),"captureFps":\#(metrics.captureFPS),"encodeFps":\#(metrics.encodedFPS),"encodeMs":\#(metrics.encodeMs),"writeFps":\#(fps),"queueMs":\#(queueMs),"writeTimeouts":\#(timeouts),"streamResets":\#(resets),"idrNudges":\#(idrNudges),"encoderRebuilds":\#(metrics.encoderRebuilds),"keyframesSent":\#(metrics.keyframesSent)}"#
             _ = openuuBridge?.sendDingPinExt(kind: "video_stats", payloadJSON: payload)
 
         case "congestion_hint":

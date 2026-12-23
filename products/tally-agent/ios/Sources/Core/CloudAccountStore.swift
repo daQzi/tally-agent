@@ -189,6 +189,48 @@ public struct MobileRelayTokenResponse: Codable, Sendable, Equatable {
     public let relayProfile: MobileRelayProfileKind
     public let pushQuotaToken: String
     public let expiresAtMs: Int64
+    public let udpRelayEnabled: Bool
+    public let udpRelayPort: Int
+
+    public init(
+        coordURL: String,
+        relayURL: String,
+        relayURLs: [String] = [],
+        relayAuthToken: String,
+        relayProfile: MobileRelayProfileKind = .economy,
+        pushQuotaToken: String = "",
+        expiresAtMs: Int64 = 0,
+        udpRelayEnabled: Bool = true,
+        udpRelayPort: Int = 7842
+    ) {
+        self.coordURL = coordURL
+        self.relayURL = relayURL
+        self.relayURLs = relayURLs
+        self.relayAuthToken = relayAuthToken
+        self.relayProfile = relayProfile
+        self.pushQuotaToken = pushQuotaToken
+        self.expiresAtMs = expiresAtMs
+        self.udpRelayEnabled = udpRelayEnabled
+        self.udpRelayPort = udpRelayPort
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case coordURL, relayURL, relayURLs, relayAuthToken, relayProfile, pushQuotaToken, expiresAtMs
+        case udpRelayEnabled, udpRelayPort
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        coordURL = try c.decodeIfPresent(String.self, forKey: .coordURL) ?? ""
+        relayURL = try c.decodeIfPresent(String.self, forKey: .relayURL) ?? ""
+        relayURLs = try c.decodeIfPresent([String].self, forKey: .relayURLs) ?? []
+        relayAuthToken = try c.decodeIfPresent(String.self, forKey: .relayAuthToken) ?? ""
+        relayProfile = try c.decodeIfPresent(MobileRelayProfileKind.self, forKey: .relayProfile) ?? .economy
+        pushQuotaToken = try c.decodeIfPresent(String.self, forKey: .pushQuotaToken) ?? ""
+        expiresAtMs = try c.decodeIfPresent(Int64.self, forKey: .expiresAtMs) ?? 0
+        udpRelayEnabled = try c.decodeIfPresent(Bool.self, forKey: .udpRelayEnabled) ?? true
+        udpRelayPort = try c.decodeIfPresent(Int.self, forKey: .udpRelayPort) ?? (udpRelayEnabled ? 7842 : 0)
+    }
 }
 
 public struct MobileCloudDeviceItem: Codable, Sendable, Equatable, Identifiable {
@@ -868,6 +910,8 @@ public final class CloudAccountStore {
             let ticket: String
             let ttl_seconds: Int
             let relay_url: String
+            let udp_relay_enabled: Bool?
+            let udp_relay_port: Int?
         }
         let renewTicket = activeRelayTicket.isEmpty ? nil : activeRelayTicket
         let wire = await requestAuthorizedJSONWire(
@@ -897,7 +941,12 @@ public final class CloudAccountStore {
         guard !leasedRelay.isEmpty else {
             return (false, .relayLeaseFailed, "")
         }
-        let changed = (lease.ticket != activeRelayTicket) || (relayToken?.relayURL != leasedRelay)
+        let udpEnabled = lease.udp_relay_enabled ?? true
+        let udpPort = udpEnabled ? max(0, min(65535, lease.udp_relay_port ?? 7842)) : 0
+        let changed = (lease.ticket != activeRelayTicket)
+            || (relayToken?.relayURL != leasedRelay)
+            || (relayToken?.udpRelayEnabled != udpEnabled)
+            || (relayToken?.udpRelayPort != udpPort)
         activeRelayTicket = lease.ticket
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let token = MobileRelayTokenResponse(
@@ -907,7 +956,9 @@ public final class CloudAccountStore {
             relayAuthToken: lease.ticket,
             relayProfile: .pro,
             pushQuotaToken: "",
-            expiresAtMs: nowMs + Int64(max(10, lease.ttl_seconds)) * 1000
+            expiresAtMs: nowMs + Int64(max(10, lease.ttl_seconds)) * 1000,
+            udpRelayEnabled: udpEnabled,
+            udpRelayPort: udpPort
         )
         relayToken = token
         if changed {

@@ -166,17 +166,26 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var metricsStart = ProcessInfo.processInfo.systemUptime
     private var captured = 0
     private var encoded = 0
+    private var encoderRebuilds = 0
+    private var keyframesSent = 0
     private var encodingSeconds: TimeInterval = 0
 
-    func takeMetrics() -> (captureFPS: Int, encodedFPS: Int, encodeMs: Int) {
+    func takeMetrics() -> (captureFPS: Int, encodedFPS: Int, encodeMs: Int, encoderRebuilds: Int, keyframesSent: Int) {
         lifecycleLock.withLock {
             let now = ProcessInfo.processInfo.systemUptime
             let elapsed = max(0.25, now - metricsStart)
-            let snapshot = (Int((Double(captured) / elapsed).rounded()), Int((Double(encoded) / elapsed).rounded()),
-                            Int((encodingSeconds * 1000 / Double(max(1, encoded))).rounded()))
+            let snapshot = (
+                Int((Double(captured) / elapsed).rounded()),
+                Int((Double(encoded) / elapsed).rounded()),
+                Int((encodingSeconds * 1000 / Double(max(1, encoded))).rounded()),
+                encoderRebuilds,
+                keyframesSent
+            )
             metricsStart = now
             captured = 0
             encoded = 0
+            encoderRebuilds = 0
+            keyframesSent = 0
             encodingSeconds = 0
             return snapshot
         }
@@ -226,9 +235,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     let congestionCap = congestionLevel >= 2 ? 1280 : 2560
                     targetMaxPx = CGFloat(min(directProfile.maxLongEdge, congestionCap))
                 case .wanRelay:
-                    // Sweet spot for desktop text clarity + Pro relay stability:
-                    // 1080p (1920px) normally, 1600px on congestion/high RTT, 1280px only on severe congestion.
-                    let congestionCap = congestionLevel >= 2 ? 1280 : (congestionLevel == 1 ? 1600 : 1920)
+                    // Bitrate-first stability: lock 1080p across transient congestion (level 1-2) so
+                    // VTCompressionSession + SCStream are not destroyed/rebuilt on relay jitter.
+                    // Only step down spatial resolution under severe sustained congestion (level >= 3).
+                    let congestionCap = congestionLevel >= 3 ? 1600 : 1920
                     targetMaxPx = CGFloat(min(relayProfile.maxLongEdge, congestionCap))
                 }
             } else {
@@ -240,7 +250,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
             switch clientQuality.mode {
             case .auto:
-                if congestionLevel >= 2 {
+                if networkTier == .wanRelay {
+                    if congestionLevel >= 3 {
+                        targetMaxPx = min(targetMaxPx, 1600.0)
+                    }
+                } else if congestionLevel >= 2 {
                     targetMaxPx = min(targetMaxPx, 1280.0)
                 } else if congestionLevel == 1 {
                     targetMaxPx = min(targetMaxPx, 1600.0)
@@ -804,7 +818,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 }
                 self.scheduleRateUpdate()
             }
-            self.requestKeyframeOnQueue(urgent: self.networkTier == .wanDirect || self.networkTier == .tailscale)
+            // On WAN Relay, avoid stacking a redundant IDR on top of congestion_hint;
+            // transport already sends RequestKeyframe if a stream reset actually broke the GOP.
+            if self.networkTier != .wanRelay {
+                self.requestKeyframeOnQueue(urgent: self.networkTier == .wanDirect || self.networkTier == .tailscale)
+            }
         }
     }
 
@@ -850,10 +868,16 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
     private func applyDynamicBitrateProperties(session: VTCompressionSession, width: Int32, height: Int32, fps: Int) {
         let targetBitrate = computeTargetBitrate(width: width, height: height, fps: fps)
-        // Tighten peak burst multiplier on WAN Relay (1.25x vs 1.5x) so large IDRs do not bloat relay buffers.
-        let burstMultiplier = networkTier == .wanRelay ? 1.25 : 1.5
-        let peakBytesPerSec = max(60_000, Int(Double(targetBitrate) / 8.0 * burstMultiplier))
-        let dataRateLimits = [peakBytesPerSec as CFNumber, 1 as CFNumber] as CFArray
+        // Tighten burst window on WAN Relay (0.5s window at 1.15x) so IDRs and scroll bursts
+        // do not bloat relay socket buffers or trigger write-timeout stalls.
+        let dataRateLimits: CFArray
+        if networkTier == .wanRelay {
+            let halfSecPeakBytes = max(40_000, Int(Double(targetBitrate) / 16.0 * 1.15))
+            dataRateLimits = [halfSecPeakBytes as CFNumber, 0.5 as CFNumber] as CFArray
+        } else {
+            let peakBytesPerSec = max(60_000, Int(Double(targetBitrate) / 8.0 * 1.5))
+            dataRateLimits = [peakBytesPerSec as CFNumber, 1 as CFNumber] as CFArray
+        }
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: max(600, fps * 3600) as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: targetBitrate as CFNumber)
@@ -1247,6 +1271,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.activeEncoderHeight = height
         self.activeEncoderUsingHEVC = usingHEVC
         self.activeEncoderRequestedHEVC = requestedHEVC
+        if encodedFrameCount > 0 {
+            lifecycleLock.withLock { encoderRebuilds += 1 }
+        }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -1790,6 +1817,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                   onEncodedFrame?(wireCodec, flags, windowID, ptsUS, width, height, payload) == true
             else { return (false, false) }
             acceptedFrames += 1
+            if isKeyframe { keyframesSent += 1 }
             return (lifecycle.markSent(), true)
         }
         if first { onFirstFrame?() }

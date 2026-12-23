@@ -74,8 +74,7 @@ enum LiveWorkspaceReplay {
         let directBoosted = ResolvedStreamQuality(maxLongEdge: 1920, maxFPS: 60, maxBitrateKbps: 7500, preferHEVC: false)
         let boostedHighRefreshLan = ResolvedStreamQuality(maxLongEdge: 2560, maxFPS: 120, maxBitrateKbps: 22000, preferHEVC: false)
         let boostedHighRefreshP2P = ResolvedStreamQuality(maxLongEdge: 1920, maxFPS: 90, maxBitrateKbps: 7500, preferHEVC: false)
-        let relayFast = ResolvedStreamQuality(maxLongEdge: 1920, maxFPS: 60, maxBitrateKbps: 5500, preferHEVC: true)
-        let relayMid = ResolvedStreamQuality(maxLongEdge: 1920, maxFPS: 45, maxBitrateKbps: 4500, preferHEVC: true)
+        let relayStable = ResolvedStreamQuality(maxLongEdge: 1920, maxFPS: 60, maxBitrateKbps: 5500, preferHEVC: true)
         precondition(stable.resolve(for: link) == baseline)
         for rtt in [8, 58, 65, 320] {
             link = LinkQualityState(linkMode: "lan", rttMs: UInt32(rtt), previous: link)
@@ -91,10 +90,10 @@ enum LiveWorkspaceReplay {
             precondition(stable.resolve(for: link) == directBoosted)
             precondition(stable.resolve(for: link, highRefreshEnabled: true) == boostedHighRefreshP2P)
         }
-        link = LinkQualityState(linkMode: "wan_relay", rttMs: 30)
-        precondition(stable.resolve(for: link) == relayFast)
-        link = LinkQualityState(linkMode: "wan_relay", rttMs: 75)
-        precondition(stable.resolve(for: link) == relayMid)
+        for rtt in [30, 75, 160] {
+            link = LinkQualityState(linkMode: "wan_relay", rttMs: UInt32(rtt))
+            precondition(stable.resolve(for: link) == relayStable)
+        }
         link = LinkQualityState()
         precondition(stable.resolve(for: link) == baseline)
 

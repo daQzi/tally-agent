@@ -791,6 +791,8 @@ public final class CloudAccountManager {
             let ticket: String
             let ttl_seconds: Int
             let relay_url: String
+            let udp_relay_enabled: Bool?
+            let udp_relay_port: Int?
         }
 
         let ticketToRenew = currentRelayTicket.isEmpty ? nil : currentRelayTicket
@@ -812,7 +814,12 @@ public final class CloudAccountManager {
         guard let lease = resp else { return }
         let leasedRelay = lease.relay_url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !leasedRelay.isEmpty else { return }
-        let changed = (lease.ticket != currentRelayTicket) || (relayToken?.relayURL != leasedRelay)
+        let udpEnabled = lease.udp_relay_enabled ?? true
+        let udpPort = udpEnabled ? max(0, min(65535, lease.udp_relay_port ?? 7842)) : 0
+        let changed = (lease.ticket != currentRelayTicket)
+            || (relayToken?.relayURL != leasedRelay)
+            || (relayToken?.udpRelayEnabled != udpEnabled)
+            || (relayToken?.udpRelayPort != udpPort)
         currentRelayTicket = lease.ticket
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let token = RelayTokenResponse(
@@ -822,7 +829,9 @@ public final class CloudAccountManager {
             relayAuthToken: lease.ticket,
             relayProfile: .pro,
             pushQuotaToken: "",
-            expiresAtMs: nowMs + Int64(max(10, lease.ttl_seconds)) * 1000
+            expiresAtMs: nowMs + Int64(max(10, lease.ttl_seconds)) * 1000,
+            udpRelayEnabled: udpEnabled,
+            udpRelayPort: udpPort
         )
         relayToken = token
         if changed {

@@ -8,6 +8,7 @@ pub mod identity;
 pub mod local_adb;
 pub mod protocol;
 pub mod transport;
+pub mod udp_relay;
 pub mod updater;
 mod video_pacing;
 pub mod wan;

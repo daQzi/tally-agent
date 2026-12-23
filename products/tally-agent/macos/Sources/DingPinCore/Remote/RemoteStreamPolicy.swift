@@ -19,24 +19,27 @@ public struct WANKeyframePolicy: Sendable {
 }
 
 /// Hysteresis-guarded relay RTT tiers to prevent repeated encoder restarts around boundaries.
+/// Bitrate-first design: lock spatial resolution at 1920px across ordinary relay RTTs so transient
+/// jitter adapts bitrate/FPS dynamically without destroying and rebuilding the hardware encoder.
 public struct RelayRTTProfile: Equatable, Sendable {
     private let thresholdMs: UInt32
     public let maxLongEdge: Int
     public let maxFPS: Int
     public let maxAutoBitrate: Int
 
+    private static let hysteresisMs: UInt32 = 22
     private static let profiles = [
-        Self(thresholdMs: 250, maxLongEdge: 1280, maxFPS: 18, maxAutoBitrate: 1_300_000),
-        Self(thresholdMs: 180, maxLongEdge: 1600, maxFPS: 24, maxAutoBitrate: 1_800_000),
-        Self(thresholdMs: 110, maxLongEdge: 1920, maxFPS: 30, maxAutoBitrate: 2_600_000),
-        Self(thresholdMs: 55, maxLongEdge: 1920, maxFPS: 45, maxAutoBitrate: 4_000_000),
+        Self(thresholdMs: 280, maxLongEdge: 1600, maxFPS: 18, maxAutoBitrate: 1_300_000),
+        Self(thresholdMs: 200, maxLongEdge: 1920, maxFPS: 24, maxAutoBitrate: 1_800_000),
+        Self(thresholdMs: 120, maxLongEdge: 1920, maxFPS: 30, maxAutoBitrate: 2_600_000),
+        Self(thresholdMs: 60, maxLongEdge: 1920, maxFPS: 45, maxAutoBitrate: 4_000_000),
     ]
     private static let healthy = Self(thresholdMs: 0, maxLongEdge: 1920, maxFPS: 60, maxAutoBitrate: 5_500_000)
 
     public static func resolve(_ rttMs: UInt32, previous: Self? = nil) -> Self {
         profiles.first { profile in
             let wasAbove = (previous?.thresholdMs ?? 0) >= profile.thresholdMs
-            return rttMs >= profile.thresholdMs - (wasAbove ? 12 : 0)
+            return rttMs >= profile.thresholdMs - (wasAbove ? hysteresisMs : 0)
         } ?? healthy
     }
 
@@ -105,7 +108,7 @@ public struct CaptureRateControl: Sendable {
     }
 
     public var nextDelayMs: Int? {
-        if level > 0 { return isRelay ? 6_000 : 3_500 }
+        if level > 0 { return isRelay ? 8_000 : 3_500 }
         switch ramp {
         case .initial: return 400
         case .intermediate: return 700

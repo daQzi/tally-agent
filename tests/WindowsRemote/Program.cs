@@ -39,4 +39,12 @@ watchdog.Started(10500);
 Check(watchdog.Observe(true, true, 10510) == EncoderOutputAction.Continue, "Recovered first frame");
 Check(watchdog.Observe(false, true, 11000) == EncoderOutputAction.Continue, "New stall has its own deadline");
 Check(watchdog.Observe(false, true, 11500) == EncoderOutputAction.Rebuild, "Recovery budget was reset");
-Console.WriteLine("Remote video replay: LAN congestion, recovery, encoder pacing and output watchdog passed.");
+
+var relay = new RelayVideoBudget();
+Check(relay.Update(35) == (60, 5500), "Healthy relay tier");
+Check(relay.Update(65) == (45, 4000), "Mid relay tier");
+Check(relay.Update(50) == (45, 4000), "Relay hysteresis holds 45fps until 22ms below entry");
+Check(relay.Update(37) == (60, 5500), "Relay recovers cleanly below hysteresis margin");
+Check(relay.Update(210) == (24, 1800), "Elevated relay tier");
+Check(relay.Update(290) == (18, 1300), "Severe relay tier");
+Console.WriteLine("Remote video replay: LAN congestion, relay hysteresis, recovery, encoder pacing and output watchdog passed.");

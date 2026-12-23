@@ -590,6 +590,10 @@ public sealed class CloudAccountService : IDisposable
             var ticket = root.TryGetProperty("ticket", out var tEl) ? (tEl.GetString() ?? "") : "";
             var relayUrl = root.TryGetProperty("relay_url", out var rEl) ? (rEl.GetString() ?? string.Empty).Trim() : string.Empty;
             var ttl = root.TryGetProperty("ttl_seconds", out var ttlEl) && ttlEl.TryGetInt32(out var s) ? s : 55;
+            var udpEnabled = !root.TryGetProperty("udp_relay_enabled", out var udpEl)
+                || (udpEl.ValueKind is JsonValueKind.True or JsonValueKind.False ? udpEl.GetBoolean() : true);
+            var rawUdpPort = root.TryGetProperty("udp_relay_port", out var portEl) && portEl.TryGetInt32(out var p) ? p : 7842;
+            var udpPort = udpEnabled ? Math.Clamp(rawUdpPort, 0, 65535) : 0;
             if (!string.IsNullOrWhiteSpace(ticket) && !string.IsNullOrWhiteSpace(relayUrl))
             {
                 _activeRelayTicket = ticket;
@@ -599,7 +603,9 @@ public sealed class CloudAccountService : IDisposable
                     RelayUrls: new List<string> { relayUrl },
                     RelayAuthToken: ticket,
                     RelayProfile: "pro",
-                    ExpiresAtMs: DateTimeOffset.UtcNow.AddSeconds(ttl).ToUnixTimeMilliseconds());
+                    ExpiresAtMs: DateTimeOffset.UtcNow.AddSeconds(ttl).ToUnixTimeMilliseconds(),
+                    UdpRelayEnabled: udpEnabled,
+                    UdpRelayPort: udpPort);
                 RelayToken = token;
                 RelayTokenUpdated?.Invoke(token);
             }

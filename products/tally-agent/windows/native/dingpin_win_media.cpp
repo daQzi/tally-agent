@@ -1906,14 +1906,31 @@ void ConfigureMftLowLatency(ICodecAPI* codecApi, int fps, int bitrateKbps) {
     vLowLat.boolVal = VARIANT_TRUE;
     codecApi->SetValue(&CODECAPI_AVLowLatencyMode, &vLowLat);
 
+    VARIANT vMode{};
+    vMode.vt = VT_UI4;
+    vMode.ulVal = eAVEncCommonRateControlMode_CBR;
+    codecApi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &vMode);
+
+    const UINT32 meanBps = static_cast<UINT32>((std::max)(300, bitrateKbps) * 1000);
     VARIANT vRate{};
     vRate.vt = VT_UI4;
-    vRate.ulVal = static_cast<UINT32>((std::max)(300, bitrateKbps) * 1000);
+    vRate.ulVal = meanBps;
     codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &vRate);
 
+    VARIANT vMaxRate{};
+    vMaxRate.vt = VT_UI4;
+    vMaxRate.ulVal = static_cast<UINT32>(static_cast<uint64_t>(meanBps) * 120ULL / 100ULL);
+    codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &vMaxRate);
+
+    VARIANT vVbv{};
+    vVbv.vt = VT_UI4;
+    vVbv.ulVal = static_cast<UINT32>((std::max)(40000, bitrateKbps * 125));
+    codecApi->SetValue(&CODECAPI_AVEncCommonBufferSize, &vVbv);
+
+    // Long GOP + on-demand IDR via CODECAPI_AVEncVideoForceKeyFrame avoids periodic 2s IDR spikes over WAN relay.
     VARIANT vGop{};
     vGop.vt = VT_UI4;
-    vGop.ulVal = static_cast<UINT32>((std::clamp)(fps * 2, 15, 120));
+    vGop.ulVal = static_cast<UINT32>((std::clamp)(fps * 60, 600, 3600));
     codecApi->SetValue(&CODECAPI_AVEncMPVGOPSize, &vGop);
 }
 
@@ -2520,10 +2537,22 @@ DP_WIN_API int32_t dp_win_encoder_set_bitrate(DpWinEncoder* enc, int32_t bitrate
     std::lock_guard<std::mutex> lock(enc->mutex);
     if (!enc->codecApi) return -2;
 
+    const UINT32 meanBps = static_cast<UINT32>((std::max)(300, bitrate_kbps) * 1000);
     VARIANT vRate{};
     vRate.vt = VT_UI4;
-    vRate.ulVal = static_cast<UINT32>((std::max)(300, bitrate_kbps) * 1000);
-    return SUCCEEDED(enc->codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &vRate)) ? 0 : -3;
+    vRate.ulVal = meanBps;
+    if (FAILED(enc->codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &vRate))) {
+        return -3;
+    }
+    VARIANT vMaxRate{};
+    vMaxRate.vt = VT_UI4;
+    vMaxRate.ulVal = static_cast<UINT32>(static_cast<uint64_t>(meanBps) * 120ULL / 100ULL);
+    enc->codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &vMaxRate);
+    VARIANT vVbv{};
+    vVbv.vt = VT_UI4;
+    vVbv.ulVal = static_cast<UINT32>((std::max)(40000, bitrate_kbps * 125));
+    enc->codecApi->SetValue(&CODECAPI_AVEncCommonBufferSize, &vVbv);
+    return 0;
 }
 
 DP_WIN_API void dp_win_encoder_destroy(DpWinEncoder* enc) {
