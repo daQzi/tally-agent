@@ -51,14 +51,14 @@ if [[ "$CONFIG" == "release" ]]; then
   EXTRA_LINK_FLAGS=(-Xlinker -dead_strip)
 fi
 if [[ "$UNIVERSAL" -eq 1 ]]; then
-  swift build -c "$CONFIG" --arch arm64 --arch x86_64 "${EXTRA_LINK_FLAGS[@]}" --product DingPin
-  swift build -c "$CONFIG" --arch arm64 --arch x86_64 "${EXTRA_LINK_FLAGS[@]}" --product tally-hook
+  swift build -c "$CONFIG" --arch arm64 --arch x86_64 ${EXTRA_LINK_FLAGS[@]+"${EXTRA_LINK_FLAGS[@]}"} --product DingPin
+  swift build -c "$CONFIG" --arch arm64 --arch x86_64 ${EXTRA_LINK_FLAGS[@]+"${EXTRA_LINK_FLAGS[@]}"} --product tally-hook
   BIN_DIR="$(swift build -c "$CONFIG" --arch arm64 --arch x86_64 --show-bin-path)"
   BIN_PATH="$BIN_DIR/DingPin"
   HOOK_BIN_PATH="$BIN_DIR/tally-hook"
 else
-  swift build -c "$CONFIG" "${EXTRA_LINK_FLAGS[@]}" --product DingPin
-  swift build -c "$CONFIG" "${EXTRA_LINK_FLAGS[@]}" --product tally-hook
+  swift build -c "$CONFIG" ${EXTRA_LINK_FLAGS[@]+"${EXTRA_LINK_FLAGS[@]}"} --product DingPin
+  swift build -c "$CONFIG" ${EXTRA_LINK_FLAGS[@]+"${EXTRA_LINK_FLAGS[@]}"} --product tally-hook
   BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
   BIN_PATH="$BIN_DIR/DingPin"
   HOOK_BIN_PATH="$BIN_DIR/tally-hook"
