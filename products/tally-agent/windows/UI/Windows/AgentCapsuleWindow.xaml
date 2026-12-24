@@ -1,0 +1,26 @@
+<Window x:Class="DingPin.Windows.UI.Windows.AgentCapsuleWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Tally Capsule"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="False" Topmost="True" ResizeMode="NoResize"
+        SizeToContent="Manual" Width="52" Height="22"
+        ShowActivated="False" Focusable="False"
+        MouseLeftButtonDown="OnMouseLeftButtonDown"
+        MouseRightButtonUp="OnMouseRightButtonUp">
+    <Window.ContextMenu>
+        <ContextMenu>
+            <MenuItem Header="打开 Tally 伴侣" Click="OnOpenMenuClicked" />
+            <MenuItem Header="隐藏胶囊" Click="OnHideMenuClicked" />
+        </ContextMenu>
+    </Window.ContextMenu>
+    <Border x:Name="CapsuleBorder"
+            Background="#161513" BorderBrush="#33FFFFFF" BorderThickness="1"
+            CornerRadius="11">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
+            <Ellipse x:Name="StatusDot" Width="6" Height="6" Fill="#D9714E" Margin="0,0,4,0" />
+            <TextBlock x:Name="CountText" Text="T" Foreground="#F4F2ED"
+                       FontSize="10" FontFamily="Consolas" VerticalAlignment="Center" />
+        </StackPanel>
+    </Border>
+</Window>

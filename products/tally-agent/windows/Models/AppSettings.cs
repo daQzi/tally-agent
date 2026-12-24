@@ -8,6 +8,13 @@ public sealed class AppSettings
     public ThemePalettePreset ThemePreset { get; set; } = ThemePalettePreset.CloudAzure;
     public bool LaunchAtLogin { get; set; } = false;
     public bool HideInScreenShare { get; set; } = false;
+    public bool CapsuleVisible { get; set; } = true;
+    public bool CapsuleAutoTuck { get; set; } = true;
+    public string CapsuleDockEdge { get; set; } = "top";
+    public double CapsuleDockRatio { get; set; } = 0.5;
+    public double? CapsuleFreeX { get; set; }
+    public double? CapsuleFreeY { get; set; }
+    public bool HasCompletedInitialSetup { get; set; } = false;
     public bool AllowRemoteControl { get; set; } = true;
     public bool AllowDingPinNetwork { get; set; } = true;
     public bool AllowTailscale { get; set; } = true;

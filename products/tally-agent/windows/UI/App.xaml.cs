@@ -24,6 +24,7 @@ public partial class App : System.Windows.Application
     private AgentHookPipeServer? _hookPipeServer;
     private MainWindow? _mainWindow;
     private PrivacyCurtainWindow? _curtainWindow;
+    private AgentCapsuleWindow? _capsuleWindow;
 
     internal string SyncedHookBinaryPath => _hookPipeServer?.SyncedBinaryPath ?? AgentHookInstaller.DefaultHookBinaryPath();
 
@@ -112,6 +113,24 @@ public partial class App : System.Windows.Application
 
         _mainWindow = new MainWindow(_settings, _secrets, _agentHooks, _remoteHost, _cloudAccount);
         _mainWindow.UpdateCheckCompleted += StartRemoteHostIfAllowed;
+        _mainWindow.CapsuleVisibilityChanged += visible =>
+            Dispatcher.BeginInvoke(() => SetCapsuleVisible(visible));
+        _mainWindow.CapsuleStealthChanged += enabled =>
+            Dispatcher.BeginInvoke(() => _capsuleWindow?.ApplyStealth(enabled));
+
+        _capsuleWindow = new AgentCapsuleWindow(_settings);
+        _capsuleWindow.OpenRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            ShowMainWindow();
+            _mainWindow?.NavigateToAgent();
+        });
+        _capsuleWindow.HideRequested += () => Dispatcher.BeginInvoke(() => SetCapsuleVisible(false));
+        _agentHooks.SessionsChanged += () => Dispatcher.BeginInvoke(UpdateCapsuleState);
+        if (_settings.Current.CapsuleVisible)
+        {
+            _capsuleWindow.Show();
+            UpdateCapsuleState();
+        }
 
         _hotkeys = new GlobalHotkeyService();
         _hotkeys.OpenWorkspaceRequested += () => Dispatcher.BeginInvoke(() =>
@@ -145,6 +164,33 @@ public partial class App : System.Windows.Application
         {
             _remoteHost?.StartHost();
         }
+    }
+
+    private void SetCapsuleVisible(bool visible)
+    {
+        if (_settings == null) return;
+        _settings.Current.CapsuleVisible = visible;
+        _settings.Save();
+        _mainWindow?.SyncCapsuleVisible(visible);
+        if (_capsuleWindow == null) return;
+        if (visible)
+        {
+            _capsuleWindow.Show();
+            UpdateCapsuleState();
+        }
+        else
+        {
+            _capsuleWindow.Hide();
+        }
+    }
+
+    private void UpdateCapsuleState()
+    {
+        if (_capsuleWindow == null || _agentHooks == null) return;
+        var sessions = _agentHooks.GetSessionsSnapshot();
+        var unread = sessions.Count(s => s.Phase is AgentHookPhase.NeedsAttention or AgentHookPhase.Failed);
+        var running = sessions.Count(s => s.Phase == AgentHookPhase.Working);
+        _capsuleWindow.UpdateState(unread, running);
     }
 
     private bool EnsureAppAccess()
@@ -181,6 +227,7 @@ public partial class App : System.Windows.Application
 
     public void ShutdownApp()
     {
+        _capsuleWindow?.Close();
         _curtainWindow?.Close();
         _hotkeys?.Dispose();
         _trayIcon?.Dispose();

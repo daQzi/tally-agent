@@ -5,8 +5,8 @@
         xmlns:sharedctrl="clr-namespace:DingPin.Windows.UI.Controls;assembly=Tally.Shared"
         xmlns:svc="clr-namespace:DingPin.Windows.Services;assembly=Tally.Shared"
         Title="Tally Agent" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI"
-        Width="1040" Height="680"
-        MinWidth="820" MinHeight="560"
+        Width="400" Height="560"
+        MinWidth="360" MinHeight="460"
         Background="{DynamicResource DpCanvasBrush}"
         TextElement.Foreground="{DynamicResource DpInkBrush}"
         PreviewKeyDown="OnWindowPreviewKeyDown"
@@ -18,11 +18,10 @@
         </Grid.RowDefinitions>
 
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="174" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <Border x:Name="MainNavigation" Grid.RowSpan="2" Background="{DynamicResource DpSidebarBrush}"
+        <Border x:Name="MainNavigation" Grid.RowSpan="2" Visibility="Collapsed" Background="{DynamicResource DpSidebarBrush}"
                 BorderBrush="{DynamicResource DpBorderBrush}" BorderThickness="0,0,1,0">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel Margin="14,22,12,18">
@@ -59,11 +58,24 @@
             </ScrollViewer>
         </Border>
 
-        <Rectangle Grid.Column="1" Grid.Row="1" Fill="{DynamicResource DpSkyBrush}" IsHitTestVisible="False" />
-        <sharedctrl:BrushedGrain Grid.Column="1" Grid.Row="1" IsHitTestVisible="False" />
+        <Border Grid.Row="0" Background="{DynamicResource DpTopbarBrush}" BorderBrush="{DynamicResource DpBorderBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Margin="12,8" VerticalAlignment="Center">
+                <sharedctrl:PrismBrandMark Height="24" Width="24" />
+                <TextBlock Text="Tally Agent" FontSize="15" FontWeight="Medium" Margin="8,0,10,0" VerticalAlignment="Center" />
+                <Button x:Name="TopNavAgentBtn" Click="OnNavClicked" Tag="agent" Content="Agent"
+                        Style="{StaticResource FluidGhostButtonStyle}" Padding="8,4" Margin="0,0,4,0" />
+                <Button x:Name="TopNavRemoteBtn" Click="OnNavClicked" Tag="remote" Content="远控"
+                        Style="{StaticResource FluidGhostButtonStyle}" Padding="8,4" Margin="0,0,4,0" />
+                <Button x:Name="TopNavSettingsBtn" Click="OnNavClicked" Tag="settings" Content="设置"
+                        Style="{StaticResource FluidGhostButtonStyle}" Padding="8,4" />
+            </StackPanel>
+        </Border>
+
+        <Rectangle Grid.Column="0" Grid.Row="1" Fill="{DynamicResource DpSkyBrush}" IsHitTestVisible="False" />
+        <sharedctrl:BrushedGrain Grid.Column="0" Grid.Row="1" IsHitTestVisible="False" />
 
         <!-- Main Workspace Content -->
-        <Grid x:Name="MainContent" Grid.Row="1" Grid.Column="1" Margin="20">
+        <Grid x:Name="MainContent" Grid.Row="1" Grid.Column="0" Margin="14">
             <!-- 1. Agent Companion Page -->
             <ScrollViewer x:Name="AgentPanel" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
@@ -151,23 +163,23 @@
                             BorderThickness="1" CornerRadius="14" Padding="18" Margin="0,0,0,14">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="210" />
+                                <ColumnDefinition Width="150" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
 
                             <StackPanel Grid.Column="0" HorizontalAlignment="Center">
-                                <Border x:Name="PairingQrFrame" Background="White" CornerRadius="10" Padding="10" Width="184" Height="184">
+                                <Border x:Name="PairingQrFrame" Background="White" CornerRadius="10" Padding="8" Width="130" Height="130">
                                     <Image x:Name="PairingQrImage" Stretch="Uniform" />
                                 </Border>
                                 <TextBlock x:Name="QrHintLabel" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}"
                                            TextAlignment="Center" TextWrapping="Wrap" Margin="0,8,0,0" />
                             </StackPanel>
 
-                            <StackPanel Grid.Column="1" Margin="20,0,0,0">
+                            <StackPanel Grid.Column="1" Margin="12,0,0,0">
                                 <TextBlock Text="{Binding [settings.remote.device_code], Source={x:Static svc:L10nService.Instance}}"
                                            FontSize="12" Foreground="{DynamicResource DpMutedBrush}" />
                                 <StackPanel Orientation="Horizontal" Margin="0,4,0,12">
-                                    <TextBlock x:Name="DeviceCodeText" Text="—" FontSize="24" FontFamily="Consolas"
+                                    <TextBlock x:Name="DeviceCodeText" Text="—" FontSize="18" FontFamily="Consolas"
                                                FontWeight="Medium" Foreground="{DynamicResource DpInkBrush}" VerticalAlignment="Center" />
                                     <Button Content="{Binding [settings.remote.copy_pair_code], Source={x:Static svc:L10nService.Instance}}"
                                             Style="{StaticResource FluidGhostButtonStyle}"
@@ -259,7 +271,7 @@
                                            FontWeight="Medium" Foreground="{DynamicResource DpInkBrush}" />
                                 <TextBlock Text="{Binding [theme.subtitle], Source={x:Static svc:L10nService.Instance}}"
                                            FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,2,0,6" />
-                                <ComboBox x:Name="AppearanceCombo" Width="260" HorizontalAlignment="Left"
+                                <ComboBox x:Name="AppearanceCombo" Width="200" HorizontalAlignment="Left"
                                           SelectionChanged="OnAppearanceSelectionChanged" Margin="0,0,0,16">
                                     <ComboBoxItem Tag="system" Content="{Binding [theme.system], Source={x:Static svc:L10nService.Instance}}" />
                                     <ComboBoxItem Tag="light" Content="{Binding [theme.light], Source={x:Static svc:L10nService.Instance}}" />
@@ -270,7 +282,7 @@
                                            FontWeight="Medium" Foreground="{DynamicResource DpInkBrush}" />
                                 <TextBlock Text="{Binding [lang.subtitle], Source={x:Static svc:L10nService.Instance}}"
                                            FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,2,0,6" />
-                                <ComboBox x:Name="LanguageCombo" Width="260" HorizontalAlignment="Left"
+                                <ComboBox x:Name="LanguageCombo" Width="200" HorizontalAlignment="Left"
                                           SelectionChanged="OnLanguageSelectionChanged" Margin="0,0,0,16">
                                     <ComboBoxItem Tag="system" Content="{Binding [lang.system], Source={x:Static svc:L10nService.Instance}}" />
                                     <ComboBoxItem Tag="zh-Hans" Content="简体中文" />
@@ -297,6 +309,18 @@
                                           ToolTip="{Binding [settings.general.auto_start_host_sub], Source={x:Static svc:L10nService.Instance}}"
                                           Margin="0,0,0,12"
                                           Checked="OnAutoStartRemoteHostChanged" Unchecked="OnAutoStartRemoteHostChanged" />
+
+                                <CheckBox x:Name="CapsuleVisibleCheck"
+                                          Style="{StaticResource FluidToggleSwitchStyle}"
+                                          Content="显示桌面胶囊"
+                                          Margin="0,0,0,10"
+                                          Checked="OnCapsuleVisibleChanged" Unchecked="OnCapsuleVisibleChanged" />
+
+                                <CheckBox x:Name="HideInScreenShareCheck"
+                                          Style="{StaticResource FluidToggleSwitchStyle}"
+                                          Content="共享屏幕时隐身"
+                                          Margin="0,0,0,12"
+                                          Checked="OnHideInScreenShareChanged" Unchecked="OnHideInScreenShareChanged" />
 
                                 <!-- Windows SYSTEM Background Service Card -->
                                 <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,12">
@@ -393,7 +417,7 @@
                                                    FontSize="12" Foreground="{DynamicResource DpMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,10" />
                                         <WrapPanel Margin="0,0,0,8">
                                             <TextBlock Text="离席判定时长" VerticalAlignment="Center" Margin="0,0,10,0" Foreground="{DynamicResource DpInkBrush}" />
-                                            <ComboBox x:Name="PresenceAwayCombo" Width="120" SelectionChanged="OnAgentHookSettingChanged">
+                                            <ComboBox x:Name="PresenceAwayCombo" Width="110" SelectionChanged="OnAgentHookSettingChanged">
                                                 <ComboBoxItem Tag="15" Content="15 秒" />
                                                 <ComboBoxItem Tag="30" Content="30 秒" />
                                                 <ComboBoxItem Tag="45" Content="45 秒" />
@@ -413,7 +437,7 @@
                                                   Checked="OnAgentHookSettingChanged" Unchecked="OnAgentHookSettingChanged" />
                                         <WrapPanel Margin="0,0,0,8">
                                             <TextBlock Text="推送渠道" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource DpInkBrush}" />
-                                            <ComboBox x:Name="WebhookProviderCombo" Width="180" SelectionChanged="OnWebhookConfigChanged">
+                                            <ComboBox x:Name="WebhookProviderCombo" Width="160" SelectionChanged="OnWebhookConfigChanged">
                                                 <ComboBoxItem Tag="disabled" Content="不启用" />
                                                 <ComboBoxItem Tag="bark" Content="Bark (iOS)" />
                                                 <ComboBoxItem Tag="feishu" Content="飞书机器人" />
@@ -433,7 +457,7 @@
                                         </DockPanel>
                                         <WrapPanel Margin="0,0,0,8">
                                             <TextBlock Text="远控链接" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource DpInkBrush}" />
-                                            <ComboBox x:Name="ExternalLinkModeCombo" Width="210" SelectionChanged="OnAgentHookSettingChanged">
+                                            <ComboBox x:Name="ExternalLinkModeCombo" Width="160" SelectionChanged="OnAgentHookSettingChanged">
                                                 <ComboBoxItem Tag="appScheme" Content="Tally App 链接（推荐 Bark）" />
                                                 <ComboBoxItem Tag="disabled" Content="不附带" />
                                             </ComboBox>
@@ -474,7 +498,7 @@
                                             <TextBlock Text="{Binding [update.channel_title], Source={x:Static svc:L10nService.Instance}}"
                                                        Foreground="{DynamicResource DpInkBrush}" FontSize="12"
                                                        VerticalAlignment="Center" Margin="0,0,10,0" />
-                                            <ComboBox x:Name="UpdateChannelCombo" Width="190"
+                                <ComboBox x:Name="UpdateChannelCombo" Width="160"
                                                       SelectionChanged="OnUpdateChannelChanged">
                                                 <ComboBoxItem Tag="stable" Content="{Binding [update.channel_stable], Source={x:Static svc:L10nService.Instance}}" />
                                                 <ComboBoxItem Tag="beta" Content="{Binding [update.channel_beta], Source={x:Static svc:L10nService.Instance}}" />
@@ -520,7 +544,7 @@
 
         <Grid x:Name="UpdateGate" Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{DynamicResource DpCanvasBrush}"
               KeyboardNavigation.TabNavigation="Cycle">
-            <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="410"
+            <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="340"
                     Background="{DynamicResource DpElevatedBrush}" BorderBrush="{DynamicResource DpHomeCapsuleBorderBrush}"
                     BorderThickness="1" CornerRadius="14" Padding="24">
                 <StackPanel>
@@ -550,7 +574,7 @@
         <!-- Native Full-Window Login-First Gate -->
         <Grid x:Name="CloudLoginGate" Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{DynamicResource DpCanvasBrush}"
               Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
-            <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="430"
+            <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="340"
                     Background="{DynamicResource DpElevatedBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
                     BorderThickness="1" CornerRadius="14" Padding="24">
                 <StackPanel>

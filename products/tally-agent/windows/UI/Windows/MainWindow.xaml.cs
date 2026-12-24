@@ -37,6 +37,8 @@ public partial class MainWindow : Window
     public bool CanRunBackground => _startupUpdateCheckComplete && _requiredUpdate is null;
     public bool CanUseApp => CanRunBackground && !_showLaunchUpdate;
     public event Action? UpdateCheckCompleted;
+    public event Action<bool>? CapsuleVisibilityChanged;
+    public event Action<bool>? CapsuleStealthChanged;
 
     private string? _lastQrPayloadRendered;
     private readonly DispatcherTimer _pairingRefreshTimer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -207,6 +209,8 @@ public partial class MainWindow : Window
 
             LaunchAtLoginCheck.IsChecked = _settings.Current.LaunchAtLogin;
             AutoStartRemoteHostCheck.IsChecked = _settings.Current.AutoStartRemoteHost;
+            CapsuleVisibleCheck.IsChecked = _settings.Current.CapsuleVisible;
+            HideInScreenShareCheck.IsChecked = _settings.Current.HideInScreenShare;
             RefreshServiceStatusUi();
             AllowRemoteControlCheck.IsChecked = _settings.Current.AllowRemoteControl;
             DingPinNetworkCheck.IsChecked = _settings.Current.AllowDingPinNetwork;
@@ -560,7 +564,7 @@ public partial class MainWindow : Window
             _remoteHost.StartHost();
         }
 
-        var btns = new[] { NavAgentBtn, NavRemoteBtn, NavSettingsBtn };
+        var btns = new[] { NavAgentBtn, NavRemoteBtn, NavSettingsBtn, TopNavAgentBtn, TopNavRemoteBtn, TopNavSettingsBtn };
         foreach (var btn in btns)
         {
             var active = string.Equals(btn.Tag?.ToString(), section, StringComparison.OrdinalIgnoreCase);
@@ -715,6 +719,31 @@ public partial class MainWindow : Window
         if (_initializingControls) return;
         _settings.Current.AutoStartRemoteHost = AutoStartRemoteHostCheck.IsChecked == true;
         _settings.Save();
+    }
+
+    private void OnCapsuleVisibleChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingControls) return;
+        var visible = CapsuleVisibleCheck.IsChecked == true;
+        _settings.Current.CapsuleVisible = visible;
+        _settings.Save();
+        CapsuleVisibilityChanged?.Invoke(visible);
+    }
+
+    public void SyncCapsuleVisible(bool visible)
+    {
+        _initializingControls = true;
+        try { CapsuleVisibleCheck.IsChecked = visible; }
+        finally { _initializingControls = false; }
+    }
+
+    private void OnHideInScreenShareChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingControls) return;
+        var enabled = HideInScreenShareCheck.IsChecked == true;
+        _settings.Current.HideInScreenShare = enabled;
+        _settings.Save();
+        CapsuleStealthChanged?.Invoke(enabled);
     }
 
     private void RefreshServiceStatusUi()
