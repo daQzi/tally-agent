@@ -73,7 +73,7 @@ struct CompactCompanionHomeView: View {
             Text("Tally Agent")
                 .font(.system(size: 16.5, weight: .semibold, design: .serif))
                 .foregroundStyle(paper.ink)
-            Text("常驻伴侣")
+            Text(L10n.tr("agent.compact.resident", default: "常驻伴侣"))
                 .font(.system(size: 9.5))
                 .foregroundStyle(paper.tertiary)
             Spacer(minLength: 4)
@@ -82,7 +82,10 @@ struct CompactCompanionHomeView: View {
                 appState.setCapsuleVisible(!appState.studioDrawerState.isVisible)
             } label: {
                 HStack(spacing: 5) {
-                    Text("胶囊 \(appState.studioDrawerState.isVisible ? "开" : "关")")
+                    Text(L10n.tr(
+                        appState.studioDrawerState.isVisible ? "agent.compact.capsule_on" : "agent.compact.capsule_off",
+                        default: appState.studioDrawerState.isVisible ? "胶囊 开" : "胶囊 关"
+                    ))
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(paper.label)
                     capsuleSwitch
@@ -103,8 +106,8 @@ struct CompactCompanionHomeView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("设置")
-            .accessibilityLabel("设置")
+            .help(L10n.tr("settings.compact.title", default: "设置"))
+            .accessibilityLabel(L10n.tr("settings.compact.title", default: "设置"))
         }
         .padding(.horizontal, 16)
         .frame(height: 44)
@@ -127,12 +130,14 @@ struct CompactCompanionHomeView: View {
     private var agentSection: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Text("Agent 守护")
+                Text(L10n.tr("agent.compact.guard_title", default: "Agent 守护"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(paper.secondary)
                 Spacer()
                 Button(action: onOpenFullWorkbench) {
-                    Text(pendingSessions.isEmpty ? "全部会话 ›" : "全部 \(pendingSessions.count) 条 ›")
+                    Text(pendingSessions.isEmpty
+                         ? "\(L10n.tr("agent.compact.all_sessions", default: "全部会话")) ›"
+                         : "\(L10n.format("agent.compact.all_pending", default: "全部 %d 条", pendingSessions.count)) ›")
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(paper.secondary)
                 }
@@ -148,8 +153,8 @@ struct CompactCompanionHomeView: View {
                             .fill(runningCount > 0 ? paper.chipSageInk : paper.tertiary)
                             .frame(width: 6, height: 6)
                         Text(runningCount > 0
-                             ? "已自动守护 \(detectedToolCount) 个工具 · \(runningCount) 运行中"
-                             : "已自动守护 \(detectedToolCount) 个工具 · 一切顺畅")
+                             ? L10n.format("agent.compact.guarded_running", default: "已自动守护 %d 个工具 · %d 运行中", detectedToolCount, runningCount)
+                             : L10n.format("agent.compact.guarded_idle", default: "已自动守护 %d 个工具 · 一切顺畅", detectedToolCount))
                             .font(.system(size: 10.5))
                             .foregroundStyle(paper.secondary)
                             .lineLimit(1)
@@ -211,12 +216,12 @@ struct CompactCompanionHomeView: View {
             }
 
             HStack(spacing: 7) {
-                Button("稍后 / 已读") {
+                Button(L10n.tr("agent.compact.later_read", default: "稍后 / 已读")) {
                     markHandled(session)
                 }
                 .buttonStyle(CompactPillButtonStyle(kind: .secondary, paper: paper))
 
-                Button("跳回原窗口 ↗") {
+                Button(L10n.tr("agent.compact.jump_back", default: "跳回原窗口 ↗")) {
                     appState.agentHooks.activateSessionWindow(session)
                     markHandled(session)
                 }
@@ -267,12 +272,13 @@ struct CompactCompanionHomeView: View {
     private var phoneSection: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Text("手机远控")
+                Text(L10n.tr("agent.compact.phone_remote", default: "手机远控"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(paper.secondary)
                 Spacer()
                 if let controller {
-                    Text(controller.openuuClientConnected ? "已连接" : "未连接")
+                    Text(L10n.tr(controller.openuuClientConnected ? "common.connected" : "common.disconnected",
+                                 default: controller.openuuClientConnected ? "已连接" : "未连接"))
                         .font(.system(size: 9, weight: .medium))
                         .foregroundStyle(controller.openuuClientConnected ? paper.chipSageInk : paper.chipMistInk)
                         .padding(.horizontal, 7)
@@ -289,7 +295,7 @@ struct CompactCompanionHomeView: View {
                 } else if controller.isStarting {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("正在启动手机远控…")
+                        Text(L10n.tr("agent.compact.starting_remote", default: "正在启动手机远控…"))
                             .font(.system(size: 10.5))
                             .foregroundStyle(paper.secondary)
                     }
@@ -306,7 +312,7 @@ struct CompactCompanionHomeView: View {
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("正在准备手机远控…")
+                    Text(L10n.tr("agent.compact.preparing_remote", default: "正在准备手机远控…"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(paper.secondary)
                 }
@@ -324,15 +330,15 @@ struct CompactCompanionHomeView: View {
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(paper.secondary)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("手机远控已关闭")
+                    Text(L10n.tr("agent.compact.remote_off", default: "手机远控已关闭"))
                         .font(.system(size: 12.5, weight: .semibold, design: .serif))
                         .foregroundStyle(paper.ink)
-                    Text("开启后显示二维码和 9 位识别码")
+                    Text(L10n.tr("agent.compact.remote_off_hint", default: "开启后显示二维码和 9 位识别码"))
                         .font(.system(size: 9.5))
                         .foregroundStyle(paper.secondary)
                 }
                 Spacer(minLength: 4)
-                Button("开启手机远控") {
+                Button(L10n.tr("agent.compact.start_remote", default: "开启手机远控")) {
                     Task { @MainActor in await controller.start() }
                 }
                 .buttonStyle(CompactPillButtonStyle(kind: .primary, paper: paper))
@@ -368,7 +374,7 @@ struct CompactCompanionHomeView: View {
                     Image(systemName: "qrcode")
                         .font(.system(size: 24, weight: .light))
                         .foregroundStyle(paper.tertiary)
-                    Text(controller.errorMessage ?? "等待配对信息…")
+                    Text(controller.errorMessage ?? L10n.tr("connection.qr_waiting", default: "等待配对信息…"))
                         .font(.system(size: 9))
                         .foregroundStyle(paper.secondary)
                         .multilineTextAlignment(.center)
@@ -380,11 +386,11 @@ struct CompactCompanionHomeView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("扫码连接这台 Mac")
+                Text(L10n.tr("agent.compact.scan_title", default: "扫码连接这台 Mac"))
                     .font(.system(size: 14, weight: .semibold, design: .serif))
                     .foregroundStyle(paper.ink)
                     .lineLimit(1)
-                Text("打开 Tally 手机端扫一扫即可连接")
+                Text(L10n.tr("agent.compact.scan_hint", default: "打开 Tally 手机端扫一扫即可连接"))
                     .font(.system(size: 9.5))
                     .foregroundStyle(paper.secondary)
                     .lineLimit(1)
@@ -408,7 +414,7 @@ struct CompactCompanionHomeView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(controller.openuuFormattedCode.isEmpty)
-                    .help("复制设备识别码")
+                    .help(L10n.tr("agent.compact.copy_code", default: "复制设备识别码"))
                 }
                 .padding(.top, 3)
 
@@ -416,14 +422,14 @@ struct CompactCompanionHomeView: View {
                     if appState.cloudAccount.isFeatureEnabled,
                        appState.cloudAccount.isAuthenticated,
                        !appState.cloudAccount.boundHostID.isEmpty {
-                        Text("同账号免扫码")
+                        Text(L10n.tr("agent.compact.same_account", default: "同账号免扫码"))
                             .font(.system(size: 8.5, weight: .medium))
                             .foregroundStyle(paper.chipSageInk)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(paper.chipSage, in: Capsule())
                     }
-                    Button("重置密码") {
+                    Button(L10n.tr("settings.remote.rotate_pin", default: "重置密码")) {
                         controller.rotateOpenUUPin()
                     }
                     .buttonStyle(.plain)
@@ -447,7 +453,7 @@ struct CompactCompanionHomeView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Circle().fill(paper.chipSageInk).frame(width: 7, height: 7)
-                Text("手机已连接")
+                Text(L10n.tr("agent.compact.phone_connected", default: "手机已连接"))
                     .font(.system(size: 14.5, weight: .semibold, design: .serif))
                     .foregroundStyle(paper.ink)
                 Text(controller.openuuLinkBadge)
@@ -460,7 +466,8 @@ struct CompactCompanionHomeView: View {
             }
 
             HStack(spacing: 6) {
-                Button(controller.isPrivacyCurtainActive ? "解除防窥" : "熄屏防窥") {
+                Button(L10n.tr(controller.isPrivacyCurtainActive ? "agent.compact.privacy_off" : "agent.compact.privacy_on",
+                               default: controller.isPrivacyCurtainActive ? "解除防窥" : "熄屏防窥")) {
                     if controller.isPrivacyCurtainActive {
                         controller.disablePrivacyCurtainLocally()
                     } else {
@@ -469,14 +476,14 @@ struct CompactCompanionHomeView: View {
                 }
                 .buttonStyle(CompactPillButtonStyle(kind: .secondary, paper: paper))
 
-                Button("还原窗口") {
+                Button(L10n.tr("agent.compact.restore_window", default: "还原窗口")) {
                     Task { await controller.restoreAllRemoteHostWindows() }
                 }
                 .buttonStyle(CompactPillButtonStyle(kind: .secondary, paper: paper))
 
                 Spacer(minLength: 0)
 
-                Button("断开") {
+                Button(L10n.tr("agent.compact.disconnect", default: "断开")) {
                     controller.stopRemoteAccess()
                 }
                 .buttonStyle(.plain)
@@ -542,7 +549,10 @@ struct CompactCompanionHomeView: View {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 10, weight: .semibold))
-                Text(permission == .screenRecording ? "还差屏幕录制权限，点此一步开启" : "还差辅助功能权限，点此一步开启")
+                Text(L10n.tr(
+                    permission == .screenRecording ? "agent.compact.permission_screen" : "agent.compact.permission_accessibility",
+                    default: permission == .screenRecording ? "还差屏幕录制权限，点此一步开启" : "还差辅助功能权限，点此一步开启"
+                ))
                     .font(.system(size: 10, weight: .medium))
                     .lineLimit(1)
                 Spacer(minLength: 2)

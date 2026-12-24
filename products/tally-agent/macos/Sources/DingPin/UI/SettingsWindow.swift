@@ -89,7 +89,7 @@ struct SettingsRootView: View {
                 HStack(spacing: 3) {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 10, weight: .semibold))
-                    Text("返回")
+                    Text(L10n.tr("common.back", default: "返回"))
                         .font(.system(size: 11, weight: .medium))
                 }
                 .foregroundStyle(palette.homeMuted)
@@ -101,7 +101,7 @@ struct SettingsRootView: View {
 
             Spacer()
 
-            Text(showingSubpage ? selectedSection.title : "设置")
+            Text(showingSubpage ? selectedSection.title : L10n.tr("settings.compact.title", default: "设置"))
                 .font(.system(size: 15, weight: .semibold, design: .serif))
                 .foregroundStyle(palette.homeInk)
 
@@ -139,7 +139,7 @@ struct SettingsRootView: View {
                 accountRow
             }
 
-            settingsGroup("基础") {
+            settingsGroup(L10n.tr("settings.compact.basic", default: "基础")) {
                 toggleRow(
                     symbol: "power",
                     title: L10n.tr("settings.general.launch_login", default: "开机自启"),
@@ -151,7 +151,7 @@ struct SettingsRootView: View {
                 SettingsRowDivider(palette: palette)
                 toggleRow(
                     symbol: "macwindow",
-                    title: "启动时打开伴侣卡",
+                    title: L10n.tr("settings.compact.open_home_on_launch", default: "启动时打开伴侣卡"),
                     isOn: Binding(
                         get: { appState.persisted.openHomeOnLaunch },
                         set: {
@@ -161,13 +161,13 @@ struct SettingsRootView: View {
                     )
                 )
                 SettingsRowDivider(palette: palette)
-                navRow(symbol: "gearshape", title: "外观、语言与快捷键", section: .general)
+                navRow(symbol: "gearshape", title: L10n.tr("settings.compact.appearance_language_hotkeys", default: "外观、语言与快捷键"), section: .general)
             }
 
-            settingsGroup("胶囊与提醒") {
+            settingsGroup(L10n.tr("settings.compact.capsule_alerts", default: "胶囊与提醒")) {
                 toggleRow(
                     symbol: "capsule",
-                    title: "显示桌面胶囊",
+                    title: L10n.tr("settings.compact.show_capsule", default: "显示桌面胶囊"),
                     isOn: Binding(
                         get: { appState.persisted.studioCapsuleVisible },
                         set: { appState.setCapsuleVisible($0) }
@@ -176,7 +176,7 @@ struct SettingsRootView: View {
                 SettingsRowDivider(palette: palette)
                 toggleRow(
                     symbol: "eye.slash",
-                    title: "共享屏幕时隐身",
+                    title: L10n.tr("settings.general.stealth", default: "共享屏幕时隐身"),
                     isOn: Binding(
                         get: { appState.isStealthEnabled },
                         set: { appState.setStealthEnabled($0) }
@@ -185,7 +185,7 @@ struct SettingsRootView: View {
                 SettingsRowDivider(palette: palette)
                 toggleRow(
                     symbol: "rectangle.compress.vertical",
-                    title: "闲置自动缩边",
+                    title: L10n.tr("settings.compact.auto_tuck", default: "闲置自动缩边"),
                     isOn: Binding(
                         get: { appState.persisted.studioCapsuleAutoTuck },
                         set: {
@@ -197,13 +197,13 @@ struct SettingsRootView: View {
                     )
                 )
                 SettingsRowDivider(palette: palette)
-                navRow(symbol: "bell.badge", title: "提醒、工具与外部推送", section: .watchAndListen)
+                navRow(symbol: "bell.badge", title: L10n.tr("settings.compact.alerts_tools_push", default: "提醒、工具与外部推送"), section: .watchAndListen)
             }
 
-            settingsGroup("手机远控") {
+            settingsGroup(L10n.tr("agent.compact.phone_remote", default: "手机远控")) {
                 toggleRow(
                     symbol: "iphone",
-                    title: "启动时自动开启远控",
+                    title: L10n.tr("settings.compact.auto_start_remote", default: "启动时自动开启远控"),
                     isOn: Binding(
                         get: { appState.persisted.autoStartRemoteHost },
                         set: { appState.setAutoStartRemoteHost($0) }
@@ -212,18 +212,18 @@ struct SettingsRootView: View {
                 SettingsRowDivider(palette: palette)
                 toggleRow(
                     symbol: "sun.max",
-                    title: "保持电脑常亮不锁屏",
+                    title: L10n.tr("settings.compact.keep_awake", default: "保持电脑常亮不锁屏"),
                     isOn: Binding(
                         get: { appState.persisted.manualKeepAwakeEnabled },
                         set: { appState.setManualKeepAwake($0) }
                     )
                 )
                 SettingsRowDivider(palette: palette)
-                navRow(symbol: "network", title: "网络、权限与诊断", section: .phoneRemote)
+                navRow(symbol: "network", title: L10n.tr("settings.compact.network_permissions_diag", default: "网络、权限与诊断"), section: .phoneRemote)
             }
 
-            settingsGroup("关于") {
-                navRow(symbol: "info.circle", title: "关于与更新", section: .about)
+            settingsGroup(L10n.tr("settings.compact.about", default: "关于")) {
+                navRow(symbol: "info.circle", title: L10n.tr("update.about_title", default: "关于与更新"), section: .about)
             }
         }
     }
@@ -248,7 +248,7 @@ struct SettingsRootView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(palette.homeInk)
                         .lineLimit(1)
-                    Text("\(cloud.isPro ? "Pro" : "Free") · 已绑 \(cloud.activeHostCount)/\(cloud.maxBoundHosts) 台")
+                    Text("\(cloud.isPro ? "Pro" : "Free") · \(L10n.format("settings.compact.bound_hosts", default: "已绑 %d/%d 台", cloud.activeHostCount, cloud.maxBoundHosts))")
                         .font(.system(size: 10))
                         .foregroundStyle(palette.homeMuted)
                 }
