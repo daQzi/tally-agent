@@ -183,7 +183,7 @@ enum class RemoteBezelMode(val prefKey: String, private val labelKey: String) {
 
     companion object {
         fun fromPref(raw: String?): RemoteBezelMode =
-            if (raw == FRAMELESS.prefKey) FRAMELESS else HANDHELD_BEZEL
+            if (raw == HANDHELD_BEZEL.prefKey) HANDHELD_BEZEL else FRAMELESS
     }
 }
 
@@ -222,6 +222,20 @@ enum class StreamQualityPreset(
 
     val shortLabel: String get() = L10n.t(shortLabelKey)
     val detailLabel: String get() = L10n.t(detailLabelKey)
+
+    val compactTier: StreamQualityPreset
+        get() = when (this) {
+            SMOOTH -> SMOOTH
+            LOW -> LOW
+            else -> STABLE
+        }
+
+    val compactLabel: String
+        get() = when (compactTier) {
+            SMOOTH -> L10n.t("quality.compact.smooth")
+            LOW -> L10n.t("quality.compact.low")
+            else -> L10n.t("quality.compact.clear")
+        }
 
     fun resolveForLink(link: ControlEvent.LinkQuality, highRefreshEnabled: Boolean = false): ResolvedStreamQuality {
         val isAutoOrStable = this == STABLE || this == AUTO
@@ -262,6 +276,8 @@ enum class StreamQualityPreset(
     }
 
     companion object {
+        val compactCases: List<StreamQualityPreset> = listOf(STABLE, SMOOTH, LOW)
+
         fun fromPref(raw: String?): StreamQualityPreset {
             if (raw.isNullOrBlank()) return STABLE
             return entries.firstOrNull { it.prefValue == raw } ?: STABLE

@@ -71,36 +71,32 @@ public struct MobileSettingsView: View {
                     Text(l10n.t("connection.device_group"))
                 }
 
-                // 1. Remote Control Experience (streamlined: frameless default, no redundant bezel picker)
+                // 1. Remote Control Experience: one default-quality row, session controls live in the session.
                 ReelSettingsSection {
-                    NavigationLink {
-                        MobileDisplayControlsView(viewModel: viewModel)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: 16, weight: .regular))
-                                .foregroundStyle(palette.ink)
-                                .frame(width: 22)
-                            Text(l10n.t("workspace.display_controls"))
-                                .foregroundStyle(palette.ink)
-                            Spacer()
-                            Text(viewModel.streamQualityPreset.shortLabel)
-                                .font(.subheadline)
-                                .foregroundStyle(palette.muted)
-                        }
-                    }
-                    if isConnected {
-                        Picker(l10n.t("settings.layout"), selection: Binding(
-                            get: { viewModel.displayMode }, set: { viewModel.setDisplayMode($0) }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(l10n.t("ws.default_quality"))
+                            .font(.subheadline)
+                            .foregroundStyle(palette.ink)
+                        Picker(l10n.t("ws.default_quality"), selection: Binding(
+                            get: { viewModel.streamQualityPreset.compactTier },
+                            set: { tier in
+                                if tier != viewModel.streamQualityPreset {
+                                    viewModel.selectStreamQuality(tier)
+                                }
+                            }
                         )) {
-                            if viewModel.supportsVirtualDisplay { Text(l10n.t("settings.dedicated")).tag("dedicated") }
-                            Text(l10n.t("settings.fit")).tag("fit")
-                            Text(l10n.t("settings.original")).tag("original")
+                            ForEach(StreamQualityPreset.compactCases) { preset in
+                                Text(preset.compactLabel).tag(preset)
+                            }
                         }
-                        .disabled(!viewModel.allowControl)
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        Text(l10n.t("ws.default_quality_hint"))
+                            .font(.caption)
+                            .foregroundStyle(palette.muted)
                     }
                 } header: {
-                    Text(l10n.t("settings.group_remote", default: "远控体验"))
+                    Text(l10n.t("ws.quality_header"))
                 }
 
                 // 2. General Preferences
@@ -329,60 +325,6 @@ public struct MobileSettingsView: View {
     }
 }
 
-private struct MobileDisplayControlsView: View {
-    let viewModel: MobileSessionViewModel
-    private let l10n = L10nStore.shared
-
-    var body: some View {
-        Form {
-            Section(l10n.t("ws.quality_header")) {
-                Picker(l10n.t("ws.quality_header"), selection: Binding(
-                    get: { viewModel.streamQualityPreset },
-                    set: viewModel.selectStreamQuality
-                )) {
-                    ForEach(StreamQualityPreset.allCases) { Text($0.shortLabel).tag($0) }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-
-                Toggle(isOn: Binding(
-                    get: { viewModel.highRefreshEnabled },
-                    set: viewModel.setHighRefreshEnabled
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(l10n.t("ws.high_refresh_title", default: "极速高刷 90/120 FPS"))
-                        Text(l10n.t("ws.high_refresh_desc", default: "局域网与极低延迟 P2P 直连时启用高刷，关闭默认 60 FPS 更省电"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            Section(l10n.t("ws.zoom_label")) {
-                Picker(l10n.t("ws.zoom_label"), selection: Binding(
-                    get: { viewModel.videoFitMode },
-                    set: { if $0 != viewModel.videoFitMode { viewModel.toggleVideoFitMode() } }
-                )) {
-                    ForEach(VideoFitMode.allCases) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.segmented)
-            }
-
-            Section(l10n.t("workspace.gestures")) {
-                Picker(l10n.t("workspace.gestures"), selection: Binding(
-                    get: { viewModel.touchMode },
-                    set: { if $0 != viewModel.touchMode { viewModel.toggleTouchMode() } }
-                )) {
-                    ForEach(TouchMode.allCases) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.segmented)
-            }
-        }
-        .navigationTitle(l10n.t("workspace.display_controls"))
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 private struct ReelSettingsSection<Content: View, Header: View>: View {
     @Environment(\.colorScheme) private var scheme
     @ViewBuilder var content: () -> Content
@@ -414,49 +356,6 @@ private struct SettingsBadgeIcon: View {
             .foregroundStyle(color)
             .frame(width: 30, height: 30)
             .background(ReelKnob())
-    }
-}
-
-private struct BezelModePickerSubView: View {
-    var viewModel: MobileSessionViewModel
-    let palette: DingPinMobilePalette
-    private let l10n = L10nStore.shared
-
-    var body: some View {
-        List {
-            Section {
-                ForEach(RemoteBezelMode.allCases) { mode in
-                    Button {
-                        viewModel.setRemoteBezelMode(mode)
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(mode.label)
-                                    .foregroundStyle(palette.ink)
-                                Text(mode == .handheldBezel
-                                     ? l10n.t("ws.display_frame_sub")
-                                     : l10n.t("ws.bezel_frameless_desc", default: "画面铺满视口，控制条轻量悬浮"))
-                                    .font(.caption)
-                                    .foregroundStyle(palette.muted)
-                            }
-                            Spacer()
-                            if viewModel.remoteBezelMode == mode {
-                                Image(systemName: "checkmark")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(palette.azure)
-                            }
-                        }
-                    }
-                }
-            } footer: {
-                Text(l10n.t("ws.display_frame_sub"))
-            }
-        }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(BrushedReelBackdrop(isDark: palette.isDark).ignoresSafeArea())
-        .navigationTitle(l10n.t("ws.display_frame_title", default: "远控显示外框"))
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

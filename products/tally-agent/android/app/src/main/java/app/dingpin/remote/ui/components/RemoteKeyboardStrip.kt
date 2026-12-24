@@ -137,14 +137,14 @@ fun RemoteKeyboardStrip(
                         onClick = { onToggleStickyModifier(MacModifiers.COMMAND) }
                     )
                     StripKeyChip(
-                        label = "⌥",
-                        active = (stickyModifiers and MacModifiers.OPTION) != 0,
-                        onClick = { onToggleStickyModifier(MacModifiers.OPTION) }
-                    )
-                    StripKeyChip(
                         label = "⌃",
                         active = (stickyModifiers and MacModifiers.CONTROL) != 0,
                         onClick = { onToggleStickyModifier(MacModifiers.CONTROL) }
+                    )
+                    StripKeyChip(
+                        label = "⌥",
+                        active = (stickyModifiers and MacModifiers.OPTION) != 0,
+                        onClick = { onToggleStickyModifier(MacModifiers.OPTION) }
                     )
                     StripKeyChip(
                         label = "⇧",

@@ -110,7 +110,7 @@ public final class MobileSessionViewModel {
     public var cursorKind: String = "arrow"
     public var touchMode: TouchMode = .directTouch
     public var videoFitMode: VideoFitMode = .fit
-    public var remoteBezelMode: RemoteBezelMode = .handheldBezel
+    public var remoteBezelMode: RemoteBezelMode = .frameless
     public var fullDesktopViewMode: FullDesktopViewMode = .autoLandscape
     public var virtualDisplayEnabled: Bool = true
     public var streamQualityPreset: StreamQualityPreset = .stable
@@ -266,7 +266,7 @@ public final class MobileSessionViewModel {
         self.touchMode = Self.savedTouchMode(for: 0)
         self.remoteBezelMode = RemoteBezelMode(
             rawValue: UserDefaults.standard.string(forKey: Self.bezelModePrefKey) ?? ""
-        ) ?? .handheldBezel
+        ) ?? .frameless
         self.fullDesktopViewMode = FullDesktopViewMode(
             rawValue: UserDefaults.standard.string(forKey: Self.fullDesktopViewModePrefKey) ?? ""
         ) ?? .autoLandscape

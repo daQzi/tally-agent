@@ -224,6 +224,33 @@ public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Se
 
     public var id: String { rawValue }
 
+    /// Top-level three-tier quality choices; the full seven presets stay available under advanced.
+    public static let compactCases: [StreamQualityPreset] = [.stable, .smooth, .low]
+
+    /// Maps legacy or advanced presets onto the nearest top-level tier.
+    public var compactTier: StreamQualityPreset {
+        switch self {
+        case .auto, .stable, .high, .locked, .balanced:
+            return .stable
+        case .smooth:
+            return .smooth
+        case .low:
+            return .low
+        }
+    }
+
+    @MainActor
+    public var compactLabel: String {
+        switch compactTier {
+        case .smooth:
+            return L10nStore.shared.t("quality.compact.smooth")
+        case .low:
+            return L10nStore.shared.t("quality.compact.low")
+        default:
+            return L10nStore.shared.t("quality.compact.clear")
+        }
+    }
+
     public var modeCode: UInt32 {
         switch self {
         case .auto: return 0

@@ -1670,6 +1670,417 @@ private fun SessionControlSheet(
 ) {
     val colors = LocalDingPinColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showAllQuality by rememberSaveable { mutableStateOf(false) }
+    var showMore by rememberSaveable { mutableStateOf(false) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    val adaptMode = when {
+        adaptState.useVirtualDisplay -> "dedicated"
+        snugSpec.enabled -> "fit"
+        else -> "original"
+    }
+    fun applyAdaptMode(mode: String) {
+        val wantVirtual = mode == "dedicated"
+        val wantSnug = mode == "fit"
+        if (adaptState.useVirtualDisplay != wantVirtual) onToggleVirtualDisplay()
+        if (snugSpec.enabled != wantSnug) onToggleSnug()
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.canvas,
+        contentColor = colors.ink
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                tr("workspace.settings"),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.ink
+            )
+            Text(
+                linkBadge,
+                fontSize = 10.sp,
+                color = colors.emerald,
+                modifier = Modifier
+                    .background(colors.emeraldSoft, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+            TextButton(onClick = onDismiss) { Text("×", fontSize = 20.sp, color = colors.muted) }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SheetQuickTile(Icons.Rounded.Lock, tr("ws.quick_privacy"), active = privacyCurtainEnabled, modifier = Modifier.weight(1f)) {
+                    onTogglePrivacyCurtain(!privacyCurtainEnabled, privacyLockOnExit)
+                }
+                SheetQuickTile(Icons.Rounded.UploadFile, tr("ws.action_send_file"), modifier = Modifier.weight(1f)) {
+                    onPickFile()
+                }
+                SheetQuickTile(Icons.Rounded.ContentPaste, tr("ws.quick_clipboard"), modifier = Modifier.weight(1f)) {
+                    onPushClipboard()
+                }
+                SheetQuickTile(Icons.Rounded.AspectRatio, tr("ws.quick_restore"), modifier = Modifier.weight(1f)) {
+                    onResizeToViewport()
+                }
+            }
+            if (privacyCurtainEnabled) {
+                Surface(
+                    color = colors.elevated,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(0.5.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    SheetSwitchRow(tr("ws.privacy_lock_exit"), privacyLockOnExit, {
+                        onTogglePrivacyCurtain(true, !privacyLockOnExit)
+                    })
+                }
+            }
+
+            Surface(
+                color = colors.elevated,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(0.5.dp, colors.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(tr("ws.quality_header"), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.ink)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.recessed)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        StreamQualityPreset.compactCases.forEach { preset ->
+                            val selected = streamQualityPreset.compactTier == preset
+                            Surface(
+                                onClick = { onSelectQuality(preset) },
+                                color = if (selected) colors.azureSoft else Color.Transparent,
+                                shape = RoundedCornerShape(6.dp),
+                                border = if (selected) BorderStroke(0.5.dp, colors.borderStrong) else null,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = preset.compactLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) colors.azure else colors.muted,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(streamQualityPreset.detailLabel, fontSize = 11.sp, color = colors.muted)
+                    TextButton(onClick = { showAllQuality = !showAllQuality }) {
+                        Text(
+                            if (showAllQuality) tr("ws.quality_advanced_collapse") else tr("ws.quality_advanced"),
+                            fontSize = 12.sp,
+                            color = colors.azure
+                        )
+                    }
+                    if (showAllQuality) {
+                        StreamQualityPreset.entries.chunked(3).forEach { rowPresets ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                rowPresets.forEach { preset ->
+                                    val selected = streamQualityPreset == preset
+                                    Surface(
+                                        onClick = { onSelectQuality(preset) },
+                                        color = if (selected) colors.azureSoft else colors.surface,
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(0.5.dp, if (selected) colors.borderStrong else colors.border),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = preset.shortLabel,
+                                                fontSize = 11.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (selected) colors.azure else colors.muted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                repeat((3 - rowPresets.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                        SheetSwitchRow(tr("ws.high_refresh_title"), highRefreshEnabled, { onToggleHighRefresh(!highRefreshEnabled) })
+                    }
+                }
+            }
+
+            Surface(
+                color = colors.elevated,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(0.5.dp, colors.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(if (isFullDesktop) tr("ws.desktop_view_title") else tr("ws.adapt_header"), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.ink)
+                    if (isFullDesktop) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.recessed)
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            FullDesktopViewMode.entries.forEach { mode ->
+                                val selected = fullDesktopViewMode == mode
+                                Surface(
+                                    onClick = { onSelectFullDesktopViewMode(mode) },
+                                    color = if (selected) colors.azureSoft else Color.Transparent,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = if (selected) BorderStroke(0.5.dp, colors.borderStrong) else null,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = mode.label,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) colors.azure else colors.muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(tr("ws.desktop_view_hint"), fontSize = 11.sp, color = colors.muted)
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.recessed)
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            listOf(
+                                "dedicated" to tr("settings.dedicated"),
+                                "fit" to tr("settings.fit"),
+                                "original" to tr("settings.original")
+                            ).forEach { (mode, label) ->
+                                val selected = adaptMode == mode
+                                Surface(
+                                    onClick = { applyAdaptMode(mode) },
+                                    color = if (selected) colors.azureSoft else Color.Transparent,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = if (selected) BorderStroke(0.5.dp, colors.borderStrong) else null,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) colors.azure else colors.muted,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (snugSpec.enabled) {
+                            Text(tr("ws.text_size_label"), fontSize = 11.5.sp, color = colors.muted)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.recessed)
+                                    .padding(2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                listOf(
+                                    SnugDensityPreset.COMPACT,
+                                    SnugDensityPreset.STANDARD,
+                                    SnugDensityPreset.LARGE
+                                ).forEach { preset ->
+                                    val selected = snugSpec.densityPreset == preset
+                                    Surface(
+                                        onClick = { onSelectSnugDensity(preset) },
+                                        color = if (selected) colors.azureSoft else Color.Transparent,
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = if (selected) BorderStroke(0.5.dp, colors.borderStrong) else null,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(modifier = Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = tr(preset.labelKey),
+                                                fontSize = 11.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (selected) colors.azure else colors.muted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                color = colors.elevated,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(0.5.dp, colors.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SheetActionRow(Icons.Rounded.Tune, tr("ws.more_diagnostics")) { showMore = !showMore }
+                    if (showMore) {
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.border)
+                        SheetSwitchRow(tr("ws.zoom_lock"), zoomLocked, onToggleZoomLocked)
+                        SheetSwitchRow(tr("workspace.show_frame"), remoteBezelMode == RemoteBezelMode.HANDHELD_BEZEL, {
+                            onSelectBezelMode(
+                                if (remoteBezelMode == RemoteBezelMode.HANDHELD_BEZEL) RemoteBezelMode.FRAMELESS
+                                else RemoteBezelMode.HANDHELD_BEZEL
+                            )
+                        })
+                        if (remoteBezelMode == RemoteBezelMode.FRAMELESS) {
+                            SheetSwitchRow(tr("ws.full_bleed_canvas"), fullBleedCanvas, onToggleFullBleedCanvas)
+                        }
+                        SheetSwitchRow(tr("ws.auto_ime_title"), autoImeOnInputTap, onToggleAutoIme)
+                        if (hasActiveWindow) {
+                            SheetSwitchRow(tr("ws.hidpi_virtual_display"), adaptState.useVirtualDisplay, onToggleVirtualDisplay)
+                        }
+                        if (snugSpec.enabled) {
+                            SheetSwitchRow(tr("snug.follow_rotation"), snugSpec.followRotation, onToggleSnugFollowRotation)
+                            SheetActionRow(Icons.Rounded.AspectRatio, tr("snug.restore_all_now"), onRestoreSnugWindowsNow)
+                        }
+                        SheetSwitchRow(tr("ws.toggle_hud"), showDebugHud, onToggleDebugHud)
+                        SheetActionRow(Icons.Rounded.Speed, tr("tab.link_diagnostics"), onOpenLinkDiagnostics)
+                        SheetActionRow(Icons.AutoMirrored.Rounded.HelpOutline, tr("ws.action_gestures"), onOpenGestureGuide)
+                        SheetActionRow(Icons.Rounded.AdsClick, tr("remote.longpress_rightclick")) {
+                            onRightClick()
+                            onDismiss()
+                        }
+                        if (hasActiveWindow) {
+                            SheetActionRow(Icons.Rounded.Refresh, tr("ws.action_keyframe"), onRefreshKeyframe)
+                        }
+                        SheetActionRow(Icons.Rounded.Tune, tr("ws.diagnostics")) { showDiagnostics = !showDiagnostics }
+                        if (showDiagnostics) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(linkBadge, fontSize = 11.sp, color = colors.ink, fontFamily = FontFamily.Monospace)
+                                hostStats?.let {
+                                    Text(tr("ws.stats_host", it.captureFps, it.encodeFps, it.writeFps), fontSize = 11.sp, color = colors.ink, fontFamily = FontFamily.Monospace)
+                                    Text(tr("ws.stats_delay", it.encodeMs, it.queueMs), fontSize = 11.sp, color = colors.ink, fontFamily = FontFamily.Monospace)
+                                }
+                                Text(tr("ws.stats_display", videoTelemetry.decodeFps, videoTelemetry.decodeMs, videoTelemetry.fps), fontSize = 11.sp, color = colors.ink, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                onClick = onDisconnect,
+                color = colors.vermilionSoft,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(0.5.dp, colors.vermilion.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, tint = colors.vermilion, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text(tr("lobby.back_to_devices"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.vermilion)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LegacySessionControlSheet(
+    touchMode: TouchMode,
+    onSelectTouchMode: (TouchMode) -> Unit,
+    onRightClick: () -> Unit,
+    streamQualityPreset: StreamQualityPreset,
+    highRefreshEnabled: Boolean,
+    videoTelemetry: VideoTelemetry,
+    hostStats: HostVideoStats?,
+    linkBadge: String,
+    videoStage: String,
+    videoFitMode: VideoFitMode,
+    zoom: Float,
+    showDebugHud: Boolean,
+    hasActiveWindow: Boolean,
+    adaptState: DingPinAdaptState,
+    snugSpec: SnugViewportSpec,
+    isFullDesktop: Boolean,
+    privacyCurtainEnabled: Boolean,
+    privacyLockOnExit: Boolean,
+    privacyStatusMessage: String,
+    autoImeOnInputTap: Boolean,
+    fullBleedCanvas: Boolean,
+    remoteBezelMode: RemoteBezelMode,
+    fullDesktopViewMode: FullDesktopViewMode,
+    zoomLocked: Boolean,
+    onDismiss: () -> Unit,
+    onSelectBezelMode: (RemoteBezelMode) -> Unit,
+    onSelectFullDesktopViewMode: (FullDesktopViewMode) -> Unit,
+    onToggleZoomLocked: () -> Unit,
+    onToggleFullBleedCanvas: () -> Unit,
+    onToggleAutoIme: () -> Unit,
+    onSelectQuality: (StreamQualityPreset) -> Unit,
+    onToggleHighRefresh: (Boolean) -> Unit,
+    onToggleFitMode: () -> Unit,
+    onZoomReset: () -> Unit,
+    onToggleVirtualDisplay: () -> Unit,
+    onToggleSnug: () -> Unit,
+    onSelectSnugDensity: (SnugDensityPreset) -> Unit,
+    onToggleSnugFollowRotation: () -> Unit,
+    onRestoreSnugWindowsNow: () -> Unit,
+    onTogglePrivacyCurtain: (enabled: Boolean, lockOnExit: Boolean) -> Unit,
+    onToggleDebugHud: () -> Unit,
+    onPickFile: () -> Unit,
+    onPushClipboard: () -> Unit,
+    onRefreshKeyframe: () -> Unit,
+    onResizeToViewport: () -> Unit,
+    onOpenGestureGuide: () -> Unit,
+    onOpenLinkDiagnostics: () -> Unit,
+    onDisconnect: () -> Unit
+) {
+    val colors = LocalDingPinColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1969,9 +2380,9 @@ private fun SessionControlSheet(
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     listOf(
-                                        SnugDensityPreset.LARGE,
+                                        SnugDensityPreset.COMPACT,
                                         SnugDensityPreset.STANDARD,
-                                        SnugDensityPreset.COMPACT
+                                        SnugDensityPreset.LARGE
                                     ).forEach { preset ->
                                         val selected = snugSpec.densityPreset == preset
                                         Surface(
@@ -2138,6 +2549,44 @@ private fun SheetActionRow(icon: ImageVector, label: String, onClick: () -> Unit
     ) {
         Icon(icon, contentDescription = null, tint = colors.muted, modifier = Modifier.size(18.dp))
         Text(label, fontSize = 13.sp, color = colors.ink)
+    }
+}
+
+@Composable
+private fun SheetQuickTile(
+    icon: ImageVector,
+    label: String,
+    active: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val colors = LocalDingPinColors.current
+    Surface(
+        onClick = onClick,
+        color = if (active) colors.azureSoft else colors.elevated,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.5.dp, if (active) colors.azure else colors.border),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 9.dp, horizontal = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (active) colors.azure else colors.ink,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                label,
+                fontSize = 10.sp,
+                color = if (active) colors.azure else colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

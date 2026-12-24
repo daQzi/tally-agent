@@ -736,7 +736,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     val autoReconnectLastMac: StateFlow<Boolean> = _autoReconnectLastMac.asStateFlow()
 
     private val _remoteBezelMode = MutableStateFlow(
-        RemoteBezelMode.fromPref(prefs.getString(KEY_REMOTE_BEZEL_MODE, RemoteBezelMode.HANDHELD_BEZEL.prefKey))
+        RemoteBezelMode.fromPref(prefs.getString(KEY_REMOTE_BEZEL_MODE, RemoteBezelMode.FRAMELESS.prefKey))
     )
     val remoteBezelMode: StateFlow<RemoteBezelMode> = _remoteBezelMode.asStateFlow()
 

@@ -35,6 +35,8 @@ public struct RemoteWorkspaceView: View {
     @State private var autoOpenedKeyboard: Bool = false
     @State private var showDebugHUD: Bool = false
     @State private var showDiagnosticsSection: Bool = false
+    @State private var showAdvancedQuality: Bool = false
+    @State private var showAdvancedControls: Bool = false
     @State private var showGestureGuide: Bool = false
     @State private var imeDraft: String = ""
     @State private var inertialScroll: InertialScrollEngine?
@@ -1230,6 +1232,273 @@ public struct RemoteWorkspaceView: View {
     }
 
     private func sessionControlSheet(palette: DingPinMobilePalette) -> some View {
+        let isFullDesktop = viewModel.activeWindowId == DingPinLinkConstants.fullDesktopWindowID ||
+            viewModel.activeAdaptState.bundleId == DingPinLinkConstants.fullDesktopBundleID
+        return NavigationStack {
+            Form {
+                Section {
+                    LazyVGrid(
+                        columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                        spacing: 8
+                    ) {
+                        quickTile(l10n.t("ws.quick_privacy"), symbol: "eye.slash", active: viewModel.privacyCurtainEnabled, palette: palette) {
+                            viewModel.togglePrivacyCurtain(!viewModel.privacyCurtainEnabled, lockOnExit: viewModel.privacyLockOnExit)
+                        }
+                        quickTile(l10n.t("ws.quick_audio"), symbol: "speaker.wave.2", active: viewModel.audioEnabled, palette: palette) {
+                            viewModel.toggleAudio()
+                        }
+                        quickTile(l10n.t("ws.quick_clipboard"), symbol: "doc.on.clipboard", palette: palette) {
+                            viewModel.pushClipboardTextToHost()
+                            showSessionMenu = false
+                        }
+                        quickTile(l10n.t("ws.quick_restore"), symbol: "arrow.uturn.backward.square", palette: palette) {
+                            viewModel.requestRestoreAllHostWindows()
+                            showSessionMenu = false
+                        }
+                    }
+                    if viewModel.privacyCurtainEnabled {
+                        Toggle(l10n.t("ws.privacy_lock_exit"), isOn: Binding(
+                            get: { viewModel.privacyLockOnExit },
+                            set: { viewModel.togglePrivacyCurtain(true, lockOnExit: $0) }
+                        ))
+                    }
+                }
+
+                Section(l10n.t("ws.quality_header")) {
+                    Picker(l10n.t("ws.quality_header"), selection: Binding(
+                        get: { viewModel.streamQualityPreset.compactTier },
+                        set: { tier in
+                            if tier != viewModel.streamQualityPreset {
+                                viewModel.selectStreamQuality(tier)
+                            }
+                        }
+                    )) {
+                        ForEach(StreamQualityPreset.compactCases) { preset in
+                            Text(preset.compactLabel).tag(preset)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
+                    Text(viewModel.streamQualityPreset.detailLabel)
+                        .font(.caption)
+                        .foregroundStyle(palette.muted)
+
+                    DisclosureGroup(l10n.t("ws.quality_advanced"), isExpanded: $showAdvancedQuality) {
+                        qualityPresetGrid(palette: palette)
+                        Toggle(isOn: Binding(
+                            get: { viewModel.highRefreshEnabled },
+                            set: { viewModel.setHighRefreshEnabled($0) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l10n.t("ws.high_refresh_title"))
+                                    .font(.subheadline)
+                                Text(l10n.t("ws.high_refresh_desc"))
+                                    .font(.caption)
+                                    .foregroundStyle(palette.muted)
+                            }
+                        }
+                    }
+                }
+
+                Section(l10n.t("ws.adapt_header")) {
+                    if isFullDesktop {
+                        Picker(l10n.t("ws.desktop_view_title"), selection: Binding(
+                            get: { viewModel.fullDesktopViewMode },
+                            set: { viewModel.setFullDesktopViewMode($0) }
+                        )) {
+                            ForEach(FullDesktopViewMode.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        Text(l10n.t("ws.desktop_view_hint"))
+                            .font(.caption)
+                            .foregroundStyle(palette.muted)
+                    } else {
+                        Picker(l10n.t("ws.adapt_header"), selection: Binding(
+                            get: { viewModel.displayMode },
+                            set: { viewModel.setDisplayMode($0) }
+                        )) {
+                            if viewModel.supportsVirtualDisplay {
+                                Text(l10n.t("settings.dedicated")).tag("dedicated")
+                            }
+                            Text(l10n.t("settings.fit")).tag("fit")
+                            Text(l10n.t("settings.original")).tag("original")
+                        }
+                        .pickerStyle(.segmented)
+
+                        if viewModel.displayMode != "original" && viewModel.snugController.spec.enabled {
+                            Picker(l10n.t("ws.text_size_label"), selection: Binding(
+                                get: { viewModel.snugController.spec.densityPreset },
+                                set: { viewModel.setSnugDensity($0) }
+                            )) {
+                                ForEach(SnugDensityPreset.allCases) { preset in
+                                    Text(l10n.t(preset.labelKey)).tag(preset)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                    }
+                }
+
+                Section {
+                    DisclosureGroup(l10n.t("ws.more_diagnostics"), isExpanded: $showAdvancedControls) {
+                        Toggle(l10n.t("ws.zoom_lock"), isOn: Binding(
+                            get: { zoomLocked },
+                            set: { newValue in
+                                zoomLocked = newValue
+                                triggerSwipeToast(message: l10n.t(newValue ? "ws.zoom_locked" : "ws.zoom_unlocked"))
+                            }
+                        ))
+                        Toggle(l10n.t("ws.toggle_mute_host"), isOn: Binding(
+                            get: { viewModel.muteHostSpeakers },
+                            set: { _ in viewModel.toggleMuteHostSpeakers() }
+                        ))
+                        Toggle(l10n.t("ws.show_round_bezel"), isOn: Binding(
+                            get: { viewModel.remoteBezelMode == .handheldBezel },
+                            set: { viewModel.setRemoteBezelMode($0 ? .handheldBezel : .frameless) }
+                        ))
+                        if viewModel.remoteBezelMode == .frameless {
+                            Toggle(l10n.t("ws.full_bleed_canvas"), isOn: $fullBleedCanvas)
+                        }
+                        Picker(l10n.t("ws.zoom_label"), selection: Binding(
+                            get: { viewModel.videoFitMode },
+                            set: { if $0 != viewModel.videoFitMode { viewModel.toggleVideoFitMode() } }
+                        )) {
+                            Text(l10n.t("fit.short")).tag(VideoFitMode.fit)
+                            Text(l10n.t("fill.short")).tag(VideoFitMode.fill)
+                        }
+                        .pickerStyle(.segmented)
+
+                        remoteTouchPicker()
+
+                        if viewModel.snugController.spec.enabled {
+                            Toggle(l10n.t("snug.follow_rotation"), isOn: Binding(
+                                get: { viewModel.snugController.spec.followRotation },
+                                set: { _ in viewModel.toggleSnugFollowRotation() }
+                            ))
+                            Button(l10n.t("snug.restore_all_now")) {
+                                viewModel.restoreSnugWindowsNow()
+                                showSessionMenu = false
+                            }
+                        }
+                        if viewModel.activeAdaptState.supportsMobileStageFit {
+                            Toggle(l10n.t("ws.stage_fit"), isOn: Binding(
+                                get: { viewModel.activeAdaptState.mobileStageFitActive },
+                                set: { _ in viewModel.toggleMobileStageFit() }
+                            ))
+                        }
+
+                        Button(l10n.t("tab.link_diagnostics")) {
+                            showSessionMenu = false
+                            showDiagSheet = true
+                        }
+                        Button(l10n.t("ws.action_gestures")) {
+                            showSessionMenu = false
+                            showGestureGuide = true
+                        }
+                        Button(l10n.t("remote.longpress_rightclick")) {
+                            viewModel.triggerOrArmRightClick()
+                            showSessionMenu = false
+                        }
+
+                        DisclosureGroup(l10n.t("ws.diagnostics"), isExpanded: $showDiagnosticsSection) {
+                            Text(l10n.t(viewModel.videoStage.labelKey))
+                            if let stats = viewModel.hostVideoStats {
+                                Text(String(format: l10n.t("ws.stats_host"), stats.captureFps, stats.encodeFps, stats.writeFps))
+                                Text(String(format: l10n.t("ws.stats_delay"), stats.encodeMs, stats.queueMs))
+                            }
+                            let media = viewModel.videoTelemetry
+                            Text(String(format: l10n.t("ws.stats_layer"), media.fps, media.queueMs, media.resyncs))
+                            Toggle(l10n.t("ws.toggle_hud"), isOn: $showDebugHUD)
+                            Button(l10n.t("ws.action_keyframe")) {
+                                viewModel.requestKeyframe()
+                                showSessionMenu = false
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    Button(l10n.t("lobby.back_to_devices"), role: .destructive) {
+                        showSessionMenu = false
+                        viewModel.disconnect()
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
+            .navigationTitle(l10n.t("workspace.settings"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        showSessionMenu = false
+                    } label: {
+                        Label(l10n.t("btn.back"), systemImage: "chevron.backward")
+                    }
+                }
+            }
+        }
+        .tint(palette.azure)
+    }
+
+    private func quickTile(
+        _ title: String,
+        symbol: String,
+        active: Bool = false,
+        palette: DingPinMobilePalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 14, weight: .medium))
+                Text(title)
+                    .font(.system(size: 10, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(active ? palette.azure : palette.ink)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background(active ? palette.azureSoft : palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(active ? palette.azure : palette.border, lineWidth: 0.75)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func qualityPresetGrid(palette: DingPinMobilePalette) -> some View {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 84), spacing: 8)],
+            spacing: 8
+        ) {
+            ForEach(StreamQualityPreset.allCases) { preset in
+                let selected = viewModel.streamQualityPreset == preset
+                Button {
+                    viewModel.selectStreamQuality(preset)
+                } label: {
+                    Text(preset.shortLabel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(selected ? palette.azure : palette.ink)
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .background(
+                            selected ? palette.azureSoft : palette.surface,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(selected ? palette.azure : palette.border, lineWidth: 0.75)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func legacySessionControlSheet(palette: DingPinMobilePalette) -> some View {
         NavigationStack {
             Form {
                 Section(l10n.t("ws.quality_header")) {

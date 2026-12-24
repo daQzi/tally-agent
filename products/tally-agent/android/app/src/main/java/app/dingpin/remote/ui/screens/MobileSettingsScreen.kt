@@ -45,6 +45,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -101,9 +102,6 @@ import ren.onekb.openuu.tr
 
 private enum class SettingsRoute {
     ROOT,
-    CONNECTION,
-    CONTROLS,
-    BEZEL,
     APPEARANCE,
     LANGUAGE,
     ABOUT
@@ -193,35 +191,6 @@ fun MobileSettingsScreen(
 ) {
     val colors = LocalDingPinColors.current
     val quality by viewModel.streamQualityPreset.collectAsState()
-    val highRefreshEnabled by viewModel.highRefreshEnabled.collectAsState()
-    val videoFit by viewModel.videoFitMode.collectAsState()
-    val touchMode by viewModel.touchMode.collectAsState()
-    val tailscaleReady by viewModel.tailscaleReady.collectAsState()
-    val virtualDisplayEnabled by viewModel.virtualDisplayEnabled.collectAsState()
-    val dedicatedAvailable by viewModel.supportsVirtualDisplay.collectAsState()
-    val layoutSpec by viewModel.snugSpec.collectAsState()
-    val layoutControl by viewModel.allowControl.collectAsState()
-    var showLayouts by remember { mutableStateOf(false) }
-    val layout = if (!layoutSpec.enabled) "original" else if (dedicatedAvailable && virtualDisplayEnabled) "dedicated" else "fit"
-    if (showLayouts && isConnected && layoutControl) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showLayouts = false },
-            title = { Text(tr("settings.layout")) },
-            text = {
-                Column {
-                    val options = if (dedicatedAvailable) listOf("dedicated", "fit", "original") else listOf("fit", "original")
-                    options.forEach { mode ->
-                        androidx.compose.material3.TextButton(onClick = {
-                            viewModel.setDisplayMode(mode)
-                            showLayouts = false
-                        }) { Text(tr("settings.$mode")) }
-                    }
-                }
-            },
-            confirmButton = {}
-        )
-    }
-    val remoteBezelMode by viewModel.remoteBezelMode.collectAsState()
     val autoReconnect by viewModel.autoReconnectLastMac.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
     val appLanguage by viewModel.appLanguage.collectAsState()
@@ -238,6 +207,25 @@ fun MobileSettingsScreen(
     var route by rememberSaveable { mutableStateOf(SettingsRoute.ROOT) }
     var showDiagSheet by rememberSaveable { mutableStateOf(false) }
     var showOperations by remember { mutableStateOf(false) }
+    var showQualityTiers by remember { mutableStateOf(false) }
+
+    if (showQualityTiers) {
+        AlertDialog(
+            onDismissRequest = { showQualityTiers = false },
+            title = { Text(tr("ws.quality_header")) },
+            text = {
+                Column {
+                    StreamQualityPreset.compactCases.forEach { preset ->
+                        TextButton(onClick = {
+                            viewModel.selectQuality(preset)
+                            showQualityTiers = false
+                        }) { Text(preset.compactLabel) }
+                    }
+                }
+            },
+            confirmButton = {}
+        )
+    }
 
     val themeLabel = when (themeMode) {
         DingPinThemeMode.AUTO -> tr("theme.system")
@@ -282,32 +270,20 @@ fun MobileSettingsScreen(
                     )
                 }
 
-                // Group 1: Remote Experience (streamlined: frameless default, no bezel or offline clutter)
+                // Group 1: Default quality only; session controls live inside the session.
                 SettingsSectionGroup(
-                    title = tr("settings.group_remote"),
+                    title = tr("ws.quality_header"),
                     colors = colors
                 ) {
                     SettingsNavigationRow(
                         icon = Icons.Rounded.Tune,
                         iconTint = colors.ink,
                         iconBg = Color.Transparent,
-                        title = tr("workspace.display_controls"),
-                        value = quality.shortLabel,
+                        title = tr("ws.quality_header"),
+                        value = quality.compactLabel,
                         colors = colors,
-                        onClick = { route = SettingsRoute.CONTROLS }
+                        onClick = { showQualityTiers = true }
                     )
-                    if (isConnected && layoutControl) {
-                        SettingsRowDivider(colors)
-                        SettingsNavigationRow(
-                            icon = Icons.Rounded.DesktopMac,
-                            iconTint = colors.ink,
-                            iconBg = Color.Transparent,
-                            title = tr("settings.layout"),
-                            value = tr("settings.$layout"),
-                            colors = colors,
-                            onClick = { showLayouts = true }
-                        )
-                    }
                 }
 
                 // Group 2: General
@@ -344,106 +320,6 @@ fun MobileSettingsScreen(
                         colors = colors,
                         onClick = { route = SettingsRoute.ABOUT }
                     )
-                }
-            }
-        }
-
-        SettingsRoute.CONNECTION -> {
-            SettingsSubPageContainer(
-                title = diagnosticDevice?.displayAlias ?: tr("connection.mode"),
-                colors = colors,
-                onBack = { route = SettingsRoute.ROOT }
-            ) {
-                diagnosticDevice?.let { device ->
-                    ConnectionModePicker(device.connectionMode) { viewModel.changeConnectionMode(device, it) }
-                    if (device.connectionMode == ConnectionMode.TAILSCALE) {
-                        var address by rememberSaveable(device.id, device.tailscaleAddress) {
-                            mutableStateOf(device.tailscaleAddress)
-                        }
-                        OutlinedTextField(address, { address = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                            label = { Text(tr("connection.tailscale_address")) })
-                        if (!tailscaleReady) Text(tr("connection.tailscale_enable_phone"), color = colors.muted)
-                        Button(enabled = address != device.tailscaleAddress, onClick = {
-                            viewModel.changeConnectionMode(device, ConnectionMode.TAILSCALE, address)
-                        }) { Text(tr("btn.save")) }
-                    } else if (!device.dingPinAvailable) {
-                        Text(tr("connection.dingpin_enable_computer"), color = colors.muted)
-                    }
-                }
-            }
-        }
-
-        SettingsRoute.CONTROLS -> {
-            SettingsSubPageContainer(
-                title = tr("workspace.display_controls"),
-                colors = colors,
-                onBack = { route = SettingsRoute.ROOT }
-            ) {
-                SettingsSectionGroup(title = tr("ws.quality_header"), colors = colors) {
-                    StreamQualityPreset.entries.forEachIndexed { index, preset ->
-                        if (index > 0) SettingsRowDivider(colors)
-                        SettingsCheckOptionRow(preset.shortLabel, null, preset == quality, colors) {
-                            viewModel.selectQuality(preset)
-                        }
-                    }
-                    SettingsRowDivider(colors)
-                    SettingsToggleRow(
-                        icon = Icons.Rounded.Bolt,
-                        iconTint = colors.emerald,
-                        iconBg = colors.emeraldSoft,
-                        title = tr("ws.high_refresh_title"),
-                        subtitle = tr("ws.high_refresh_desc"),
-                        checked = highRefreshEnabled,
-                        colors = colors,
-                        onCheckedChange = viewModel::setHighRefreshEnabled
-                    )
-                }
-                SettingsSectionGroup(title = tr("ws.zoom_label"), colors = colors) {
-                    VideoFitMode.entries.forEachIndexed { index, mode ->
-                        if (index > 0) SettingsRowDivider(colors)
-                        SettingsCheckOptionRow(mode.label, null, mode == videoFit, colors) {
-                            if (mode != videoFit) viewModel.toggleVideoFitMode()
-                        }
-                    }
-                }
-                SettingsSectionGroup(title = tr("workspace.gestures"), colors = colors) {
-                    TouchMode.entries.forEachIndexed { index, mode ->
-                        if (index > 0) SettingsRowDivider(colors)
-                        SettingsCheckOptionRow(mode.label, null, mode == touchMode, colors) { viewModel.setTouchMode(mode) }
-                    }
-                }
-            }
-        }
-
-        SettingsRoute.BEZEL -> {
-            SettingsSubPageContainer(
-                title = tr("ws.display_frame_title"),
-                colors = colors,
-                onBack = { route = SettingsRoute.ROOT }
-            ) {
-                SettingsSectionGroup(title = null, colors = colors) {
-                    val modes = listOf(
-                        Triple(
-                            RemoteBezelMode.HANDHELD_BEZEL,
-                            tr("ws.bezel_mode_handheld"),
-                            tr("ws.display_frame_sub")
-                        ),
-                        Triple(
-                            RemoteBezelMode.FRAMELESS,
-                            tr("ws.bezel_mode_frameless"),
-                            tr("ws.bezel_frameless_desc")
-                        )
-                    )
-                    modes.forEachIndexed { index, (mode, title, desc) ->
-                        if (index > 0) SettingsRowDivider(colors)
-                        SettingsCheckOptionRow(
-                            title = title,
-                            subtitle = desc,
-                            selected = remoteBezelMode == mode,
-                            colors = colors,
-                            onClick = { viewModel.setRemoteBezelMode(mode) }
-                        )
-                    }
                 }
             }
         }

@@ -29,6 +29,7 @@ import ren.onekb.openuu.RemoteAppSummary
 import ren.onekb.openuu.preferredWindow
 import ren.onekb.openuu.RemoteWindowTarget
 import ren.onekb.openuu.StreamQualityPreset
+import ren.onekb.openuu.RemoteBezelMode
 import ren.onekb.openuu.WindowTopologyItem
 
 class RemoteFeaturesUnitTest {
@@ -698,6 +699,24 @@ class RemoteFeaturesUnitTest {
         val relayMid = StreamQualityPreset.STABLE.resolveForLink(midRelay, highRefreshEnabled = false)
         assertEquals(60, relayMid.maxFps)
         assertEquals(5500, relayMid.maxBitrateKbps)
+    }
+
+    @Test
+    fun compactQualityTiersKeepAdvancedPresetsAndDefaultToFrameless() {
+        assertEquals(
+            listOf(StreamQualityPreset.STABLE, StreamQualityPreset.SMOOTH, StreamQualityPreset.LOW),
+            StreamQualityPreset.compactCases
+        )
+        assertEquals(StreamQualityPreset.STABLE, StreamQualityPreset.AUTO.compactTier)
+        assertEquals(StreamQualityPreset.STABLE, StreamQualityPreset.HIGH.compactTier)
+        assertEquals(StreamQualityPreset.STABLE, StreamQualityPreset.LOCKED.compactTier)
+        assertEquals(StreamQualityPreset.STABLE, StreamQualityPreset.BALANCED.compactTier)
+        assertEquals(StreamQualityPreset.SMOOTH, StreamQualityPreset.SMOOTH.compactTier)
+        assertEquals(StreamQualityPreset.LOW, StreamQualityPreset.LOW.compactTier)
+
+        assertEquals(RemoteBezelMode.FRAMELESS, RemoteBezelMode.fromPref(null))
+        assertEquals(RemoteBezelMode.FRAMELESS, RemoteBezelMode.fromPref("frameless"))
+        assertEquals(RemoteBezelMode.HANDHELD_BEZEL, RemoteBezelMode.fromPref("handheld_bezel"))
     }
 
     private fun remoteWindow(id: Int, bundleId: String, parentId: Int = 0) = WindowTopologyItem(
