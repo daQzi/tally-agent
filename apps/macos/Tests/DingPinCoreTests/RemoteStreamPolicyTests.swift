@@ -5,6 +5,37 @@ import Testing
 
 @Suite("Remote Stream Policy & Hysteresis")
 struct RemoteStreamPolicyTests {
+    @Test("A stuck popover encoder cannot block the next window layout or publish late frames")
+    func retiredCaptureDoesNotBlockLayout() {
+        let encoder = DispatchQueue(label: "test.popover.encoder")
+        let unblock = DispatchSemaphore(value: 0)
+        let cleaned = DispatchSemaphore(value: 0)
+        let returned = DispatchSemaphore(value: 0)
+        encoder.async { _ = unblock.wait(timeout: .now() + 5) }
+
+        var old = RemoteCaptureState()
+        #expect(old.activate() == true)
+        old.retire()
+        DispatchQueue.global().async { [old] in
+            old.finishEncoding(on: encoder) { cleaned.signal() }
+            returned.signal()
+        }
+        let ready = returned.wait(timeout: .now() + 1)
+        #expect(ready == .success)
+        #expect(cleaned.wait(timeout: .now()) == .timedOut)
+        #expect(old.markSent() == false)
+        unblock.signal()
+        #expect(cleaned.wait(timeout: .now() + 2) == .success)
+    }
+
+    @Test("A reusable capture drains the previous encoder before starting again")
+    func reusableCaptureWaitsForCleanup() {
+        let encoder = DispatchQueue(label: "test.window.encoder")
+        let cleaned = DispatchSemaphore(value: 0)
+        RemoteCaptureState().finishEncoding(on: encoder) { cleaned.signal() }
+        #expect(cleaned.wait(timeout: .now()) == .success)
+    }
+
     @Test("Explicit 60 fps requests respect the preset cap and preserve automatic defaults")
     func mobileCaptureTargets() {
         #expect(StreamQualityMode.high.targetFPS(requestedFPS: 60) == 60)

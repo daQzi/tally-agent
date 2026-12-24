@@ -32,6 +32,37 @@ import Testing
     }
 }
 
+@Test func phoneLayoutCanBeReappliedAfterDesktopAndReconnect() throws {
+    var sequence = WindowLayoutSequence()
+    sequence.focus(123)
+    func request(_ revision: Int, mode: String) throws -> WindowLayoutRequest {
+        var raw: [String: Any] = [
+            "protocolVersion": 1, "windowId": 123, "action": "set", "requestId": "switch-\(revision)",
+            "layoutSessionId": sequence.session, "targetEpoch": sequence.epoch,
+            "clientRevision": revision, "mode": mode, "maximize": false
+        ]
+        if mode == "dedicated" {
+            raw["viewport"] = ["canvasWidthPt": 390, "canvasHeightPt": 780, "devicePixelRatio": 3, "deviceKind": "phone"]
+        }
+        return try JSONDecoder().decode(WindowLayoutRequest.self, from: JSONSerialization.data(withJSONObject: raw))
+    }
+    func accept(_ request: WindowLayoutRequest) -> WindowLayoutSequence.Decision {
+        sequence.accept(request, allowed: true)
+    }
+    let desktop = try request(2, mode: "original")
+    let retry = try request(3, mode: "dedicated")
+    #expect(try accept(request(1, mode: "dedicated")) == .apply)
+    #expect(accept(desktop) == .apply)
+    #expect(accept(retry) == .apply)
+    #expect(accept(desktop) == .reject("superseded"))
+    #expect(accept(retry) == .replay)
+
+    sequence = WindowLayoutSequence()
+    sequence.focus(123)
+    #expect(accept(retry) == .reject("stale_target"))
+    #expect(try accept(request(1, mode: "dedicated")) == .apply)
+}
+
 @Test @MainActor func desktopReturnRetriesOnlyUntilVerified() async {
     let desktop = CGSize(width: 1470, height: 859)
     let mobile = CGSize(width: 720, height: 1280)

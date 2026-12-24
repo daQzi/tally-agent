@@ -1,4 +1,5 @@
 import CoreGraphics
+import Dispatch
 import Foundation
 
 /// Only raw frames are interchangeable. Once encoded, every reference frame must stay in order.
@@ -67,6 +68,16 @@ public struct RemoteCaptureState: Sendable {
     }
 
     public mutating func retire() { retired = true }
+
+    /// A retired engine cannot publish or be reused. Keep cleanup behind any in-flight
+    /// VideoToolbox work without making the layout switch wait for that work to return.
+    public func finishEncoding(on queue: DispatchQueue, cleanup: @escaping @Sendable () -> Void) {
+        if retired {
+            queue.async(execute: cleanup)
+        } else {
+            queue.sync(execute: cleanup)
+        }
+    }
 }
 
 public enum RemotePointerGeometry {

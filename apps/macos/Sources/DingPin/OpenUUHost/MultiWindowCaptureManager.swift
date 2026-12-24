@@ -1984,10 +1984,10 @@ final class MultiWindowCaptureManager {
         let currentIDs = Set(appWindows.map(\.windowID))
         let trackedIDs = Set(engines.keys).subtracting([Self.fullDesktopWindowID])
 
-        // 1. Stop engines for closed windows
+        // A closed popup must not hold the sync pass while ScreenCaptureKit stops it.
         for id in trackedIDs.subtracting(currentIDs) {
             if let engine = removeEngine(id) {
-                await engine.stopCapture()
+                releaseRetired(engine, id: id)
             }
             popoverEngines.remove(id)
             windowIconStates.removeValue(forKey: id)

@@ -1138,7 +1138,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func requestKeyframeOnQueue(urgent: Bool = false) {
-        guard !remoteEncodingPaused, (stream != nil || sharedStreamToken != nil) else { return }
+        guard canPublish, !remoteEncodingPaused, (stream != nil || sharedStreamToken != nil) else { return }
         if coalesceKeyframes && !urgent && !((networkTier == .wanDirect || networkTier == .tailscale) && forceNextKeyframe) {
             let wait = keyframePolicy.wait(at: ProcessInfo.processInfo.systemUptime, rttMs: linkRTTMs)
             if wait > 0 {
@@ -1212,7 +1212,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.stream = nil
             try? await stream.stopCapture()
         }
-        captureQueue.sync {
+        let state = lifecycleLock.withLock { lifecycle }
+        state.finishEncoding(on: captureQueue) {
             self.clearWANTimers()
             self.rateUpdate?.cancel()
             self.rateUpdate = nil
@@ -1374,6 +1375,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func encodeCapturedSampleBuffer(_ sampleBuffer: CMSampleBuffer, ignoreIdleStatus: Bool) {
+        guard !lifecycleLock.withLock({ lifecycle.retired }) else { return }
         if remoteEncodingPaused {
             if CMSampleBufferGetImageBuffer(sampleBuffer) != nil { latestPausedSample = sampleBuffer }
             return
