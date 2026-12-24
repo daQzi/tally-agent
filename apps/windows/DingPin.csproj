@@ -13,9 +13,9 @@
     <AssemblyName>Tally</AssemblyName>
     <Product>Tally Agent</Product>
     <Company>Tally</Company>
-    <Version>0.1.0</Version>
-    <FileVersion>0.1.0.20001</FileVersion>
-    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <Version>0.1.1</Version>
+    <FileVersion>0.1.1.20002</FileVersion>
+    <AssemblyVersion>0.1.1.0</AssemblyVersion>
     <ApplicationIcon>Resources\DingPin.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>

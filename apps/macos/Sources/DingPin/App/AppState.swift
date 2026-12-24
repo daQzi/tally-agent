@@ -965,8 +965,8 @@ public final class AppState {
 
     public func copyPowerBenchmarkReport() -> String {
         let snap = MemoryAndPowerSnapshot.sampleCurrentProcess()
-        let appVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-        let buildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "20001"
+        let appVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.1"
+        let buildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "20002"
         let osVer = ProcessInfo.processInfo.operatingSystemVersionString
         let report = """
         Tally Agent \(appVer) (\(buildVer)) 功耗与内存基准报告
