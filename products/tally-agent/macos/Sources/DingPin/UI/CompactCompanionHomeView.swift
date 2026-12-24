@@ -8,7 +8,7 @@ import TallySharedUI
 struct CompactCompanionHomeView: View {
     @Bindable var appState: AppState
     let onOpenSettings: () -> Void
-    let onOpenFullWorkbench: () -> Void
+    let onOpenAgentDetail: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var controller: CompanionController?
@@ -134,7 +134,7 @@ struct CompactCompanionHomeView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(paper.secondary)
                 Spacer()
-                Button(action: onOpenFullWorkbench) {
+                Button(action: onOpenAgentDetail) {
                     Text(pendingSessions.isEmpty
                          ? "\(L10n.tr("agent.compact.all_sessions", default: "全部会话")) ›"
                          : "\(L10n.format("agent.compact.all_pending", default: "全部 %d 条", pendingSessions.count)) ›")
@@ -147,7 +147,7 @@ struct CompactCompanionHomeView: View {
             if let session = pendingSessions.first {
                 decisionCard(session, counter: "1 / \(pendingSessions.count)")
             } else {
-                Button(action: onOpenFullWorkbench) {
+                Button(action: onOpenAgentDetail) {
                     HStack(spacing: 7) {
                         Circle()
                             .fill(runningCount > 0 ? paper.chipSageInk : paper.tertiary)

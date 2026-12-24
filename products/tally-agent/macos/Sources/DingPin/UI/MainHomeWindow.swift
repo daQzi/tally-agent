@@ -131,6 +131,7 @@ final class MainHomeUIState {
     var selectedSection: MainHomeSection = .bots
     var selectedSettingsSection: SettingsSection = .general
     var isFullWorkbench = false
+    var showsAgentDetail = false
 }
 
 private struct MainHomeRootView: View {
@@ -278,7 +279,15 @@ private struct MainHomeRootView: View {
                 SettingsRootView(
                     appState: appState,
                     selectedSection: $uiState.selectedSettingsSection,
-                    onBack: { uiState.selectedSection = .bots }
+                    onBack: {
+                        uiState.selectedSection = .bots
+                        uiState.showsAgentDetail = false
+                    }
+                )
+            } else if uiState.showsAgentDetail {
+                CompactAgentDetailView(
+                    appState: appState,
+                    onBack: { uiState.showsAgentDetail = false }
                 )
             } else {
                 CompactCompanionHomeView(
@@ -287,7 +296,7 @@ private struct MainHomeRootView: View {
                         uiState.selectedSettingsSection = .general
                         uiState.selectedSection = .settings
                     },
-                    onOpenFullWorkbench: { onSetFullWorkbench(true) }
+                    onOpenAgentDetail: { uiState.showsAgentDetail = true }
                 )
             }
         }
