@@ -139,7 +139,7 @@ struct StudioTopPillView: View {
 
     private func idleOrAgentPillContent(size: CGSize) -> some View {
         let compact = size.width < 96 || effectiveEdge.isVerticalSide
-        return HStack(spacing: compact ? 4 : 7) {
+        return HStack(spacing: effectiveEdge.isVerticalSide ? 2 : (compact ? 4 : 7)) {
             Circle()
                 .fill(
                     unreadCount > 0
@@ -185,7 +185,7 @@ struct StudioTopPillView: View {
                 }
             }
         }
-        .padding(.horizontal, compact ? 6 : 10)
+        .padding(.horizontal, effectiveEdge.isVerticalSide ? 0 : (compact ? 6 : 10))
     }
 
     private var hoverStatusBar: some View {
