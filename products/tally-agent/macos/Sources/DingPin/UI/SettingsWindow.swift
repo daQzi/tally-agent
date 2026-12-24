@@ -74,6 +74,11 @@ struct SettingsRootView: View {
         .onAppear {
             showingSubpage = selectedSection != .general
         }
+        .onChange(of: selectedSection) { _, newValue in
+            if newValue != .general {
+                showingSubpage = true
+            }
+        }
     }
 
     private var compactHeader: some View {
