@@ -121,7 +121,7 @@ struct StudioTopPillView: View {
         .shadow(color: .black.opacity(isTuckedVisual ? 0.14 : 0.28), radius: isTuckedVisual ? 3 : 8, y: 2)
         .opacity(isFloatingIdle ? 0.78 : 1)
         .contentShape(shape)
-        .background(
+        .overlay(
             StudioWindowDragArea(
                 onChanged: onHeaderDragChanged,
                 onEnded: onHeaderDragEnded,
