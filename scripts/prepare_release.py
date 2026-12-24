@@ -22,7 +22,7 @@ from release_update_metadata import load_minimum_versions, version_key, write_io
 from sparkle_ed25519 import load_seed, sign_bytes, verify_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = os.environ.get('TALLY_RELEASES_BASE_URL', 'https://github.com/daQzi/tally/releases/download/').rstrip('/') + '/'
+BASE = os.environ.get('TALLY_RELEASES_BASE_URL', 'https://github.com/daQzi/tally-agent/releases/download/').rstrip('/') + '/'
 SPARKLE = 'http://www.andymatuschak.org/xml-namespaces/sparkle'
 
 
@@ -81,7 +81,7 @@ def main():
 
 
 def prepare(args):
-    plist = plistlib.loads((ROOT / 'products/tally-agent/macos/Resources/Info.plist').read_bytes())
+    plist = plistlib.loads((ROOT / 'apps/macos/Resources/Info.plist').read_bytes())
     version = plist['CFBundleShortVersionString']
     tag = f'v{version}'
     prefix = f'Tally-Agent-{tag}-'

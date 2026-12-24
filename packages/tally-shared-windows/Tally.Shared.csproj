@@ -17,9 +17,5 @@
 
   <ItemGroup>
     <Resource Include="Resources\Tally.png" />
-    <Content Include="Resources\Strings\*.json">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </Content>
   </ItemGroup>
 </Project>

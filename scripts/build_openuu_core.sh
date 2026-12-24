@@ -129,7 +129,7 @@ if [ "$BUILD_ANDROID" = true ]; then
     exit 1
   fi
 
-  JNI_DST="$ROOT_DIR/products/tally-agent/android/app/src/main/jniLibs-static/arm64-v8a"
+  JNI_DST="$ROOT_DIR/apps/android/app/src/main/jniLibs-static/arm64-v8a"
   mkdir -p "$JNI_DST"
   cp "$SRC_LIB" "$JNI_DST/libopenuu_core.a"
   ls -lh "$JNI_DST/libopenuu_core.a"
@@ -142,7 +142,7 @@ if [ "$BUILD_IOS_DEVICE" = true ] || [ "$BUILD_IOS_SIM" = true ]; then
     exit 1
   fi
   echo "==> Building transport core for iOS -> DingPinTransport.xcframework..."
-  XC_DIR="$ROOT_DIR/products/tally-agent/ios/Frameworks"
+  XC_DIR="$ROOT_DIR/apps/ios/Frameworks"
   XC_OUT="$XC_DIR/DingPinTransport.xcframework"
   mkdir -p "$XC_DIR"
   rm -rf "$XC_OUT"
@@ -167,7 +167,7 @@ fi
 
 if [ "$BUILD_WINDOWS" = true ]; then
   echo "==> Building transport core dynamic library -> dingpin_transport.dll..."
-  WIN_OUT_DIR="$ROOT_DIR/products/tally-agent/windows/native/out"
+  WIN_OUT_DIR="$ROOT_DIR/apps/windows/native/out"
   mkdir -p "$WIN_OUT_DIR"
   WIN_TARGET="${WINDOWS_RUST_TARGET:-}"
   if [ -n "$WIN_TARGET" ]; then

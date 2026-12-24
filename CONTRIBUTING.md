@@ -9,17 +9,16 @@ Thank you for your interest in contributing to **Tally**!
 - **macOS host**: macOS 15.2+ with Swift 6 / Xcode or CommandLineTools
 - **Windows host**: Windows x64, .NET 8 SDK, Visual Studio C++ build tools
 - **Android client**: JDK 17, Android SDK 35, NDK `28.2.13676358`, CMake `3.22.1`
-- **iOS client**: Xcode + Swift 6 (`python3 products/tally-agent/ios/generate_xcodeproj.py`)
+- **iOS client**: Xcode + Swift 6 (`python3 apps/ios/generate_xcodeproj.py`)
 
 ## Workspace Structure
 
 - `packages/tally-shared-apple/` — Shared Apple SwiftPM package (`TallySharedCore` + `TallySharedUI`)
 - `packages/tally-shared-windows/` — Shared Windows .NET 8 WPF library (`Tally.Shared.csproj`)
-- `products/tally-agent/` — **Tally Agent** (`macos/`, `windows/`, `android/`, `ios/`)
-- `products/tally-meeting/` — **Tally Meeting** (`macos/`, `windows/`, free standalone PC apps)
+- `apps/` — **Tally Agent** (`macos/`, `windows/`, `android/`, `ios/`)
 - `server/coord/` — Optional self-hosted coordination & blind-push service (FastAPI)
 - `shared/` — Cross-platform single source of truth (`i18n/`, `brand/`, `protocol/`, `network/`, `release/`)
-- `tests/WindowsListen/` — Windows transcription & summary replay tests
+- `tests/WindowsRemote/` — Windows video pacing and layout replay tests
 - `third_party/openuu/` — Rust QUIC / Iroh / WebRTC transport engine
 
 ## Before Opening a Pull Request
@@ -36,11 +35,10 @@ Thank you for your interest in contributing to **Tally**!
    ```
 3. **Run component tests for the area you modified:**
    - Coordinator: `python3 -m unittest discover -s server/coord -p 'test_*.py' -v`
-   - macOS Tally Agent: `cd products/tally-agent/macos && ./Scripts/run_tests.sh`
-   - macOS Tally Meeting: `cd products/tally-meeting/macos && ./Scripts/run_tests.sh`
-   - iOS replay: `./products/tally-agent/ios/scripts/test_video_startup.sh`
-   - Android unit tests: `cd products/tally-agent/android && ./gradlew :app:testDebugUnitTest --no-daemon`
-   - Windows listen replay: `dotnet run --project tests/WindowsListen/WindowsListen.csproj`
+   - macOS Tally Agent: `cd apps/macos && ./Scripts/run_tests.sh`
+   - iOS replay: `./apps/ios/scripts/test_video_startup.sh`
+   - Android unit tests: `cd apps/android && ./gradlew :app:testDebugUnitTest --no-daemon`
+   - Windows remote replay: `dotnet run --project tests/WindowsRemote/WindowsRemote.csproj`
 
 ## License
 

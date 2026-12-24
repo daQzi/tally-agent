@@ -530,7 +530,7 @@ mod tests {
             "tag_name": "v1.0.0",
             "name": "Tally v1.0.0",
             "body": "### 新增\n- 支持一键无感更新",
-            "html_url": "https://github.com/daQzi/tally/releases/tag/v1.0.0",
+            "html_url": "https://github.com/daQzi/tally-agent/releases/tag/v1.0.0",
             "published_at": "2026-12-06T08:00:00Z",
             "draft": false,
             "prerelease": false,
@@ -538,23 +538,23 @@ mod tests {
                 {
                     "name": "Tally-v1.0.0-macOS-arm64.dmg",
                     "size": 24117248,
-                    "browser_download_url": "https://github.com/daQzi/tally/releases/download/v1.0.0/Tally-v1.0.0-macOS-arm64.dmg",
+                    "browser_download_url": "https://github.com/daQzi/tally-agent/releases/download/v1.0.0/Tally-v1.0.0-macOS-arm64.dmg",
                     "digest": "sha256:abcdef0123456789"
                 },
                 {
                     "name": "Tally-v1.0.0-Windows-x64.zip",
                     "size": 68157440,
-                    "browser_download_url": "https://github.com/daQzi/tally/releases/download/v1.0.0/Tally-v1.0.0-Windows-x64.zip"
+                    "browser_download_url": "https://github.com/daQzi/tally-agent/releases/download/v1.0.0/Tally-v1.0.0-Windows-x64.zip"
                 },
                 {
                     "name": "Tally-v1.0.0-Android-arm64.apk",
                     "size": 19922944,
-                    "browser_download_url": "https://github.com/daQzi/tally/releases/download/v1.0.0/Tally-v1.0.0-Android-arm64.apk"
+                    "browser_download_url": "https://github.com/daQzi/tally-agent/releases/download/v1.0.0/Tally-v1.0.0-Android-arm64.apk"
                 },
                 {
                     "name": "Tally-v1.0.0-iOS-unsigned.ipa",
                     "size": 14680064,
-                    "browser_download_url": "https://github.com/daQzi/tally/releases/download/v1.0.0/Tally-v1.0.0-iOS-unsigned.ipa"
+                    "browser_download_url": "https://github.com/daQzi/tally-agent/releases/download/v1.0.0/Tally-v1.0.0-iOS-unsigned.ipa"
                 }
             ]
         }"####;

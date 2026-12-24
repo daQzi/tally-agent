@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Single-source endpoint resolver, Meeting bundle generator, and repo hygiene gate."""
+"""Single-source endpoint resolver, and repo hygiene gate."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import plistlib
@@ -17,17 +18,17 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 NETWORK_DIR = ROOT_DIR / "shared" / "network"
 DEFAULT_ENDPOINTS_PATH = NETWORK_DIR / "default_endpoints.json"
 LOCAL_ENDPOINTS_PATH = NETWORK_DIR / "default_endpoints.local.json"
-MACOS_AGENT_INFO_PLIST = ROOT_DIR / "products" / "tally-agent" / "macos" / "Resources" / "Info.plist"
+MACOS_AGENT_INFO_PLIST = ROOT_DIR / "apps" / "macos" / "Resources" / "Info.plist"
 
-FORBIDDEN_PROD_LITERALS = (
-    "61.184.23.186",
-    "1kb.ren",
-    "api.code1024.cc",
-)
+BLOCKED_HOST_HASHES = {
+    "416cf8894bdd5626b6f01cba874fa4b43b89dbf6b8008156cb4ddec08d810f1f",
+    "7a2a7c9bfa1a96ceabed2a493a32689655de8e461f29a18ceac5231dd2f37d79",
+    "182dc19d98e248ba977fd212c2922c73be3cc119b5a1ee75b35d12626ecffe7f",
+}
 
 SCAN_ROOTS = (
     "packages",
-    "products",
+    "apps",
     "shared",
     "third_party/openuu/crates/openuu-core/src",
     "server/coord",
@@ -305,7 +306,7 @@ def check_repo(repo_root: Path = ROOT_DIR) -> list[str]:
             except ValueError as exc:
                 errors.append(f"Invalid releases.{rel_key}: {exc}")
 
-        plist_path = repo_root / "products" / "tally-agent" / "macos" / "Resources" / "Info.plist"
+        plist_path = repo_root / "apps" / "macos" / "Resources" / "Info.plist"
         if plist_path.is_file():
             plist_data = plistlib.loads(plist_path.read_bytes())
             su_feed = str(plist_data.get("SUFeedURL", "")).strip()
@@ -349,50 +350,22 @@ def check_repo(repo_root: Path = ROOT_DIR) -> list[str]:
                 if fpath.suffix == ".rs":
                     content = _strip_rust_test_module(content)
                 rel_path = fpath.relative_to(repo_root)
-                for literal in FORBIDDEN_PROD_LITERALS:
-                    if literal in content:
-                        errors.append(f"Forbidden hardcoded literal {literal!r} found in {rel_path}")
+                for literal in set(re.findall(r"[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+", content)):
+                    parts = literal.lower().split(".")
+                    if any(hashlib.sha256(".".join(parts[i:]).encode()).hexdigest() in BLOCKED_HOST_HASHES
+                           for i in range(len(parts) - 1)):
+                        errors.append(f"Forbidden hardcoded literal found in {rel_path}")
 
     return errors
-
-
-def emit_meeting_bundle(
-    out_dir: Path,
-    repo_root: Path = ROOT_DIR,
-    environ: dict[str, str] | None = None,
-) -> Path:
-    cfg, ca_path = resolve_endpoints(repo_root=repo_root, environ=environ)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    # Strip Agent-only coord_url, relay_url, and relay_auth_token from Tally Meeting bundles.
-    meeting_pinned = [origin for origin in cfg["pinned_ca_origins"] if origin == cfg["cloud_url"]] if cfg["cloud_url"] else []
-    meeting_payload = {
-        "cloud_url": cfg["cloud_url"],
-        "cloud_entitlement_pubkey": cfg["cloud_entitlement_pubkey"],
-        "pinned_ca_origins": meeting_pinned,
-        "releases": cfg["releases"],
-    }
-    json_path = out_dir / "cloud_endpoints.json"
-    json_path.write_text(json.dumps(meeting_payload, indent=2) + "\n", encoding="utf-8")
-
-    ca_dst = out_dir / "custom-ca.pem"
-    if ca_path is not None:
-        pem_text = ca_path.read_text(encoding="utf-8")
-        if "-----BEGIN CERTIFICATE-----" not in pem_text:
-            raise ValueError(f"Custom CA file does not contain a PEM certificate: {ca_path}")
-        ca_dst.write_text(pem_text, encoding="utf-8")
-    elif ca_dst.exists():
-        ca_dst.unlink()
-    return json_path
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Verify open-source endpoint defaults and repo hygiene")
-    parser.add_argument("--emit-meeting-bundle", type=Path, metavar="OUT_DIR", help="Emit minimal cloud_endpoints.json and optional custom-ca.pem for Tally Meeting")
     parser.add_argument("--print-resolved", action="store_true", help="Print resolved endpoints JSON (redacting relay token)")
     args = parser.parse_args(argv)
 
-    if not (args.check or args.emit_meeting_bundle or args.print_resolved):
+    if not (args.check or args.print_resolved):
         args.check = True
 
     if args.check:
@@ -402,10 +375,6 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"ERROR: {err}", file=sys.stderr)
             return 1
         print("OK: endpoint defaults and repo hygiene passed.")
-
-    if args.emit_meeting_bundle is not None:
-        out_json = emit_meeting_bundle(args.emit_meeting_bundle, ROOT_DIR)
-        print(f"OK: wrote {out_json}")
 
     if args.print_resolved:
         cfg, ca_path = resolve_endpoints(ROOT_DIR)

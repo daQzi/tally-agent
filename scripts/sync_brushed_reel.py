@@ -122,8 +122,8 @@ def main() -> int:
     spec = json.loads(TOKENS.read_text(encoding="utf-8"))
     targets = {
         "packages/tally-shared-apple/Sources/TallySharedUI/BrushedReelTokens.swift": "swift",
-        "products/tally-agent/ios/Sources/Core/BrushedReelTokens.swift": "swift",
-        "products/tally-agent/android/app/src/main/java/app/dingpin/remote/ui/theme/BrushedReelTokens.kt": "kt",
+        "apps/ios/Sources/Core/BrushedReelTokens.swift": "swift",
+        "apps/android/app/src/main/java/app/dingpin/remote/ui/theme/BrushedReelTokens.kt": "kt",
         "packages/tally-shared-windows/Services/BrushedReelTokens.cs": "cs",
     }
     stale = []

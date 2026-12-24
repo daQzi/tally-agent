@@ -6,8 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../products/tally-agent/windows/Services/RemoteVideoPolicy.cs" Link="RemoteVideoPolicy.cs" />
-    <Compile Include="../../products/tally-agent/windows/Services/Viewport/LayoutSequence.cs" Link="LayoutSequence.cs" />
+    <Compile Include="../../apps/windows/Services/RemoteVideoPolicy.cs" Link="RemoteVideoPolicy.cs" />
+    <Compile Include="../../apps/windows/Services/Viewport/LayoutSequence.cs" Link="LayoutSequence.cs" />
     <None Include="../../shared/protocol/window-layout-cases.json" Link="window-layout-cases.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

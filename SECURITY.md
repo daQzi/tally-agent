@@ -31,6 +31,6 @@ Official commercial packages inject endpoints strictly at compile time (`TALLY_C
 | `TALLY_RELAY_URL` | Transport Core | Optional compile-time relay server origin(s) |
 | `TALLY_RELAY_AUTH_TOKEN` | Transport Core | Optional bearer token for custom relay |
 | `TALLY_RELEASES_PAGE` / `TALLY_RELEASES_LIST_API` / `TALLY_LATEST_RELEASE_API` | Transport / Desktop | Override GitHub Releases update endpoints |
-| `TALLY_SPARKLE_PUBLIC_KEY` / `TALLY_SU_FEED_URL` | `products/tally-agent/macos/Scripts/bundle_app.sh` | Sparkle EdDSA public key & appcast feed URL |
-| `TALLY_KEYSTORE_FILE` / `TALLY_KEYSTORE_PASSWORD` / `TALLY_KEY_ALIAS` / `TALLY_KEY_PASSWORD` | `products/tally-agent/android` | Android release APK signing configuration |
+| `TALLY_SPARKLE_PUBLIC_KEY` / `TALLY_SU_FEED_URL` | `apps/macos/Scripts/bundle_app.sh` | Sparkle EdDSA public key & appcast feed URL |
+| `TALLY_KEYSTORE_FILE` / `TALLY_KEYSTORE_PASSWORD` / `TALLY_KEY_ALIAS` / `TALLY_KEY_PASSWORD` | `apps/android` | Android release APK signing configuration |
 | `COORD_CORS_ORIGINS` / `COORD_PUBLIC_URL` / `RELAY_PUBLIC_URLS` / `COORD_DIRECT_DOMAINS` | `server/coord` | Self-hosted coordinator runtime configuration |

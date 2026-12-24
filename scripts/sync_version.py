@@ -57,13 +57,12 @@ def update_plist_version(path: Path, version: str, build: int) -> None:
 
 def apply_version(version: str, major: int, minor: int, patch: int, build: int) -> None:
     for plist_rel in (
-        "products/tally-agent/macos/Resources/Info.plist",
-        "products/tally-meeting/macos/Resources/Info.plist",
-        "products/tally-agent/ios/Resources/Info.plist",
+        "apps/macos/Resources/Info.plist",
+        "apps/ios/Resources/Info.plist",
     ):
         update_plist_version(ROOT / plist_rel, version, build)
 
-    ios_gen = ROOT / "products/tally-agent/ios/generate_xcodeproj.py"
+    ios_gen = ROOT / "apps/ios/generate_xcodeproj.py"
     replace_exact_count(
         ios_gen,
         re.compile(r'(CURRENT_PROJECT_VERSION\s*=\s*)\d+(;)'),
@@ -81,9 +80,7 @@ def apply_version(version: str, major: int, minor: int, patch: int, build: int) 
     subprocess.run([sys.executable, str(ios_gen)], check=True, cwd=str(ROOT))
 
     for csproj_rel in (
-        "products/tally-agent/windows/DingPin.csproj",
-        "packages/tally-shared-windows/Tally.Shared.csproj",
-        "products/tally-meeting/windows/TallyMeeting.csproj",
+        "apps/windows/DingPin.csproj",
     ):
         csproj = ROOT / csproj_rel
         replace_exact_count(
@@ -109,8 +106,7 @@ def apply_version(version: str, major: int, minor: int, patch: int, build: int) 
         )
 
     for iss_rel in (
-        "products/tally-agent/windows/installer/Tally.iss",
-        "products/tally-meeting/windows/installer/TallyMeeting.iss",
+        "apps/windows/installer/Tally.iss",
     ):
         iss = ROOT / iss_rel
         replace_exact_count(
@@ -121,7 +117,7 @@ def apply_version(version: str, major: int, minor: int, patch: int, build: int) 
             "MyAppVersion",
         )
 
-    gradle = ROOT / "products/tally-agent/android/app/build.gradle.kts"
+    gradle = ROOT / "apps/android/app/build.gradle.kts"
     replace_exact_count(
         gradle,
         re.compile(r"(versionCode\s*=\s*)\d+"),
@@ -141,7 +137,7 @@ def apply_version(version: str, major: int, minor: int, patch: int, build: int) 
 def check_versions() -> list[str]:
     errors: list[str] = []
 
-    with (ROOT / "products/tally-agent/macos/Resources/Info.plist").open("rb") as f:
+    with (ROOT / "apps/macos/Resources/Info.plist").open("rb") as f:
         mac_plist = plistlib.load(f)
     version = str(mac_plist.get("CFBundleShortVersionString", "")).strip()
     build = str(mac_plist.get("CFBundleVersion", "")).strip()
@@ -159,8 +155,7 @@ def check_versions() -> list[str]:
         return errors
 
     for label, plist_rel in (
-        ("macOS Meeting Info.plist", "products/tally-meeting/macos/Resources/Info.plist"),
-        ("iOS Info.plist", "products/tally-agent/ios/Resources/Info.plist"),
+        ("iOS Info.plist", "apps/ios/Resources/Info.plist"),
     ):
         with (ROOT / plist_rel).open("rb") as f:
             plist_data = plistlib.load(f)
@@ -169,7 +164,7 @@ def check_versions() -> list[str]:
         if str(plist_data.get("CFBundleVersion", "")) != build:
             errors.append(f"{label} CFBundleVersion mismatch (expected {build})")
 
-    pbxproj = (ROOT / "products/tally-agent/ios/DingPin.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
+    pbxproj = (ROOT / "apps/ios/DingPin.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
     pbx_mkt = re.findall(r'MARKETING_VERSION\s*=\s*"?([^";\n]+)"?;', pbxproj)
     pbx_bld = re.findall(r'CURRENT_PROJECT_VERSION\s*=\s*(\d+);', pbxproj)
     if not pbx_mkt or any(v != version for v in pbx_mkt):
@@ -179,9 +174,7 @@ def check_versions() -> list[str]:
 
     expected_file_ver = f"{major}.{minor}.{patch}.{build}"
     for csproj_rel in (
-        "products/tally-agent/windows/DingPin.csproj",
-        "packages/tally-shared-windows/Tally.Shared.csproj",
-        "products/tally-meeting/windows/TallyMeeting.csproj",
+        "apps/windows/DingPin.csproj",
     ):
         csproj = (ROOT / csproj_rel).read_text(encoding="utf-8")
         if f"<Version>{version}</Version>" not in csproj:
@@ -190,14 +183,13 @@ def check_versions() -> list[str]:
             errors.append(f"{csproj_rel} <FileVersion> mismatch (expected {expected_file_ver})")
 
     for iss_rel in (
-        "products/tally-agent/windows/installer/Tally.iss",
-        "products/tally-meeting/windows/installer/TallyMeeting.iss",
+        "apps/windows/installer/Tally.iss",
     ):
         iss = (ROOT / iss_rel).read_text(encoding="utf-8")
         if f'#define MyAppVersion "{version}"' not in iss:
             errors.append(f"{iss_rel} MyAppVersion mismatch (expected {version})")
 
-    gradle = (ROOT / "products/tally-agent/android/app/build.gradle.kts").read_text(encoding="utf-8")
+    gradle = (ROOT / "apps/android/app/build.gradle.kts").read_text(encoding="utf-8")
     if f'versionName = "{version}"' not in gradle or not re.search(rf"\bversionCode\s*=\s*{build}\b", gradle):
         errors.append(f"build.gradle.kts version mismatch (expected {version} / {build})")
 
@@ -224,7 +216,7 @@ def main() -> int:
             for err in errors:
                 print(f"[sync_version] ERROR: {err}", file=sys.stderr)
             return 1
-        with (ROOT / "products/tally-agent/macos/Resources/Info.plist").open("rb") as f:
+        with (ROOT / "apps/macos/Resources/Info.plist").open("rb") as f:
             mac_plist = plistlib.load(f)
         print(
             f"[sync_version] PASS: all 4 platforms synced at "

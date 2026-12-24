@@ -38,6 +38,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('ipa', type=Path)
     args = parser.parse_args()
-    source = Path(__file__).resolve().parents[1] / 'products/tally-agent/ios/Resources/Info.plist'
+    source = Path(__file__).resolve().parents[1] / 'apps/ios/Resources/Info.plist'
     plist = plistlib.loads(source.read_bytes())
     verify_unsigned_ipa(args.ipa, plist['CFBundleShortVersionString'], plist['CFBundleVersion'])

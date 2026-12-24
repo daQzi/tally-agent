@@ -2,6 +2,8 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import hashlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -23,10 +25,10 @@ class SyncEndpointsTests(unittest.TestCase):
                     "pinned_ca_origins": [],
                     "direct_domains": [],
                     "releases": {
-                        "page_url": "https://github.com/daQzi/tally/releases/",
-                        "list_api_url": "https://api.github.com/repos/daQzi/tally/releases",
-                        "latest_api_url": "https://api.github.com/repos/daQzi/tally/releases/latest",
-                        "sparkle_feed_url": "https://github.com/daQzi/tally/releases/latest/download/appcast.xml",
+                        "page_url": "https://github.com/daQzi/tally-agent/releases/",
+                        "list_api_url": "https://api.github.com/repos/daQzi/tally-agent/releases",
+                        "latest_api_url": "https://api.github.com/repos/daQzi/tally-agent/releases/latest",
+                        "sparkle_feed_url": "https://github.com/daQzi/tally-agent/releases/latest/download/appcast.xml",
                     },
                 }
             ),
@@ -82,41 +84,12 @@ class SyncEndpointsTests(unittest.TestCase):
             self.assertEqual(env_cfg["direct_domains"], ["example.org"])
             self.assertEqual(env_ca, ca_file.resolve())
 
-    def test_emit_meeting_bundle_strips_agent_fields_and_cleans_stale_ca(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            repo = self._make_repo(Path(td))
-            out = repo / "bundle"
-            ca_file = repo / "ca.pem"
-            ca_file.write_text("-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n", encoding="utf-8")
-
-            json_path = sync_endpoints.emit_meeting_bundle(
-                out,
-                repo,
-                environ={
-                    "TALLY_CLOUD_URL": "https://203.0.113.20",
-                    "TALLY_COORD_URL": "https://coord.example.org",
-                    "TALLY_RELAY_URL": "https://relay.example.org",
-                    "TALLY_CUSTOM_CA_PEM": str(ca_file),
-                },
-            )
-            payload = json.loads(json_path.read_text(encoding="utf-8"))
-            self.assertEqual(payload["cloud_url"], "https://203.0.113.20")
-            self.assertEqual(payload["pinned_ca_origins"], ["https://203.0.113.20"])
-            self.assertNotIn("coord_url", payload)
-            self.assertNotIn("relay_url", payload)
-            self.assertNotIn("relay_auth_token", payload)
-            self.assertTrue((out / "custom-ca.pem").is_file())
-
-            # Re-emitting without a custom CA must remove stale custom-ca.pem
-            sync_endpoints.emit_meeting_bundle(out, repo, environ={"TALLY_IGNORE_LOCAL_ENDPOINTS": "1"})
-            self.assertFalse((out / "custom-ca.pem").exists())
-
     def test_check_repo_catches_forbidden_literals_and_non_empty_defaults(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = self._make_repo(Path(td))
-            src = repo / "products" / "sample"
+            src = repo / "apps" / "sample"
             src.mkdir(parents=True)
-            (src / "Foo.swift").write_text('let host = "61.184.23.186"\n', encoding="utf-8")
+            (src / "Foo.swift").write_text('let host = "192.0.2.17"\n', encoding="utf-8")
             (repo / "shared" / "network" / "default_endpoints.json").write_text(
                 json.dumps(
                     {
@@ -127,18 +100,20 @@ class SyncEndpointsTests(unittest.TestCase):
                         "pinned_ca_origins": [],
                         "direct_domains": [],
                         "releases": {
-                            "page_url": "https://github.com/daQzi/tally/releases/",
-                            "list_api_url": "https://api.github.com/repos/daQzi/tally/releases",
-                            "latest_api_url": "https://api.github.com/repos/daQzi/tally/releases/latest",
-                            "sparkle_feed_url": "https://github.com/daQzi/tally/releases/latest/download/appcast.xml",
+                            "page_url": "https://github.com/daQzi/tally-agent/releases/",
+                            "list_api_url": "https://api.github.com/repos/daQzi/tally-agent/releases",
+                            "latest_api_url": "https://api.github.com/repos/daQzi/tally-agent/releases/latest",
+                            "sparkle_feed_url": "https://github.com/daQzi/tally-agent/releases/latest/download/appcast.xml",
                         },
                     }
                 ),
                 encoding="utf-8",
             )
-            errors = sync_endpoints.check_repo(repo)
+            digest = hashlib.sha256(b"192.0.2.17").hexdigest()
+            with patch.object(sync_endpoints, "BLOCKED_HOST_HASHES", {digest}):
+                errors = sync_endpoints.check_repo(repo)
             self.assertTrue(any("cloud_url" in e for e in errors))
-            self.assertTrue(any("61.184.23.186" in e for e in errors))
+            self.assertTrue(any("Forbidden hardcoded literal" in e and "Foo.swift" in e for e in errors))
 
 
 if __name__ == "__main__":

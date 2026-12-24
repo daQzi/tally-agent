@@ -15,7 +15,7 @@ if __name__ == "__main__":
         renderer = Path(tmp) / "generate_app_icon"
         subprocess.run([
             "swiftc", "-parse-as-library", ui / "BrushedReelTokens.swift",
-            root / "products/tally-agent/macos/Scripts/generate_app_icon.swift",
+            root / "apps/macos/Scripts/generate_app_icon.swift",
             "-o", renderer,
         ], check=True)
         subprocess.run([renderer] if args.macos_only else [renderer, "--all"], check=True)

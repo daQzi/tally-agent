@@ -108,7 +108,6 @@ def _generate_all() -> None:
     infoplist = _load_catalog("infoplist")
 
     # 1. macOS Agent `.lproj` (common + macos_legacy + desktop) & InfoPlist.strings,
-    #    plus macOS Meeting `.lproj/Localizable.strings` (without Agent's InfoPlist.strings)
     macos_bundle = _merge_catalogs(macos_legacy, common, desktop)
     macos_info_keys = [
         "CFBundleDisplayName",
@@ -121,7 +120,7 @@ def _generate_all() -> None:
         "NSLocalNetworkUsageDescription",
     ]
     for lang in LANGS:
-        agent_lproj = ROOT / "products/tally-agent/macos/Resources" / f"{lang}.lproj"
+        agent_lproj = ROOT / "apps/macos/Resources" / f"{lang}.lproj"
         _write_apple_strings(
             agent_lproj / "Localizable.strings",
             {k: macos_bundle[k][lang] for k in macos_bundle},
@@ -132,13 +131,6 @@ def _generate_all() -> None:
             {k: infoplist[k][lang] for k in macos_info_keys},
             use_apple_format=False,
         )
-        meeting_lproj = ROOT / "products/tally-meeting/macos/Resources" / f"{lang}.lproj"
-        _write_apple_strings(
-            meeting_lproj / "Localizable.strings",
-            {k: macos_bundle[k][lang] for k in macos_bundle},
-            use_apple_format=True,
-        )
-
     # 2. iOS `.lproj` (common + mobile) & InfoPlist.strings
     ios_bundle = _merge_catalogs(common, mobile)
     ios_info_keys = [
@@ -148,7 +140,7 @@ def _generate_all() -> None:
         "NSLocalNetworkUsageDescription",
     ]
     for lang in LANGS:
-        lproj = ROOT / "products/tally-agent/ios/Resources" / f"{lang}.lproj"
+        lproj = ROOT / "apps/ios/Resources" / f"{lang}.lproj"
         _write_apple_strings(
             lproj / "Localizable.strings",
             {k: ios_bundle[k][lang] for k in ios_bundle},
@@ -161,11 +153,11 @@ def _generate_all() -> None:
         )
 
     # 3. Android `res/values*/strings.xml` + `assets/i18n/*.json`
-    android_assets = ROOT / "products/tally-agent/android/app/src/main/assets/i18n"
+    android_assets = ROOT / "apps/android/app/src/main/assets/i18n"
     android_assets.mkdir(parents=True, exist_ok=True)
     for lang in LANGS:
         # strings.xml
-        val_dir = ROOT / "products/tally-agent/android/app/src/main/res" / ANDROID_VALUES_MAP[lang]
+        val_dir = ROOT / "apps/android/app/src/main/res" / ANDROID_VALUES_MAP[lang]
         val_dir.mkdir(parents=True, exist_ok=True)
         strings_xml = (
             '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -182,8 +174,8 @@ def _generate_all() -> None:
             encoding="utf-8",
         )
 
-    # 4. Windows shared `packages/tally-shared-windows/Resources/Strings/*.json` (common + macos_legacy + desktop)
-    win_strings = ROOT / "packages/tally-shared-windows/Resources/Strings"
+    # 4. Windows `apps/windows/Resources/Strings/*.json` (common + macos_legacy + desktop)
+    win_strings = ROOT / "apps/windows/Resources/Strings"
     win_strings.mkdir(parents=True, exist_ok=True)
     for lang in LANGS:
         lang_map = {k: macos_bundle[k][lang] for k in sorted(macos_bundle.keys())}
@@ -217,12 +209,11 @@ def _check_all() -> int:
         if infoplist["CFBundleDisplayName"][lang] != "Tally Agent":
             errors.append(f"infoplist CFBundleDisplayName[{lang}] must equal 'Tally Agent'")
 
-    # Check macOS Agent, macOS Meeting & iOS `.strings`
+    # Check macOS Agent & iOS `.strings`
     plutil = shutil.which("plutil")
     for app_label, expected_keys, base, fnames in [
-        ("macos-agent", macos_expected, ROOT / "products/tally-agent/macos/Resources", ("Localizable.strings", "InfoPlist.strings")),
-        ("macos-meeting", macos_expected, ROOT / "products/tally-meeting/macos/Resources", ("Localizable.strings",)),
-        ("ios", mobile_expected, ROOT / "products/tally-agent/ios/Resources", ("Localizable.strings", "InfoPlist.strings")),
+        ("macos-agent", macos_expected, ROOT / "apps/macos/Resources", ("Localizable.strings", "InfoPlist.strings")),
+        ("ios", mobile_expected, ROOT / "apps/ios/Resources", ("Localizable.strings", "InfoPlist.strings")),
     ]:
         for lang in LANGS:
             for fname in fnames:
@@ -241,12 +232,9 @@ def _check_all() -> int:
                     for k in expected_keys:
                         if f'"{k}"' not in content:
                             errors.append(f"{app_label}:{lang} missing key {k} in {f}")
-            if app_label == "macos-meeting" and (base / f"{lang}.lproj" / "InfoPlist.strings").exists():
-                errors.append(f"Unexpected Agent InfoPlist.strings in Tally Meeting lproj: {base / f'{lang}.lproj'}")
 
-    # Check Android strings.xml & assets/i18n & Windows shared strings
     for lang in LANGS:
-        sxml = ROOT / "products/tally-agent/android/app/src/main/res" / ANDROID_VALUES_MAP[lang] / "strings.xml"
+        sxml = ROOT / "apps/android/app/src/main/res" / ANDROID_VALUES_MAP[lang] / "strings.xml"
         if not sxml.exists():
             errors.append(f"Missing {sxml}")
         else:
@@ -258,7 +246,7 @@ def _check_all() -> int:
             except ET.ParseError as e:
                 errors.append(f"XML parse error in {sxml}: {e}")
 
-        ajson = ROOT / "products/tally-agent/android/app/src/main/assets/i18n" / f"{lang}.json"
+        ajson = ROOT / "apps/android/app/src/main/assets/i18n" / f"{lang}.json"
         if not ajson.exists():
             errors.append(f"Missing {ajson}")
         else:
@@ -270,7 +258,7 @@ def _check_all() -> int:
                 if "openuu" in v.lower():
                     errors.append(f"Forbidden 'openuu' in {ajson}:{k}")
 
-        wjson = ROOT / "packages/tally-shared-windows/Resources/Strings" / f"{lang}.json"
+        wjson = ROOT / "apps/windows/Resources/Strings" / f"{lang}.json"
         if not wjson.exists():
             errors.append(f"Missing {wjson}")
         else:
@@ -285,8 +273,8 @@ def _check_all() -> int:
     # Static leak guard: catch literal mobile i18n keys referenced in Kotlin/Swift that are missing from catalogs.
     import re
     for label, scan_root, ext, pat in [
-        ("android", ROOT / "products/tally-agent/android/app/src/main/java", "kt", re.compile(r'\b(?:tr|L10n\.t)\("([a-z0-9_.-]+)"')),
-        ("ios", ROOT / "products/tally-agent/ios/Sources", "swift", re.compile(r'l10n\.t\("([a-z0-9_.-]+)"')),
+        ("android", ROOT / "apps/android/app/src/main/java", "kt", re.compile(r'\b(?:tr|L10n\.t)\("([a-z0-9_.-]+)"')),
+        ("ios", ROOT / "apps/ios/Sources", "swift", re.compile(r'l10n\.t\("([a-z0-9_.-]+)"')),
     ]:
         for src in scan_root.rglob(f"*.{ext}"):
             txt = src.read_text(encoding="utf-8", errors="ignore")

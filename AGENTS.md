@@ -1,26 +1,20 @@
-# Tally 开发与构建交付约束
+# Tally Agent 开发与构建交付约束
 
-本文件适用于 `/Users/wangzhiwei/Documents/tally` 及其所有子目录。目标是让不同 AI 在同一仓库里按一致的规则修改代码、同步跨端真源、运行测试、提交代码和构建打包，不靠猜测决定目录、脚本入口或发布行为。用户对当前任务的明确要求优先；不要用过时文档或历史发行说明覆盖已经验证的源码现状。
-
-## 工作区与目录
-
-`/Users/wangzhiwei/Documents/tally` 是 Tally 四端原生应用及配套传输、协调源码的独立单仓（远端 `origin` 为 `https://github.com/daQzi/tally.git`）。与工作区外的其他目录或并行项目（如 `Tally-V2`、`Cuedot` 等）严格隔离：除非用户明确点名，否则不读取、不修改、不跨仓库复制或搬运文件，也不在 `Documents` 下另建平行副本或手工快照目录。
+适用于本仓库。所有相对路径从仓库根目录起算。Meeting 独立构建，不要跨仓写入。公共组件由本仓维护，Meeting 显式升级固定版本。
 
 | 目录 / 文件 | 负责范围 |
 | --- | --- |
 | `packages/tally-shared-apple/` | 跨产品 Apple 共享 SwiftPM 包（`TallySharedCore` 账号/权限/配置/日志 + `TallySharedUI` 视觉令牌/动效/壳层组件） |
 | `packages/tally-shared-windows/` | 跨产品 Windows 共享 .NET 8 WPF 类库（`Tally.Shared.csproj`、10 语种词库、共享图标与严格 Pin TLS 云客户端） |
-| `products/tally-agent/macos/` | Tally Agent macOS 15.2+ 桌面端（独立 SwiftPM：`DingPinCore`、`DingPin`、`DingPinVirtualDisplay`、`TallyHook`、`Scripts/`、`Tests/DingPinCoreTests/`） |
-| `products/tally-agent/windows/` | Tally Agent Windows x64 桌面端（独立 `DingPin.sln`、.NET 8 WPF + C++17 `native/` 媒体层、`scripts/build.ps1`、`installer/Tally.iss`） |
-| `products/tally-agent/android/` | Tally Agent Android 客户端（Kotlin + Jetpack Compose + NDK/JNI，`arm64-v8a`，`applicationId = app.tally.remote`） |
-| `products/tally-agent/ios/` | Tally Agent iOS / iPadOS 17+ 客户端（SwiftUI、`generate_xcodeproj.py` 生成的 `DingPin.xcodeproj`、`scripts/build_ios.sh`） |
-| `products/tally-meeting/macos/` | Tally Meeting macOS 15.2+ 免费桌面端（独立 SwiftPM：`TallyMeetingCore`、`TallyMeeting`、`Tests/TallyMeetingCoreTests/`，零 `openuu`/Sparkle 依赖） |
-| `products/tally-meeting/windows/` | Tally Meeting Windows x64 免费桌面端（独立 `TallyMeeting.sln`、.NET 8 WPF + WASAPI/Sherpa、`scripts/build_meeting.ps1`、`installer/TallyMeeting.iss`） |
+| `apps/macos/` | Tally Agent macOS 15.2+ 桌面端（独立 SwiftPM：`DingPinCore`、`DingPin`、`DingPinVirtualDisplay`、`TallyHook`、`Scripts/`、`Tests/DingPinCoreTests/`） |
+| `apps/windows/` | Tally Agent Windows x64 桌面端（独立 `DingPin.sln`、.NET 8 WPF + C++17 `native/` 媒体层、`scripts/build.ps1`、`installer/Tally.iss`） |
+| `apps/android/` | Tally Agent Android 客户端（Kotlin + Jetpack Compose + NDK/JNI，`arm64-v8a`，`applicationId = app.tally.remote`） |
+| `apps/ios/` | Tally Agent iOS / iPadOS 17+ 客户端（SwiftUI、`generate_xcodeproj.py` 生成的 `DingPin.xcodeproj`、`scripts/build_ios.sh`） |
 | `third_party/openuu/` | Tally Agent 四端共用的 Rust QUIC / Iroh / WebRTC 传输核心（`openuu-core`）及 C FFI 头文件 `crates/openuu-core/include/openuu_core.h` |
 | `shared/` | 跨产品跨端唯一真源：`i18n/`（10 语种词库）、`brand/`（Brushed Reel 令牌与品牌资源）、`protocol/`（传输/扩展控制/云账号契约）、`network/`（开源空默认端点模板与本地 gitignored 覆盖示例）、`release/`（最低支持版本与发布页模板） |
 | `server/coord/` | 可选自托管协调服务与加密推送中继（FastAPI + SQLite + Docker） |
 | `scripts/` | 传输核心跨端编译、i18n / 版本 / 视觉令牌 / STUN 同步校验、发布整理及本地模拟服务脚本 |
-| `tests/` | Windows 听会回放测试（`WindowsListen`） |
+| `tests/` | Windows 远控回放测试（`WindowsRemote`） |
 | `.github/` | 多平台 CI / 发布工作流（`workflows/ci-multiplatform.yml`）与版本发行说明（`releases/v*.md`） |
 | `LICENSE` / `NOTICE` / `THIRD_PARTY_LICENSES/` | Apache-2.0 开源协议与第三方依赖版权/许可保留文件 |
 
@@ -32,11 +26,11 @@
 
 ### 单一真源（禁止手改生成文件）
 
-- **10 语种文案**：唯一真源为 `shared/i18n/{common,desktop,mobile,macos_legacy,infoplist}.json`。增改文案后必须运行 `python3 scripts/sync_i18n.py --generate --check`，不要手改各端生成的 `.lproj/*.strings`、`products/tally-agent/android/app/src/main/assets/i18n/*.json`、`res/values*/strings.xml` 或 `packages/tally-shared-windows/Resources/Strings/*.json`。
+- **10 语种文案**：唯一真源为 `shared/i18n/{common,desktop,mobile,macos_legacy,infoplist}.json`。增改文案后必须运行 `python3 scripts/sync_i18n.py --generate --check`，不要手改各端生成的 `.lproj/*.strings`、`apps/android/app/src/main/assets/i18n/*.json`、`res/values*/strings.xml` 或 `apps/windows/Resources/Strings/*.json`。
 - **Brushed Reel 视觉令牌**：唯一真源为 `shared/brand/brushed-reel.tokens.json`。修改后运行 `python3 scripts/sync_brushed_reel.py` 同步四端 `BrushedReelTokens.{swift,kt,cs}` 并用 `--check` 校验。界面设计沿用 `DESIGN.md`（黑底读数条 + 金属拉丝面板、单红点信号灯、克制无浮空阴影卡片；移动端兼顾安全区、横竖屏与触控）。
 - **STUN 探测列表**：唯一真源为 `shared/protocol/stun-servers.json`。修改后运行 `python3 scripts/sync_stun.py` 同步到 `third_party/openuu/crates/openuu-core/src/wan.rs` 并用 `--check` 校验。
-- **全端版本号与构建号**：统一使用 `python3 scripts/sync_version.py --set <semver> --build <int>` 同步 macOS Agent/Meeting 与 iOS `Info.plist`、iOS `generate_xcodeproj.py` 与 `project.pbxproj`、Windows `DingPin.csproj` / `Tally.Shared.csproj` / `TallyMeeting.csproj` 与 `Tally.iss` / `TallyMeeting.iss`、Android `build.gradle.kts`，再用 `--check` 校验；禁止只改其中部分平台。
-- **iOS 工程文件**：`products/tally-agent/ios/DingPin.xcodeproj/project.pbxproj` 由 `python3 products/tally-agent/ios/generate_xcodeproj.py` 生成。增删 Swift 文件或资源后必须重新运行该脚本，不要手工编辑 `project.pbxproj`；共享动效 UI 源码由 `packages/tally-shared-apple/Sources/TallySharedUI/Motion/` 统一维护。
+- **全端版本号与构建号**：统一使用 `python3 scripts/sync_version.py --set <semver> --build <int>` 同步 macOS Agent 与 iOS `Info.plist`、iOS `generate_xcodeproj.py` 与 `project.pbxproj`、Windows `DingPin.csproj` 与 `Tally.iss`、Android `build.gradle.kts`，再用 `--check` 校验；禁止只改其中部分平台。
+- **iOS 工程文件**：`apps/ios/DingPin.xcodeproj/project.pbxproj` 由 `python3 apps/ios/generate_xcodeproj.py` 生成。增删 Swift 文件或资源后必须重新运行该脚本，不要手工编辑 `project.pbxproj`；共享动效 UI 源码由 `packages/tally-shared-apple/Sources/TallySharedUI/Motion/` 统一维护。
 
 ### 协议、功能与安全底线
 
@@ -99,64 +93,53 @@ cargo test --manifest-path third_party/openuu/Cargo.toml -p openuu-core
 python3 -m unittest discover -s server/coord -p 'test_*.py' -v
 ```
 
-### 4. macOS 客户端（`products/tally-agent/macos` & `products/tally-meeting/macos`）
+### 4. macOS 客户端（`apps/macos`）
 
 ```bash
 # Tally Agent
 ./scripts/build_transport_core.sh --macos              # 正式通用包改用 --macos-universal
-cd products/tally-agent/macos
+cd apps/macos
 ./Scripts/run_tests.sh                                 # 自动处理 CommandLineTools SDK 与 testing plugin
 ./Scripts/bundle_app.sh                                # 调试打包；本机需保留 TCC 权限时加 --local-tally
 ./Scripts/package_dmg.sh --universal                   # 正式通用 DMG（需先编 --macos-universal 核心）
 
-# Tally Meeting（独立无 openuu 依赖）
-cd products/tally-meeting/macos
-./Scripts/run_tests.sh
-./Scripts/bundle_meeting_app.sh                        # 调试打包；正式包改用 --release
-./Scripts/package_meeting_dmg.sh --universal           # 正式通用 DMG
 ```
 
-- 本机频繁重编并希望保留录屏/辅助功能/音频权限时，先一次性执行 `./products/tally-agent/macos/Scripts/setup_local_codesign.sh` 建立 `Tally Local Dev` 签名身份，再带 `--local-tally` 构建。
+- 本机频繁重编并希望保留录屏/辅助功能/音频权限时，先一次性执行 `./apps/macos/Scripts/setup_local_codesign.sh` 建立 `Tally Local Dev` 签名身份，再带 `--local-tally` 构建。
 - 通用发布包必须校验：`lipo -archs "build/Tally Agent.app/Contents/MacOS/Tally"` 同时包含 `arm64` 与 `x86_64`，`codesign --verify --deep --strict "build/Tally Agent.app"` 通过，且 `otool -arch <arch> -L` 不存在对 `openuu` 的动态库依赖。
 
-### 5. iOS 客户端（`products/tally-agent/ios`）
+### 5. iOS 客户端（`apps/ios`）
 
 ```bash
-./products/tally-agent/ios/scripts/test_video_startup.sh
-./products/tally-agent/ios/scripts/build_ios.sh --simulator     # 内部会校验 i18n、重生 xcodeproj 并编 sim 核心
-./products/tally-agent/ios/scripts/build_ios.sh --unsigned-ipa  # 生成未签名 IPA 并跑 scripts/ios_ipa.py 校验
+./apps/ios/scripts/test_video_startup.sh
+./apps/ios/scripts/build_ios.sh --simulator     # 内部会校验 i18n、重生 xcodeproj 并编 sim 核心
+./apps/ios/scripts/build_ios.sh --unsigned-ipa  # 生成未签名 IPA 并跑 scripts/ios_ipa.py 校验
 ```
 
-### 6. Android 客户端（`products/tally-agent/android`）
+### 6. Android 客户端（`apps/android`）
 
 ```bash
 ./scripts/build_transport_core.sh --android                     # 输出 jniLibs-static/arm64-v8a/libopenuu_core.a
-cd products/tally-agent/android
+cd apps/android
 ./gradlew :app:testDebugUnitTest assembleDebug --no-daemon      # 或 ./scripts/build_apk.sh
 ./scripts/build_apk.sh --release                                # 需 TALLY_KEYSTORE_* 或本地 keystore.properties
 ```
 
 Release APK 必须经 `build-tools/35.0.0/apksigner verify --print-certs` 验证签名证书 SHA-256。
 
-### 7. Windows 客户端（`products/tally-agent/windows` & `products/tally-meeting/windows`，需 Windows x64 环境或 CI `windows-latest`）
 
 ```powershell
-dotnet run --project tests/WindowsListen/WindowsListen.csproj
-.\products\tally-agent\windows\scripts\build.ps1 -Configuration Release -Runtime win-x64
-.\products\tally-meeting\windows\scripts\build_meeting.ps1 -Configuration Release -Runtime win-x64
+dotnet run --project tests/WindowsRemote/WindowsRemote.csproj
+.\apps\windows\scripts\build.ps1 -Configuration Release -Runtime win-x64
 ```
 
-- Agent `build.ps1` 会依次校验 i18n、编译 `dingpin_transport.dll` 与 `dingpin_win_media.dll` 并发布自包含 WPF 目录 `products/tally-agent/windows/build/publish-win-x64`；Meeting `build_meeting.ps1` 会发布无传输依赖的 `products/tally-meeting/windows/build/publish-meeting-win-x64`。
-- 安装程序由 Inno Setup 6 编译 `products/tally-agent/windows/installer/Tally.iss` 输出 `Tally-Agent-v<version>-Windows-Setup-x64.exe`，编译 `products/tally-meeting/windows/installer/TallyMeeting.iss` 输出 `Tally-Meeting-v<version>-Windows-Setup-x64.exe`。
 - 在 macOS 本机改动 Windows 代码后，未在 Windows 实机或 CI 编译运行前，严禁写成“Windows 已通过构建或验证”。
 
 ## 打包、产物与发布规则
 
-- **构建产物归位，禁止目录蔓延**：各平台本地产物保留在既有默认构建目录（`products/tally-agent/macos/build/`、`products/tally-meeting/macos/build/`、`products/tally-agent/ios/build/`、`products/tally-agent/android/app/build/outputs/apk/`、`products/tally-agent/windows/build/`、`products/tally-meeting/windows/build/`），不要在仓库内外另建 `最终版`、`最新版2`、`release_final`、日期拷贝等平行目录，也不要把临时 `dist/`、`release/` 留作未跟踪垃圾或提交进 Git（`packages/` 为跨产品共享源码目录）。
 - **正式发布标准产物与元数据**（与 `.github/workflows/ci-multiplatform.yml` 及 `scripts/prepare_release.py` 保持一致）：
   - `Tally-Agent-v<version>-macOS-universal.dmg` / `Tally-Agent-v<version>-macOS-universal.zip`（Tally Agent macOS 通用镜像与 Sparkle 更新包）
-  - `Tally-Meeting-v<version>-macOS-universal.dmg`（Tally Meeting macOS 免费通用镜像）
-  - `Tally-Agent-v<version>-Windows-Setup-x64.exe` / `Tally-Meeting-v<version>-Windows-Setup-x64.exe`（Windows x64 自包含安装程序）
+  - `Tally-Agent-v<version>-Windows-Setup-x64.exe`（Windows x64 自包含安装程序）
   - `Tally-Agent-v<version>-Android-arm64.apk`（正式签名 ARM64 APK，配套 `android-install.json`）
   - `Tally-Agent-v<version>-iOS-unsigned.ipa`（未签名 IPA，需用户自签安装；不可满足强制更新门槛）
   - 配套文件：`appcast.xml`、`latest.json`、`SHA256SUMS.txt`、`Tally-v<version>-Licenses.tar.gz`
@@ -171,7 +154,7 @@ dotnet run --project tests/WindowsListen/WindowsListen.csproj
 ## Git 提交与远端
 
 - 只有用户明确要求提交时才执行 `git commit`。提交前逐项检查 `git status` 和暂存清单，只加入本任务相关的源码、协议、测试、同步生成文件和文档。
-- 严禁提交任何秘密、本地配置、缓存与构建产物：`.env`、`.env.*`、`shared/network/default_endpoints.local.json`、`shared/network/*.pem`、`*.jks`、`*.keystore`、`products/tally-agent/android/keystore.properties`、`products/tally-agent/android/local.properties`、`*.sqlite*`、`state.json`、`products/tally-agent/macos/Vendor/`、`packages/*/.build/`、`products/*/*/.build/`、`products/*/*/build/`、`products/tally-agent/ios/Frameworks/`、`products/tally-agent/android/app/src/main/jniLibs-static/`、`products/tally-agent/windows/native/build/`、`products/tally-agent/windows/native/out/`、`third_party/openuu/target/`、`dist/`、`release/`、`__pycache__/`、`.idea/`。
+- 严禁提交任何秘密、本地配置、缓存与构建产物：`.env`、`.env.*`、`shared/network/default_endpoints.local.json`、`shared/network/*.pem`、`*.jks`、`*.keystore`、`apps/android/keystore.properties`、`apps/android/local.properties`、`*.sqlite*`、`state.json`、`apps/macos/Vendor/`、`packages/*/.build/`、`apps/*/.build/`、`apps/*/build/`、`apps/ios/Frameworks/`、`apps/android/app/src/main/jniLibs-static/`、`apps/windows/native/build/`、`apps/windows/native/out/`、`third_party/openuu/target/`、`dist/`、`release/`、`__pycache__/`、`.idea/`。
 - 用户没有要求时不 `git push`、不打 tag、不修改远端、不改默认分支、不 `force push`。
 - 提交信息清楚说明真实改动与目的（延续仓库 Conventional Commits 惯例，如 `feat(macos): ...`、`fix(android): ...`、`ci: ...`、`docs: ...`，或简洁中文）。提交后汇报短哈希、分支和工作区是否干净；不能把包含未提交改动的产物说成由该提交完整生成。
 
