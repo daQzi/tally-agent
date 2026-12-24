@@ -785,9 +785,8 @@
 "settings.group_general" = "一般";
 "settings.group_about" = "このアプリについて";
 "settings.layout" = "ウインドウ配置";
-"settings.dedicated" = "専用ディスプレイ";
-"settings.fit" = "元の画面に合わせる";
-"settings.original" = "元の配置を維持";
+"settings.dedicated" = "スマホに最適化";
+"settings.original" = "PCレイアウト";
 "settings.fallback" = "専用画面を作成できないため、元の配置を維持します。";
 "settings.synced" = "最終同期";
 "settings.offline" = "オフライン・再接続時に通知を更新";
@@ -1003,3 +1002,13 @@
 "conn.switch_tailscale" = "Tailscale で無料直結";
 "conn.ios_upgrade_desktop_hint" = "Tally デスクトップ版で Pro にアップグレードすると本機へ自動同期されます。または Tailscale をご利用ください。";
 "lobby.nearby_unlimited_hint" = "LAN 直結は無料・台数無制限";
+"settings.maximize" = "ウィンドウを最大化";
+"settings.maximize_hint" = "PC上でウィンドウを画面全体に拡大します。終了・切替時に元へ戻ります。";
+"layout.computer_only" = "このPCではスマホへの最適化は使えません。";
+"layout.update" = "スマホとPCの両方を更新してください。";
+"layout.pending" = "配置を確認中…";
+"layout.wait" = "PCの確認を待っています…";
+"layout.restore" = "復元が未完了です。もう一度復元してください。";
+"layout.overridden" = "PCでウィンドウが調整されました。";
+"layout.failed" = "配置を適用できません。";
+"layout.limited" = "アプリで許可されたサイズに調整しました。";

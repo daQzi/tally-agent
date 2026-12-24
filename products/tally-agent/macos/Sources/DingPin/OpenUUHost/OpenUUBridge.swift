@@ -313,23 +313,6 @@ struct ControlEventMessage: Codable, Sendable {
     let scroll_phase: UInt32?
     let momentum_phase: UInt32?
 
-    // T4 / T5 Snug Mobile Viewport & Font Zoom
-    let enabled: Bool?
-    let canvas_width_pt: Float?
-    let canvas_height_pt: Float?
-    let device_pixel_ratio: Float?
-    let preferred_base_width: UInt32?
-    let device_kind: String?
-    let target_window_id: UInt32?
-    let font_zoom_delta: Int32?
-    let has_default_zoom_override: Bool?
-    let default_zoom_steps: Int32?
-    let height_overflow_policy: UInt32?
-    let defer_restore_until_disconnect: Bool?
-    let has_disconnect_grace_override: Bool?
-    let disconnect_grace_secs: UInt32?
-    let force_restore_all: Bool?
-
     // App Library & Lifecycle Actions
     let include_installed: Bool?
     let action: Int32?
@@ -798,45 +781,6 @@ final class OpenUUBridge: @unchecked Sendable {
         openuu_cancel_diagnosis(runtime)
     }
 
-    func sendMobileViewport(
-        enabled: Bool,
-        canvasWidthPt: Float,
-        canvasHeightPt: Float,
-        devicePixelRatio: Float,
-        preferredBaseWidth: UInt32,
-        deviceKind: String,
-        targetWindowID: UInt32,
-        fontZoomDelta: Int32,
-        hasDefaultZoomOverride: Bool,
-        defaultZoomSteps: Int32,
-        heightOverflowPolicy: UInt32,
-        deferRestoreUntilDisconnect: Bool,
-        hasDisconnectGraceOverride: Bool,
-        disconnectGraceSecs: UInt32,
-        forceRestoreAll: Bool
-    ) -> Bool {
-        deviceKind.withCString { kindPtr in
-            openuu_send_mobile_viewport(
-                runtime,
-                enabled,
-                canvasWidthPt,
-                canvasHeightPt,
-                devicePixelRatio,
-                preferredBaseWidth,
-                kindPtr,
-                targetWindowID,
-                fontZoomDelta,
-                hasDefaultZoomOverride,
-                defaultZoomSteps,
-                heightOverflowPolicy,
-                deferRestoreUntilDisconnect,
-                hasDisconnectGraceOverride,
-                disconnectGraceSecs,
-                forceRestoreAll
-            ) == 0
-        }
-    }
-
     func sendAppAction(
         action: Int32,
         bundleID: String,
@@ -866,10 +810,6 @@ final class OpenUUBridge: @unchecked Sendable {
 
     func requestKeyframe(windowID: UInt32) {
         _ = openuu_request_keyframe(runtime, windowID)
-    }
-
-    func sendResizeWindow(windowID: UInt32, width: Float, height: Float) {
-        _ = openuu_send_resize_window(runtime, windowID, width, height)
     }
 
     func sendClipboardText(hash: String, text: String) {

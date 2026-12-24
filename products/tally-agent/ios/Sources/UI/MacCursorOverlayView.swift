@@ -109,8 +109,23 @@ struct MacCursorOverlayView: View {
             }
         }
         .frame(width: geometry.canvasSize.width, height: geometry.canvasSize.height)
-        .shadow(color: .black.opacity(0.38), radius: 1.5, x: 0, y: 1)
         .position(geometry.centerPosition(for: hotspot))
         .allowsHitTesting(false)
+    }
+}
+
+/// Isolated cursor layer so 60–120Hz trackpad cursor moves only re-render the cursor,
+/// never invalidating `RemoteWorkspaceView.body`.
+struct RemoteCursorOverlayLayer: View {
+    let viewModel: MobileSessionViewModel
+    let transform: RemoteViewportProjection
+    let accentColor: Color
+
+    var body: some View {
+        MacCursorOverlayView(
+            hotspot: transform.screenPoint(normalized: viewModel.cursorPos),
+            cursorKind: viewModel.cursorKind,
+            accentColor: accentColor
+        )
     }
 }

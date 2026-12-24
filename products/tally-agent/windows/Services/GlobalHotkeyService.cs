@@ -6,7 +6,8 @@ namespace DingPin.Windows.Services;
 
 /// <summary>
 /// Registers Windows global hotkeys:
-/// <c>Ctrl+Alt+P</c> (Bring Tally Agent workspace forward)
+/// <c>Ctrl+Alt+P</c> (Bring Tally Agent workspace forward),
+/// <c>Ctrl+Alt+H</c> (Show/Hide desktop capsule),
 /// and <c>Ctrl+Alt+Shift+P</c> (Privacy Curtain toggle).
 /// </summary>
 public sealed class GlobalHotkeyService : IDisposable
@@ -16,10 +17,12 @@ public sealed class GlobalHotkeyService : IDisposable
     private const uint ModControl = 0x0002;
     private const uint ModShift = 0x0004;
     private const uint ModNoRepeat = 0x4000;
+    private const uint VkH = 0x48;
     private const uint VkP = 0x50;
 
     private const int HotkeyWorkspaceId = 0x4401;
     private const int HotkeyPrivacyId = 0x4402;
+    private const int HotkeyCapsuleId = 0x4403;
 
     [DllImport("user32.dll")]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -31,6 +34,7 @@ public sealed class GlobalHotkeyService : IDisposable
     private IntPtr _hwnd;
 
     public event Action? OpenWorkspaceRequested;
+    public event Action? CapsuleToggled;
     public event Action? PrivacyCurtainToggled;
 
     public void Attach(IntPtr windowHandle)
@@ -42,6 +46,7 @@ public sealed class GlobalHotkeyService : IDisposable
         _source?.AddHook(WndProc);
 
         RegisterHotKey(_hwnd, HotkeyWorkspaceId, ModControl | ModAlt | ModNoRepeat, VkP);
+        RegisterHotKey(_hwnd, HotkeyCapsuleId, ModControl | ModAlt | ModNoRepeat, VkH);
         RegisterHotKey(_hwnd, HotkeyPrivacyId, ModControl | ModAlt | ModShift | ModNoRepeat, VkP);
     }
 
@@ -50,6 +55,7 @@ public sealed class GlobalHotkeyService : IDisposable
         if (_hwnd != IntPtr.Zero)
         {
             UnregisterHotKey(_hwnd, HotkeyWorkspaceId);
+            UnregisterHotKey(_hwnd, HotkeyCapsuleId);
             UnregisterHotKey(_hwnd, HotkeyPrivacyId);
             _hwnd = IntPtr.Zero;
         }
@@ -68,6 +74,11 @@ public sealed class GlobalHotkeyService : IDisposable
             if (id == HotkeyWorkspaceId)
             {
                 OpenWorkspaceRequested?.Invoke();
+                handled = true;
+            }
+            else if (id == HotkeyCapsuleId)
+            {
+                CapsuleToggled?.Invoke();
                 handled = true;
             }
             else if (id == HotkeyPrivacyId)

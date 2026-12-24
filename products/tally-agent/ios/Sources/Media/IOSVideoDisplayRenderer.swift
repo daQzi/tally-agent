@@ -23,9 +23,7 @@ public final class IOSVideoPipeline: @unchecked Sendable {
     private var cachedVPS: Data?
     private var lastCodec: UInt8 = 0
     private var hevcFailures = 0
-    private var lastDecodedAtNs: UInt64 = 0
-    private var burstGapDetected = false
-    private var pendingPacedDrain: DispatchWorkItem?
+    private var backpressureStreak = 0
     private var lastKeyframeRequestAt: CFAbsoluteTime = 0
 
     // Telemetry accumulators
@@ -39,6 +37,7 @@ public final class IOSVideoPipeline: @unchecked Sendable {
     var onTelemetryUpdate: ((UInt32, VideoTelemetry, UInt64) -> Void)?
     private var selection: UInt64 = 0
     var onVideoStage: ((UInt32, RemoteVideoStage, UInt64) -> Void)?
+    var onPendingWindowVideoArrived: ((EncodedVideoPacket) -> Void)?
     public var onHevcFailure: ((UInt32) -> Void)?
     public var onNeedKeyframe: ((UInt32) -> Void)?
 
@@ -106,10 +105,7 @@ public final class IOSVideoPipeline: @unchecked Sendable {
             self.cachedPPS = nil
             self.cachedVPS = nil
             self.lastCodec = 0
-            self.lastDecodedAtNs = 0
-            self.burstGapDetected = false
-            self.pendingPacedDrain?.cancel()
-            self.pendingPacedDrain = nil
+            self.backpressureStreak = 0
             self.framesInWindow = 0
             self.bytesInWindow = 0
             self.totalDecodedFrames = 0
@@ -181,17 +177,23 @@ public final class IOSVideoPipeline: @unchecked Sendable {
     }
 
     public func consumeFrame(_ packet: EncodedVideoPacket) {
-        inputLock.withLock {
+        let shouldPromote: Bool = inputLock.withLock {
+            if inbox.windowID == 0, packet.windowID != 0 {
+                return true
+            }
             guard inbox.push(packet, windowID: packet.windowID, key: packet.flags & 1 != 0,
-                             at: DispatchTime.now().uptimeNanoseconds) else { return }
+                             at: DispatchTime.now().uptimeNanoseconds) else { return false }
             scheduleDrain(inbox.selection)
+            return false
+        }
+        if shouldPromote {
+            onPendingWindowVideoArrived?(packet)
         }
     }
 
-    private func scheduleDrain(_ selection: UInt64, delayMs: Int = 0) {
-        let block = { [weak self] in
+    private func scheduleDrain(_ selection: UInt64) {
+        decodeQueue.async { [weak self] in
             guard let self, self.selection == selection else { return }
-            self.pendingPacedDrain = nil
             let nowNs = DispatchTime.now().uptimeNanoseconds
             let work = self.inputLock.withLock {
                 self.inbox.take(selection: selection, at: nowNs)
@@ -199,38 +201,17 @@ public final class IOSVideoPipeline: @unchecked Sendable {
             switch work {
             case .frame(let packet, let waitMs):
                 self.maxWaitMs = max(self.maxWaitMs, waitMs)
-                // Detect clumped WAN/Relay bursts (multiple frames arriving < 8ms apart after a >= 45ms gap)
-                // and gently space consecutive renders by up to 16ms so VSync does not skip clumped frames.
-                let deltaMs = self.lastDecodedAtNs > 0 && nowNs > self.lastDecodedAtNs
-                    ? Int((nowNs - self.lastDecodedAtNs) / 1_000_000)
-                    : 0
-                if deltaMs >= 45 {
-                    self.burstGapDetected = true
-                } else if deltaMs >= 14 {
-                    self.burstGapDetected = false
-                }
-                self.lastDecodedAtNs = nowNs
                 self.decodeFrame(packet)
-                let nextDelayMs = (self.burstGapDetected && waitMs < 32 && deltaMs < 8) ? 14 : 0
-                self.scheduleDrain(selection, delayMs: nextDelayMs)
-                return
             case .resync:
                 self.resyncs += 1
                 self.pendingKeyframe = nil
-                self.burstGapDetected = false
+                self.backpressureStreak = 0
                 self.startup.requireKeyframe()
                 self.requestKeyframeThrottled(self.startup.windowID)
-            case nil: return
+            case nil:
+                return
             }
             self.scheduleDrain(selection)
-        }
-        if delayMs > 0 {
-            pendingPacedDrain?.cancel()
-            let item = DispatchWorkItem(block: block)
-            pendingPacedDrain = item
-            decodeQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: item)
-        } else {
-            decodeQueue.async(execute: block)
         }
     }
 
@@ -269,28 +250,32 @@ public final class IOSVideoPipeline: @unchecked Sendable {
             return
         }
 
-        let nalUnits = Self.splitAnnexBNALUs(packet.data)
-        guard !nalUnits.isEmpty else { return }
+        let nalRanges = Self.scanAnnexBNALURanges(packet.data)
+        guard !nalRanges.isEmpty else { return }
 
         let previousSets = (cachedVPS, cachedSPS, cachedPPS)
-        var sampleNALUs: [Data] = []
-        for nalu in nalUnits {
-            guard !nalu.isEmpty else { continue }
-            if isHEVC {
-                let nalType = (nalu[0] >> 1) & 0x3F
-                switch nalType {
-                case 32: self.cachedVPS = nalu
-                case 33: self.cachedSPS = nalu
-                case 34: self.cachedPPS = nalu
-                default: sampleNALUs.append(nalu)
-                }
-            } else {
-                let nalType = nalu[0] & 0x1F
-                switch nalType {
-                case 7: self.cachedSPS = nalu
-                case 8: self.cachedPPS = nalu
-                case 6, 9: break // SEI / AUD
-                default: sampleNALUs.append(nalu)
+        var sampleRanges: [Range<Int>] = []
+        sampleRanges.reserveCapacity(nalRanges.count)
+        packet.data.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            for range in nalRanges where !range.isEmpty {
+                let firstByte = base[range.lowerBound]
+                if isHEVC {
+                    let nalType = (firstByte >> 1) & 0x3F
+                    switch nalType {
+                    case 32: self.cachedVPS = Data(bytes: base.advanced(by: range.lowerBound), count: range.count)
+                    case 33: self.cachedSPS = Data(bytes: base.advanced(by: range.lowerBound), count: range.count)
+                    case 34: self.cachedPPS = Data(bytes: base.advanced(by: range.lowerBound), count: range.count)
+                    default: sampleRanges.append(range)
+                    }
+                } else {
+                    let nalType = firstByte & 0x1F
+                    switch nalType {
+                    case 7: self.cachedSPS = Data(bytes: base.advanced(by: range.lowerBound), count: range.count)
+                    case 8: self.cachedPPS = Data(bytes: base.advanced(by: range.lowerBound), count: range.count)
+                    case 6, 9: break // SEI / AUD
+                    default: sampleRanges.append(range)
+                    }
                 }
             }
         }
@@ -321,50 +306,63 @@ public final class IOSVideoPipeline: @unchecked Sendable {
             self.requestKeyframeThrottled(packet.windowID)
             return
         }
-        guard !sampleNALUs.isEmpty else {
+        guard !sampleRanges.isEmpty else {
             return
         }
 
-        // Convert Annex-B NALUs into 4-byte length-prefixed AVCC buffer.
+        // Assemble 4-byte length-prefixed AVCC directly into CMBlockBuffer in one pass.
         var totalBytes = 0
-        for n in sampleNALUs { totalBytes += 4 + n.count }
-        var avccData = Data(capacity: totalBytes)
-        for nalu in sampleNALUs {
-            var lenBE = UInt32(nalu.count).bigEndian
-            withUnsafeBytes(of: &lenBE) { avccData.append(contentsOf: $0) }
-            avccData.append(nalu)
-        }
+        for r in sampleRanges { totalBytes += 4 + r.count }
 
         var blockBuf: CMBlockBuffer?
-        let dataCount = avccData.count
-        let blockStatus: OSStatus = avccData.withUnsafeMutableBytes { rawPtr in
-            guard let base = rawPtr.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
-            var tempBuf: CMBlockBuffer?
-            let st = CMBlockBufferCreateWithMemoryBlock(
-                allocator: kCFAllocatorDefault,
-                memoryBlock: nil,
-                blockLength: dataCount,
-                blockAllocator: kCFAllocatorDefault,
-                customBlockSource: nil,
-                offsetToData: 0,
-                dataLength: dataCount,
-                flags: 0,
-                blockBufferOut: &tempBuf
+        let createStatus = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: totalBytes,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: totalBytes,
+            flags: 0,
+            blockBufferOut: &blockBuf
+        )
+        guard createStatus == kCMBlockBufferNoErr, let readyBlock = blockBuf else { return }
+
+        let copyStatus: OSStatus = packet.data.withUnsafeBytes { raw in
+            guard let srcBase = raw.bindMemory(to: UInt8.self).baseAddress else {
+                return kCMBlockBufferBadPointerParameterErr
+            }
+            var dstPtr: UnsafeMutablePointer<CChar>?
+            var lengthAtOffset: Int = 0
+            var totalLength: Int = 0
+            let ptrStatus = CMBlockBufferGetDataPointer(
+                readyBlock,
+                atOffset: 0,
+                lengthAtOffsetOut: &lengthAtOffset,
+                totalLengthOut: &totalLength,
+                dataPointerOut: &dstPtr
             )
-            guard st == kCMBlockBufferNoErr, let created = tempBuf else { return st }
-            let rep = CMBlockBufferReplaceDataBytes(
-                with: base,
-                blockBuffer: created,
-                offsetIntoDestination: 0,
-                dataLength: dataCount
-            )
-            blockBuf = created
-            return rep
+            guard ptrStatus == kCMBlockBufferNoErr, let dstBase = dstPtr, totalLength >= totalBytes else {
+                return ptrStatus == kCMBlockBufferNoErr ? kCMBlockBufferBadLengthParameterErr : ptrStatus
+            }
+            var offset = 0
+            for range in sampleRanges {
+                var lenBE = UInt32(range.count).bigEndian
+                withUnsafeBytes(of: &lenBE) { lenRaw in
+                    if let lenBase = lenRaw.baseAddress {
+                        memcpy(dstBase.advanced(by: offset), lenBase, 4)
+                    }
+                }
+                offset += 4
+                memcpy(dstBase.advanced(by: offset), srcBase.advanced(by: range.lowerBound), range.count)
+                offset += range.count
+            }
+            return kCMBlockBufferNoErr
         }
-        guard blockStatus == kCMBlockBufferNoErr, let readyBlock = blockBuf else { return }
+        guard copyStatus == kCMBlockBufferNoErr else { return }
 
         var sampleBuffer: CMSampleBuffer?
-        var sizeArray = [dataCount]
+        var sizeArray = [totalBytes]
         var timing = CMSampleTimingInfo(
             duration: .invalid,
             presentationTimeStamp: CMTime(value: CMTimeValue(packet.timestampUS), timescale: 1_000_000),
@@ -400,10 +398,15 @@ public final class IOSVideoPipeline: @unchecked Sendable {
             return
         }
         guard layer.isReadyForMoreMediaData else {
-            self.startup.requireKeyframe()
-            self.requestKeyframeThrottled(packet.windowID)
+            backpressureStreak += 1
+            if isKeyframe || backpressureStreak >= 3 {
+                backpressureStreak = 0
+                self.startup.requireKeyframe()
+                self.requestKeyframeThrottled(packet.windowID)
+            }
             return
         }
+        backpressureStreak = 0
 
         let firstSample = startup.enqueue(keyframe: isKeyframe, at: DispatchTime.now().uptimeNanoseconds)
         if firstSample {
@@ -465,35 +468,41 @@ public final class IOSVideoPipeline: @unchecked Sendable {
         if hevcFailures == 2 { onHevcFailure?(windowID) }
     }
 
-    private static func splitAnnexBNALUs(_ data: Data) -> [Data] {
-        var result: [Data] = []
-        let bytes = [UInt8](data)
-        let count = bytes.count
-        var i = 0
-        var naluStart = -1
+    private static func scanAnnexBNALURanges(_ data: Data) -> [Range<Int>] {
+        let count = data.count
+        guard count > 3 else { return [] }
+        return data.withUnsafeBytes { raw in
+            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else { return [] }
+            var result: [Range<Int>] = []
+            result.reserveCapacity(6)
+            var i = 0
+            var naluStart = -1
 
-        while i < count {
-            var startCodeLen = 0
-            if i + 3 < count && bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 0 && bytes[i + 3] == 1 {
-                startCodeLen = 4
-            } else if i + 2 < count && bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 1 {
-                startCodeLen = 3
-            }
-
-            if startCodeLen > 0 {
-                if naluStart >= 0 && i > naluStart {
-                    result.append(Data(bytes[naluStart..<i]))
+            while i < count {
+                var startCodeLen = 0
+                if bytes[i] == 0 {
+                    if i + 3 < count && bytes[i + 1] == 0 && bytes[i + 2] == 0 && bytes[i + 3] == 1 {
+                        startCodeLen = 4
+                    } else if i + 2 < count && bytes[i + 1] == 0 && bytes[i + 2] == 1 {
+                        startCodeLen = 3
+                    }
                 }
-                i += startCodeLen
-                naluStart = i
-            } else {
-                i += 1
+
+                if startCodeLen > 0 {
+                    if naluStart >= 0 && i > naluStart {
+                        result.append(naluStart..<i)
+                    }
+                    i += startCodeLen
+                    naluStart = i
+                } else {
+                    i += 1
+                }
             }
+            if naluStart >= 0 && naluStart < count {
+                result.append(naluStart..<count)
+            }
+            return result
         }
-        if naluStart >= 0 && naluStart < count {
-            result.append(Data(bytes[naluStart..<count]))
-        }
-        return result
     }
 
     private static func makeH264FormatDescription(sps: Data, pps: Data) -> CMVideoFormatDescription? {
@@ -562,7 +571,10 @@ public final class VideoDisplayHostView: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         displayLayer.frame = bounds
+        CATransaction.commit()
     }
 }
 
@@ -589,6 +601,12 @@ public struct IOSVideoDisplayRenderer: UIViewRepresentable {
     }
 
     public func updateUIView(_ uiView: VideoDisplayHostView, context: Context) {
-        uiView.displayLayer.videoGravity = fitMode == .fill ? .resizeAspectFill : .resizeAspect
+        let desired: AVLayerVideoGravity = fitMode == .fill ? .resizeAspectFill : .resizeAspect
+        if uiView.displayLayer.videoGravity != desired {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            uiView.displayLayer.videoGravity = desired
+            CATransaction.commit()
+        }
     }
 }

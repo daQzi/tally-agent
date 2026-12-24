@@ -640,3 +640,7 @@
 "settings.compact.network_permissions_diag" = "网络、权限与诊断";
 "settings.compact.about" = "关于";
 "settings.compact.bound_hosts" = "已绑 %d/%d 台";
+"settings.compact.pause_all_alerts" = "暂停全部提醒";
+"settings.compact.hotkeys_startup" = "快捷键与启动";
+"capsule.hide" = "隐藏胶囊";
+"win.agent_hotkeys_hint" = "快捷键：Ctrl+Alt+P 呼出工作台 · Ctrl+Alt+H 显示/隐藏胶囊 · Ctrl+Alt+Shift+P 切换熄屏防窥";

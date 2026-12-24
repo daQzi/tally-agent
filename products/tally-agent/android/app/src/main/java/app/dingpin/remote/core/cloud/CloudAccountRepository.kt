@@ -334,11 +334,6 @@ class CloudAccountRepository(
         )
     }.getOrNull()
 
-    suspend fun confirmQrLogin(@Suppress("UNUSED_PARAMETER") ticket: String): Boolean {
-        _state.update { it.copy(errorMessage = "当前服务器使用账号密码登录，请在电脑端直接输入账号密码登录") }
-        return false
-    }
-
     suspend fun refreshAll() {
         if (!_state.value.isCloudEnabled || !_state.value.isLoggedIn) return
         fetchMe()

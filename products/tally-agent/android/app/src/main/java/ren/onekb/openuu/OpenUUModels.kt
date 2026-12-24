@@ -953,7 +953,6 @@ sealed class ControlEvent {
         val hevcUnsupported: Boolean = false
     ) : ControlEvent()
     data class CongestionHint(val windowId: Int) : ControlEvent()
-    data class ResizeWindow(val windowId: Int, val width: Float, val height: Float) : ControlEvent()
     data class Mouse(
         val windowId: Int,
         val x: Float,
@@ -1068,11 +1067,6 @@ sealed class ControlEvent {
                     )
                     "congestion_hint" -> CongestionHint(
                         windowId = obj.optLong("window_id", 0L).toInt()
-                    )
-                    "resize_window" -> ResizeWindow(
-                        windowId = obj.optLong("window_id", 0L).toInt(),
-                        width = obj.optDouble("width", 0.0).toFloat(),
-                        height = obj.optDouble("height", 0.0).toFloat()
                     )
                     "mouse" -> Mouse(
                         windowId = obj.optLong("window_id", 0L).toInt(),

@@ -4,6 +4,19 @@ import Foundation
 enum LiveWorkspaceReplay {
     static func main() throws {
         let studioURL = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("phone-studio.json")
+        struct LayoutCases: Decodable {
+            struct Case: Decodable { let report: LayoutReport; let newer, matchesMax: Bool }
+            let snapshot: DingPinPinsSnapshotExt
+            let previous: LayoutReport
+            let reports: [Case]
+        }
+        let cases = try JSONDecoder().decode(LayoutCases.self, from: Data(contentsOf:
+            studioURL.deletingLastPathComponent().appendingPathComponent("window-layout-cases.json")))
+        precondition(cases.snapshot.windowLayout?.supportsMaximize == true)
+        for item in cases.reports {
+            precondition(item.report.isNewer(than: cases.previous) == item.newer)
+            precondition(item.report.matches(.maximize) == item.matchesMax)
+        }
         struct Frame: Decodable {
             let host, pin, bot: String
             let window: UInt32

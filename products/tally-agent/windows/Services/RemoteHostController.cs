@@ -76,7 +76,6 @@ public sealed partial class RemoteHostController : IDisposable
     private long _lastInteractionMs;
     private volatile bool _remoteAudioEnabled = true;
     private volatile int _requestedLongEdge;
-    private bool _muteHostSpeakers;
     private volatile int _requestedFps = 30;
     private volatile int _requestedBitrateKbps = 3000;
     private volatile bool _highQuality;
@@ -104,15 +103,21 @@ public sealed partial class RemoteHostController : IDisposable
     private int _appListPushRunning;
     private int _appListPushPendingInclude;
 
+    private volatile RemoteAccessState _accessStateSnapshot = new(false, "", null, true, false, false);
+
     public bool IsRunning { get; private set; }
     public event Action<bool>? RunningStateChanged;
-    public RemoteAccessState AccessState
+    public RemoteAccessState AccessState => _accessStateSnapshot;
+
+    private void RefreshAccessStateSnapshot()
     {
-        get
-        {
-            lock (_targetGate)
-                return new(IsClientConnected, _remoteDevice, _activeTargetName, _settings.Current.AllowRemoteControl, IsPrivacyCurtainActive, _paused);
-        }
+        _accessStateSnapshot = new RemoteAccessState(
+            IsClientConnected,
+            _remoteDevice,
+            _activeTargetName,
+            _settings.Current.AllowRemoteControl,
+            IsPrivacyCurtainActive,
+            _paused);
     }
     public bool IsClientConnected { get; private set; }
     public bool IsPrivacyCurtainActive { get; private set; }
@@ -166,6 +171,7 @@ public sealed partial class RemoteHostController : IDisposable
         _settings = settings;
         _agentHooks = agentHooks;
         LanIp = DetectBestLanIpv4();
+        RefreshAccessStateSnapshot();
 
         if (_agentHooks != null)
         {
@@ -179,6 +185,7 @@ public sealed partial class RemoteHostController : IDisposable
         _paused = true;
         StopHost();
         if (IsPrivacyCurtainActive) SetPrivacyCurtain(false);
+        lock (_targetGate) { RefreshAccessStateSnapshot(); }
         try { File.WriteAllText(_pausePath, ""); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Trace.TraceError("Cannot persist remote pause: {0}", e.Message); }
     }
@@ -188,6 +195,7 @@ public sealed partial class RemoteHostController : IDisposable
         try { File.Delete(_pausePath); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Trace.TraceError("Cannot resume remote access: {0}", e.Message); return; }
         _paused = false;
+        lock (_targetGate) { RefreshAccessStateSnapshot(); }
         StartHost();
         StateChanged?.Invoke();
     }
@@ -198,9 +206,11 @@ public sealed partial class RemoteHostController : IDisposable
         if (File.Exists(_pausePath))
         {
             _paused = true;
+            lock (_targetGate) { RefreshAccessStateSnapshot(); }
             StateChanged?.Invoke();
             return;
         }
+        lock (_targetGate) RetireLayoutLocked();
         var allowDingPin = _settings.Current.AllowDingPinNetwork;
         var allowTailscale = _settings.Current.AllowTailscale;
         if (!allowDingPin && !allowTailscale) return;
@@ -255,7 +265,7 @@ public sealed partial class RemoteHostController : IDisposable
             _settings.Save();
         }
 
-        _mobileViewport.RestoreCrashLeftoversOnStartup();
+
         RegisterTakeoverSignalListener();
         SubscribeNetworkChangeEvents();
         IsRunning = true;
@@ -280,6 +290,7 @@ public sealed partial class RemoteHostController : IDisposable
         {
             IsClientConnected = false;
             _remoteDevice = "";
+            RefreshAccessStateSnapshot();
         }
         if (IsRunning) RecordConnectionEvent("host_stopped");
         UnsubscribeNetworkChangeEvents();
@@ -293,7 +304,7 @@ public sealed partial class RemoteHostController : IDisposable
             _bridge.StatusChanged -= HandleStatusChanged;
             _bridge.StopHost();
         }
-        _mobileViewport.RestoreAllNow();
+        _layoutWorker.Wait(TimeSpan.FromSeconds(3));
         IsRunning = false;
         RunningStateChanged?.Invoke(false);
         BoundPort = 0;
@@ -319,6 +330,7 @@ public sealed partial class RemoteHostController : IDisposable
     public void SetPrivacyCurtain(bool enabled, bool? lockOnExit = null)
     {
         IsPrivacyCurtainActive = enabled;
+        lock (_targetGate) { RefreshAccessStateSnapshot(); }
         if (lockOnExit.HasValue)
         {
             _settings.Current.PrivacyLockOnExit = lockOnExit.Value;
@@ -407,8 +419,8 @@ public sealed partial class RemoteHostController : IDisposable
                 _remoteDevice = new string(name.Where(c => !char.IsControl(c) &&
                     char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format).Take(64).ToArray()).Trim();
                 StopStreamingLocked();
+                _layout = new LayoutSequence();
                 _remoteAudioEnabled = true;
-                _muteHostSpeakers = false;
                 _highQuality = false;
                 _lockedOriginal = false;
                 _stableFps = false;
@@ -426,8 +438,8 @@ public sealed partial class RemoteHostController : IDisposable
                 _requestedLongEdge = 0;
                 RecomputeAdaptiveStreamTargets();
                 IsClientConnected = true;
+                RefreshAccessStateSnapshot();
             }
-            _mobileViewport.CancelDisconnectRestore();
             UpdateHostDiagState();
             PushPinsSnapshot();
             PushAgentHooksFeed();
@@ -442,7 +454,7 @@ public sealed partial class RemoteHostController : IDisposable
                 IsClientConnected = false;
                 _remoteDevice = "";
                 StopStreamingLocked();
-                _mobileViewport.ScheduleDisconnectRestore();
+                RefreshAccessStateSnapshot();
             }
             UpdateHostDiagState();
             if (IsPrivacyCurtainActive && _settings.Current.PrivacyLockOnExit)
@@ -510,7 +522,6 @@ public sealed partial class RemoteHostController : IDisposable
                     var stopped = evt.WindowId.GetValueOrDefault();
                     if (stopped != 0 && _activeTargetWindowId != 0 && stopped != _activeTargetWindowId) break;
                     StopStreamingLocked();
-                    _mobileViewport.ScheduleSessionRestore();
                     UpdateHostDiagState();
                 }
                 break;
@@ -519,7 +530,7 @@ public sealed partial class RemoteHostController : IDisposable
                 lock (_targetGate)
                 {
                     if (_activeTargetWindowId == 0 || (evt.WindowId is > 0 && evt.WindowId != _activeTargetWindowId)) break;
-                    if (evt.WindowId.GetValueOrDefault() == 0) PushTopology(_activeTargetWindowId, _activeTargetBundleId);
+                    PushTopology(_activeTargetWindowId, _activeTargetBundleId);
                     Interlocked.Exchange(ref _forceNextKeyframe, 1);
                 }
                 break;
@@ -596,19 +607,7 @@ public sealed partial class RemoteHostController : IDisposable
                 lock (_targetGate)
                 {
                     _remoteAudioEnabled = evt.AudioEnabled ?? true;
-                    _muteHostSpeakers = evt.MuteHost ?? false;
                     UpdateRemoteAudioLocked();
-                }
-                break;
-
-            case "resize_window":
-                if (_settings.Current.AllowRemoteControl && evt.WindowId.HasValue && evt.WindowId.Value != FullDesktopWindowId)
-                {
-                    var hwnd = ResolveHwndFromWireId(evt.WindowId.Value);
-                    if (hwnd != 0)
-                    {
-                        WinMediaBridge.dp_win_resize_window(hwnd, (int)(evt.Width ?? 1280), (int)(evt.Height ?? 800));
-                    }
                 }
                 break;
 
@@ -639,69 +638,6 @@ public sealed partial class RemoteHostController : IDisposable
                     else
                         WinMediaBridge.dp_win_inject_scroll_phased(targetHwnd, x, y, evt.DeltaX ?? 0, evt.DeltaY ?? 0,
                             (evt.IsContinuous ?? true) ? 1 : 0, evt.Modifiers ?? 0, evt.ScrollPhase ?? 0, evt.MomentumPhase ?? 0);
-                }
-                break;
-
-            case "mobile_viewport":
-                if (_settings.Current.AllowRemoteControl)
-                {
-                    var winId = evt.TargetWindowId ?? _activeTargetWindowId;
-                    // A delayed layout must not move a window after its stream was retired.
-                    if (evt.ForceRestoreAll != true && evt.Enabled == true &&
-                        (winId == 0 || winId != _activeTargetWindowId)) break;
-                    var (hwnd, bundleId) = ResolveTargetWindowForViewport(winId);
-                    _mobileViewport.ApplyViewport(
-                        enabled: evt.Enabled ?? false,
-                        canvasWidthPt: evt.CanvasWidthPt ?? 0,
-                        canvasHeightPt: evt.CanvasHeightPt ?? 0,
-                        preferredBaseWidth: evt.PreferredBaseWidth ?? 0,
-                        deviceKind: evt.DeviceKind ?? "phone",
-                        targetWindowId: winId,
-                        resolvedHwnd: hwnd,
-                        appProcessOrBundle: bundleId,
-                        fontZoomDelta: evt.FontZoomDelta ?? 0,
-                        hasDefaultZoomOverride: evt.HasDefaultZoomOverride ?? false,
-                        defaultZoomSteps: evt.DefaultZoomSteps ?? 0,
-                        heightOverflowPolicy: evt.HeightOverflowPolicy ?? 0,
-                        deferRestoreUntilDisconnect: evt.DeferRestoreUntilDisconnect ?? false,
-                        hasDisconnectGraceOverride: evt.HasDisconnectGraceOverride ?? false,
-                        disconnectGraceSecs: evt.DisconnectGraceSecs ?? 0,
-                        forceRestoreAll: evt.ForceRestoreAll ?? false);
-                    Interlocked.Exchange(ref _forceNextKeyframe, 1);
-                    var tel = _mobileViewport.GetLastTelemetry(winId);
-                    SendExt("adapt_state", new AdaptStateExt
-                    {
-                        PinId = null,
-                        BundleId = bundleId,
-                        Profile = "generic",
-                        UseVirtualDisplay = false,
-                        RecommendedGesturePreset = "trackpad",
-                        MobileStageFitActive = _mobileViewport.ActiveTargetWindowId != 0,
-                        SupportsMobileStageFit = winId != FullDesktopWindowId,
-                        AdaptStatus = winId == FullDesktopWindowId ? "full_desktop" : (tel?.Status ?? "snug_exact"),
-                        ZoomSupported = tel?.ZoomSupported ?? MobileZoomBook.IsZoomable(bundleId),
-                        RecommendedSplitFocus = tel?.RecommendedSplitFocus,
-                        ActualWindowWidth = tel?.ActualWidth,
-                        ActualWindowHeight = tel?.ActualHeight,
-                        AdaptReason = tel?.ReasonText
-                    });
-                }
-                else
-                {
-                    SendExt("adapt_state", new AdaptStateExt
-                    {
-                        PinId = null,
-                        BundleId = string.Empty,
-                        Profile = "generic",
-                        UseVirtualDisplay = false,
-                        RecommendedGesturePreset = "trackpad",
-                        MobileStageFitActive = false,
-                        SupportsMobileStageFit = false,
-                        AdaptStatus = "read_only_mode",
-                        ZoomSupported = false,
-                        RecommendedSplitFocus = "right_chat",
-                        AdaptReason = "只读观看模式：未移动桌面原窗口，可在手机端使用局部聚焦查看"
-                    });
                 }
                 break;
 
@@ -945,11 +881,8 @@ public sealed partial class RemoteHostController : IDisposable
                 }
                 break;
 
-            case "restore_all_windows":
-                if (_settings.Current.AllowRemoteControl)
-                {
-                    _mobileViewport.RestoreAllNow();
-                }
+            case "window_layout":
+                EnqueueLayout(payloadJson);
                 break;
 
             case "send_sas":
@@ -987,7 +920,6 @@ public sealed partial class RemoteHostController : IDisposable
     {
         if (!_acceptingClients || _paused || !IsClientConnected) return;
         StopStreamingLocked();
-        _mobileViewport.ResumeWindow(wireWindowId);
         _activeTargetWindowId = wireWindowId;
         _metricsStart = Stopwatch.GetTimestamp();
         _captured = _encoded = _encoderRebuilds = _keyframesSent = 0;
@@ -995,6 +927,7 @@ public sealed partial class RemoteHostController : IDisposable
         _highRefreshBlockedUntil = 0;
         _activeTargetBundleId = bundleId;
         _activeTargetName = targetName;
+        RefreshAccessStateSnapshot();
         StateChanged?.Invoke();
         _lastCongestionIdrAt = 0;
         _relayRampStartedAt = IsRelayLink ? Environment.TickCount64 : 0;
@@ -1083,7 +1016,9 @@ public sealed partial class RemoteHostController : IDisposable
             if (!_settings.Current.AllowRemoteControl)
             {
                 ReleaseRemoteInputLocked();
+                RetireLayoutLocked();
             }
+            RefreshAccessStateSnapshot();
         }
         StateChanged?.Invoke();
         PushPinsSnapshot();
@@ -1103,6 +1038,7 @@ public sealed partial class RemoteHostController : IDisposable
 
     private void StopStreamingLocked()
     {
+        RetireLayoutLocked();
         ReleaseRemoteInputLocked();
         _inputSize = default;
         Interlocked.Increment(ref _targetRequest);
@@ -1111,6 +1047,7 @@ public sealed partial class RemoteHostController : IDisposable
         if (_activeTargetName != null)
         {
             _activeTargetName = null;
+            RefreshAccessStateSnapshot();
             StateChanged?.Invoke();
         }
         _relayRampStartedAt = 0;
@@ -1313,6 +1250,7 @@ public sealed partial class RemoteHostController : IDisposable
                         PushTopology(wireWindowId, bundleId);
                     }
                 }
+                Interlocked.Increment(ref _captureSample);
                 var (evenW, evenH) = RemoteVideoPolicy.EncodeSize(w, h, _requestedLongEdge);
                 var nowTickMs = Environment.TickCount64;
                 var needKeyframeNow = Volatile.Read(ref _forceNextKeyframe) != 0;
@@ -1606,11 +1544,13 @@ public sealed partial class RemoteHostController : IDisposable
         long request;
         lock (_targetGate)
         {
-            if (windowId.GetValueOrDefault() != 0 && windowId == _activeTargetWindowId &&
+            var matchesActive = _streamCts != null &&
                 string.Equals(bundleId, _activeTargetBundleId, StringComparison.OrdinalIgnoreCase) &&
-                _streamCts != null)
+                ((windowId.GetValueOrDefault() != 0 && windowId == _activeTargetWindowId) ||
+                 (bundleId == FullDesktopBundleId && _activeTargetWindowId == FullDesktopWindowId));
+            if (matchesActive)
             {
-                PushTopology(_activeTargetWindowId, bundleId);
+                PushTopology(_activeTargetWindowId, _activeTargetBundleId);
                 Interlocked.Exchange(ref _forceNextKeyframe, 1);
                 return;
             }
@@ -1662,20 +1602,6 @@ public sealed partial class RemoteHostController : IDisposable
         return candidates.FirstOrDefault(t => t.Id != 0 && t.Id != FullDesktopWindowId &&
             (windowId.GetValueOrDefault() == 0 || windowId == t.Id) &&
             IsWindow(new IntPtr(unchecked((long)ResolveHwndFromWireId(t.Id)))), (Id: 0u, Name: ""));
-    }
-
-    private (ulong Hwnd, string BundleId) ResolveTargetWindowForViewport(uint wireId)
-    {
-        if (wireId == 0 || wireId == FullDesktopWindowId) return (0, string.Empty);
-        var running = _appLibrary.BuildAppList(includeInstalled: false);
-        foreach (var app in running)
-        {
-            if (app.Windows.Any(w => w.WindowId == wireId))
-            {
-                return (wireId, app.BundleId);
-            }
-        }
-        return (wireId, string.Empty);
     }
 
     public void UpdateHostDiagState()

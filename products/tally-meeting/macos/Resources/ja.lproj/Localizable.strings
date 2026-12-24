@@ -640,3 +640,7 @@
 "settings.compact.network_permissions_diag" = "ネットワーク・権限・診断";
 "settings.compact.about" = "このアプリについて";
 "settings.compact.bound_hosts" = "%d/%d 台をバインド済み";
+"settings.compact.pause_all_alerts" = "すべての通知を一時停止";
+"settings.compact.hotkeys_startup" = "ショートカットと起動";
+"capsule.hide" = "カプセルを隠す";
+"win.agent_hotkeys_hint" = "ショートカット：Ctrl+Alt+P コンパニオンを開く · Ctrl+Alt+H カプセル切替 · Ctrl+Alt+Shift+P プライバシー幕";

@@ -8,7 +8,6 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using DingPin.Windows.Bridge;
 using DingPin.Windows.Models;
@@ -37,7 +36,9 @@ public partial class MainWindow : Window
     public bool CanRunBackground => _startupUpdateCheckComplete && _requiredUpdate is null;
     public bool CanUseApp => CanRunBackground && !_showLaunchUpdate;
     public event Action? UpdateCheckCompleted;
+    public event Action? AccessGateChanged;
     public event Action<bool>? CapsuleVisibilityChanged;
+    public event Action<bool>? CapsuleAutoTuckChanged;
     public event Action<bool>? CapsuleStealthChanged;
 
     private string? _lastQrPayloadRendered;
@@ -74,11 +75,9 @@ public partial class MainWindow : Window
 
         _agentSessionsHandler = () => Dispatcher.BeginInvoke(() =>
         {
-            if (IsVisible && WindowState != WindowState.Minimized)
-            {
-                RefreshAgentSessionsView();
-                RefreshAgentHookRows();
-            }
+            if (!IsVisible || WindowState == WindowState.Minimized) return;
+            if (AgentPanel.IsVisible) RefreshAgentSessionsView();
+            if (SettingsPanel.IsVisible && AgentHooksExpander?.IsExpanded == true) RefreshAgentHookRows();
         });
         _remoteChangedHandler = () => Dispatcher.BeginInvoke(RefreshRemoteView);
         _l10nChangedHandler = (_, _) => Dispatcher.BeginInvoke(RefreshLocalizedLabels);
@@ -97,7 +96,11 @@ public partial class MainWindow : Window
         RefreshAgentSessionsView();
         RefreshRemoteView();
 
-        SourceInitialized += (_, _) => DwmThemeHelper.ApplyWindowTheme(this, ThemeService.Instance.IsCurrentlyDark);
+        SourceInitialized += (_, _) =>
+        {
+            DwmThemeHelper.ApplyWindowTheme(this, ThemeService.Instance.IsCurrentlyDark);
+            DwmThemeHelper.SetExcludeFromCapture(this, _settings.Current.HideInScreenShare);
+        };
         _themeHandler = isDark => Dispatcher.BeginInvoke(() => DwmThemeHelper.ApplyWindowTheme(this, isDark));
         ThemeService.Instance.ThemeApplied += _themeHandler;
         LaunchIntro.Finished += RefreshUpdateGate;
@@ -121,6 +124,7 @@ public partial class MainWindow : Window
         IsVisibleChanged += (_, _) =>
         {
             RefreshLaunchIntro();
+            SyncPairingRefresh();
             if (IsVisible)
             {
                 RefreshAgentSessionsView();
@@ -177,7 +181,6 @@ public partial class MainWindow : Window
             });
             SelectComboTag(LanguageCombo, _settings.Current.LanguageCode);
             SelectComboTag(UpdateChannelCombo, _settings.Current.UpdateChannel);
-            SidebarVersionText.Text = $"v{UpdateService.GetCurrentVersion()}";
             SelfHostNetworkRow.Visibility = _cloudAccount.IsFeatureEnabled ? Visibility.Collapsed : Visibility.Visible;
             CurrentVersionLabel.Text = L10nService.Instance.Format("update.current_version", UpdateService.GetCurrentVersion());
 
@@ -185,7 +188,6 @@ public partial class MainWindow : Window
             PauseAllWatchAlertsCheck.IsChecked = _settings.Current.WatchAlertsPaused;
             AgentAutoInstallCheck.IsChecked = _settings.Current.AgentHooks.AutoInstallDetectedAgents;
             NotifyOnCompletionCheck.IsChecked = _settings.Current.AgentHooks.NotifyOnCompletion;
-            BotExternalPushCheck.IsChecked = _settings.Current.AgentHooks.BotExternalPushEnabled;
             AlwaysExternalPushCheck.IsChecked = _settings.Current.AgentHooks.AlwaysDispatchExternalPush;
             SelectComboTag(PresenceAwayCombo, _settings.Current.AgentHooks.PresenceAwaySeconds.ToString());
             SelectComboTag(WebhookProviderCombo, _settings.Current.WebhookProvider switch
@@ -205,13 +207,14 @@ public partial class MainWindow : Window
             });
             WebhookUrlBox.Text = _settings.Current.WebhookUrl;
             WebhookChatIdBox.Text = _settings.Current.WebhookTelegramChatId;
-            RefreshAgentHookRows();
+            UpdateWebhookVisibility();
 
             LaunchAtLoginCheck.IsChecked = _settings.Current.LaunchAtLogin;
+            OpenHomeOnLaunchCheck.IsChecked = _settings.Current.OpenHomeOnLaunch;
             AutoStartRemoteHostCheck.IsChecked = _settings.Current.AutoStartRemoteHost;
             CapsuleVisibleCheck.IsChecked = _settings.Current.CapsuleVisible;
+            CapsuleAutoTuckCheck.IsChecked = _settings.Current.CapsuleAutoTuck;
             HideInScreenShareCheck.IsChecked = _settings.Current.HideInScreenShare;
-            RefreshServiceStatusUi();
             AllowRemoteControlCheck.IsChecked = _settings.Current.AllowRemoteControl;
             DingPinNetworkCheck.IsChecked = _settings.Current.AllowDingPinNetwork;
             TailscaleCheck.IsChecked = _settings.Current.AllowTailscale;
@@ -238,10 +241,10 @@ public partial class MainWindow : Window
 
     private void RefreshLocalizedLabels()
     {
-        SidebarVersionText.Text = $"v{UpdateService.GetCurrentVersion()}";
         CurrentVersionLabel.Text = L10nService.Instance.Format("update.current_version", UpdateService.GetCurrentVersion());
         LinkDiagnosticsPanel.RefreshLocalizedText();
-        RefreshServiceStatusUi();
+        if (SettingsPanel.IsVisible && NetworkDiagExpander.IsExpanded) RefreshServiceStatusUi();
+        RefreshRemoteView();
     }
 
     private void RefreshAgentSessionsView()
@@ -338,10 +341,14 @@ public partial class MainWindow : Window
         }
     }
 
+    private DingPinServiceStatus _cachedServiceStatus = DingPinServiceStatus.NotInstalled;
+
     private void SyncPairingRefresh()
     {
-        if ((!RemotePanel.IsVisible || WindowState == WindowState.Minimized) &&
-            WindowsServiceManager.QueryStatus() == DingPinServiceStatus.NotInstalled)
+        var needPoll = IsVisible &&
+            (RemotePanel.IsVisible || (SettingsPanel.IsVisible && NetworkDiagExpander.IsExpanded)) &&
+            WindowState != WindowState.Minimized;
+        if (!needPoll && _cachedServiceStatus == DingPinServiceStatus.NotInstalled)
         {
             _pairingRefreshTimer.Stop();
             return;
@@ -351,6 +358,10 @@ public partial class MainWindow : Window
         _ = RefreshPairingDetailsAsync();
     }
 
+    private bool _bindingCodeRequestInFlight;
+    private string _cachedTailscaleAddress = string.Empty;
+    private int _hookRowsScanVersion;
+
     private async Task RefreshPairingDetailsAsync()
     {
         if (_servicePairingLoading || _connectionModesSaving || _accessChangePending) return;
@@ -358,8 +369,12 @@ public partial class MainWindow : Window
         var revision = _accessRevision;
         try
         {
-            _servicePairing = null;
-            if (WindowsServiceManager.QueryStatus() == DingPinServiceStatus.Running)
+            var tailscale = await Task.Run(DingPinTransportBridge.GetTailscaleAddress);
+            var status = await Task.Run(WindowsServiceManager.QueryStatus);
+            if (revision != _accessRevision) return;
+            _cachedTailscaleAddress = tailscale;
+            _cachedServiceStatus = status;
+            if (status == DingPinServiceStatus.Running)
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
                 var reply = await WindowsServiceManager.SendPipeCommandAsync("""{"cmd":"status"}""", ct: timeout.Token);
@@ -380,13 +395,25 @@ public partial class MainWindow : Window
                             state.TryGetProperty("lanIp", out var lan) ? lan.GetString() ?? "" : "");
                         if (RemotePanel.IsVisible)
                         {
-                            var sharedPin = _settings.ReadStoredAccessPin();
+                            var sharedPin = await Task.Run(_settings.ReadStoredAccessPin);
                             if (!string.IsNullOrEmpty(sharedPin)) _settings.Current.SavedAccessPin = sharedPin;
                         }
                     }
+                    else
+                    {
+                        _servicePairing = null;
+                    }
+                }
+                else
+                {
+                    _servicePairing = null;
                 }
             }
-            else _serviceAccess = null;
+            else
+            {
+                _servicePairing = null;
+                _serviceAccess = null;
+            }
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
         {
@@ -395,8 +422,10 @@ public partial class MainWindow : Window
         finally
         {
             _servicePairingLoading = false;
-            if (RemotePanel.IsVisible) RefreshRemoteView();
-            else RefreshAccessNotice();
+            if (RemotePanel.IsVisible || (SettingsPanel.IsVisible && NetworkDiagExpander.IsExpanded))
+                RefreshRemoteView();
+            else
+                RefreshAccessNotice();
         }
     }
 
@@ -463,7 +492,7 @@ public partial class MainWindow : Window
         if (!IsVisible || WindowState == WindowState.Minimized) return;
         var allowDingPin = _settings.Current.AllowDingPinNetwork;
         var allowTailscale = _settings.Current.AllowTailscale;
-        var tailscale = DingPinTransportBridge.GetTailscaleAddress();
+        var tailscale = _cachedTailscaleAddress;
         var port = _servicePairing?.Port ?? _remoteHost.BoundPort;
         var code = _servicePairing?.Code ?? _remoteHost.DeviceCode;
         var pin = _servicePairing is not null ? _settings.Current.SavedAccessPin : _remoteHost.AccessPin;
@@ -471,7 +500,7 @@ public partial class MainWindow : Window
         var address = tailscale.Contains(':') ? $"[{tailscale}]" : tailscale;
         var l10n = L10nService.Instance;
 
-        SidebarHostStatusText.Text = access.Paused ? l10n["remote.access.paused"] :
+        RemoteHostStatusText.Text = access.Paused ? l10n["remote.access.paused"] :
             _servicePairing is not null ? l10n.Format("settings.remote.service_started", port) : _remoteHost.StatusText;
         TailscaleAddressText.Text = tailscale.Length == 0 ? l10n["connection.tailscale_missing"] : $"{address}:{(port > 0 ? port : 39481)}";
         DingPinNetworkCheck.IsEnabled = !_connectionModesSaving;
@@ -484,8 +513,15 @@ public partial class MainWindow : Window
             ? l10n["settings.remote.privacy_exit"]
             : l10n["settings.remote.privacy_btn"];
 
-        if (_cloudAccount.IsAuthenticated && string.IsNullOrEmpty(_cloudAccount.LatestBindingCode) && _remoteHost.EndpointId.Length == 64)
-            _ = _cloudAccount.CreateHostBindingCodeAsync();
+        if (!_bindingCodeRequestInFlight &&
+            _cloudAccount.IsAuthenticated &&
+            string.IsNullOrEmpty(_cloudAccount.LatestBindingCode) &&
+            _remoteHost.EndpointId.Length == 64)
+        {
+            _bindingCodeRequestInFlight = true;
+            _ = _cloudAccount.CreateHostBindingCodeAsync().ContinueWith(
+                _ => Dispatcher.BeginInvoke(() => _bindingCodeRequestInFlight = false));
+        }
         var payload = RemoteHostController.BuildPairingUri(
                 _servicePairing?.DeviceId ?? _remoteHost.DeviceId, _servicePairing?.Fingerprint ?? _remoteHost.PairingFingerprint, code, pin,
                 _servicePairing?.Lan ?? _remoteHost.LanIp, tailscale, port, allowDingPin, allowTailscale,
@@ -558,13 +594,35 @@ public partial class MainWindow : Window
         RemotePanel.Visibility = section == "remote" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPanel.Visibility = section == "settings" ? Visibility.Visible : Visibility.Collapsed;
         if (section == "agent") RefreshAgentSessionsView();
-        if (section == "settings") { RefreshAgentHookRows(); RefreshCloudUi(); }
-        if (section == "remote" && !_remoteHost.IsRunning && WindowsServiceManager.QueryStatus() != DingPinServiceStatus.Running)
+        if (section == "settings")
         {
-            _remoteHost.StartHost();
+            RefreshCloudUi();
+            if (AgentHooksExpander.IsExpanded) RefreshAgentHookRows();
+            if (NetworkDiagExpander.IsExpanded)
+            {
+                RefreshServiceStatusUi();
+                SyncPairingRefresh();
+            }
+        }
+        if (section == "remote")
+        {
+            SyncPairingRefresh();
+            if (!_remoteHost.IsRunning && _cachedServiceStatus != DingPinServiceStatus.Running)
+            {
+                _ = Task.Run(WindowsServiceManager.QueryStatus).ContinueWith(t =>
+                {
+                    if (t.IsFaulted || t.IsCanceled) return;
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        _cachedServiceStatus = t.Result;
+                        if (t.Result != DingPinServiceStatus.Running && !_remoteHost.IsRunning)
+                            _remoteHost.StartHost();
+                    });
+                });
+            }
         }
 
-        var btns = new[] { NavAgentBtn, NavRemoteBtn, NavSettingsBtn, TopNavAgentBtn, TopNavRemoteBtn, TopNavSettingsBtn };
+        var btns = new[] { TopNavAgentBtn, TopNavRemoteBtn, TopNavSettingsBtn };
         foreach (var btn in btns)
         {
             var active = string.Equals(btn.Tag?.ToString(), section, StringComparison.OrdinalIgnoreCase);
@@ -590,7 +648,26 @@ public partial class MainWindow : Window
     private void OnJumpToAgentSettingsClicked(object sender, RoutedEventArgs e)
     {
         SwitchSection("settings");
-        SettingsTabs.SelectedItem = AgentSettingsTab;
+        AgentHooksExpander.IsExpanded = true;
+        AgentHooksExpander.BringIntoView();
+    }
+
+    private void OnJumpToNetworkSettingsClicked(object sender, RoutedEventArgs e)
+    {
+        SwitchSection("settings");
+        NetworkDiagExpander.IsExpanded = true;
+        NetworkDiagExpander.BringIntoView();
+    }
+
+    private void OnAgentHooksExpanded(object sender, RoutedEventArgs e)
+    {
+        RefreshAgentHookRows();
+    }
+
+    private void OnNetworkDiagExpanded(object sender, RoutedEventArgs e)
+    {
+        RefreshServiceStatusUi();
+        SyncPairingRefresh();
     }
 
     private void OnCopyDeviceCodeClicked(object sender, RoutedEventArgs e)
@@ -696,7 +773,7 @@ public partial class MainWindow : Window
             _ => AppAppearanceMode.System
         };
         _settings.Save();
-        ThemeService.Instance.Apply(_settings.Current.AppearanceMode, _settings.Current.ThemePreset);
+        ThemeService.Instance.Apply(_settings.Current.AppearanceMode, ThemePalettePreset.CloudAzure);
     }
 
     private void OnLanguageSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -712,6 +789,13 @@ public partial class MainWindow : Window
     {
         if (_initializingControls) return;
         _settings.SetLaunchAtLogin(LaunchAtLoginCheck.IsChecked == true);
+    }
+
+    private void OnOpenHomeOnLaunchChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingControls) return;
+        _settings.Current.OpenHomeOnLaunch = OpenHomeOnLaunchCheck.IsChecked == true;
+        _settings.Save();
     }
 
     private void OnAutoStartRemoteHostChanged(object sender, RoutedEventArgs e)
@@ -737,25 +821,43 @@ public partial class MainWindow : Window
         finally { _initializingControls = false; }
     }
 
+    private void OnCapsuleAutoTuckChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingControls) return;
+        var enabled = CapsuleAutoTuckCheck.IsChecked == true;
+        _settings.Current.CapsuleAutoTuck = enabled;
+        _settings.Save();
+        CapsuleAutoTuckChanged?.Invoke(enabled);
+    }
+
     private void OnHideInScreenShareChanged(object sender, RoutedEventArgs e)
     {
         if (_initializingControls) return;
         var enabled = HideInScreenShareCheck.IsChecked == true;
         _settings.Current.HideInScreenShare = enabled;
         _settings.Save();
+        DwmThemeHelper.SetExcludeFromCapture(this, enabled);
         CapsuleStealthChanged?.Invoke(enabled);
     }
 
     private void RefreshServiceStatusUi()
     {
-        SyncPairingRefresh();
-        var st = WindowsServiceManager.QueryStatus();
-        ServiceStatusBadgeText.Text = st == DingPinServiceStatus.Running
-            ? L10nService.Instance.Get("settings.service.badge_active", "Running (SYSTEM)")
-            : L10nService.Instance.Get("settings.service.badge_stopped", st == DingPinServiceStatus.NotInstalled ? "Not Installed" : "Stopped");
-        InstallServiceBtn.IsEnabled = true;
-        RestartServiceBtn.IsEnabled = st != DingPinServiceStatus.NotInstalled;
-        UninstallServiceBtn.IsEnabled = st != DingPinServiceStatus.NotInstalled;
+        _ = Task.Run(WindowsServiceManager.QueryStatus).ContinueWith(t =>
+        {
+            if (t.IsFaulted || t.IsCanceled) return;
+            Dispatcher.BeginInvoke(() =>
+            {
+                var st = t.Result;
+                _cachedServiceStatus = st;
+                SyncPairingRefresh();
+                ServiceStatusBadgeText.Text = st == DingPinServiceStatus.Running
+                    ? L10nService.Instance.Get("settings.service.badge_active", "Running (SYSTEM)")
+                    : L10nService.Instance.Get("settings.service.badge_stopped", st == DingPinServiceStatus.NotInstalled ? "Not Installed" : "Stopped");
+                InstallServiceBtn.IsEnabled = true;
+                RestartServiceBtn.IsEnabled = st != DingPinServiceStatus.NotInstalled;
+                UninstallServiceBtn.IsEnabled = st != DingPinServiceStatus.NotInstalled;
+            });
+        });
     }
 
     private async void OnInstallServiceClicked(object sender, RoutedEventArgs e)
@@ -870,7 +972,7 @@ public partial class MainWindow : Window
         bool required = _requiredUpdate is not null;
         var showingIntro = LaunchIntro.Visibility == Visibility.Visible;
         var access = CanUseApp && !showingIntro && !_cloudAccount.RequiresLoginGate;
-        MainNavigation.IsEnabled = access;
+        TopNavigationBar.IsEnabled = access;
         MainContent.IsEnabled = access;
         var wasVisible = UpdateGate.Visibility == Visibility.Visible;
         UpdateGate.Visibility = CanUseApp || showingIntro ? Visibility.Collapsed : Visibility.Visible;
@@ -892,6 +994,7 @@ public partial class MainWindow : Window
             UpdateChannelCombo.IsEnabled = DownloadInstallBtn.IsEnabled = !_isUpdating;
         DownloadInstallBtn.Visibility = _pendingUpdate is not null && !required ? Visibility.Visible : Visibility.Collapsed;
         if (!access && !showingIntro && release is not null && !wasVisible) UpdateGateInstall.Focus();
+        AccessGateChanged?.Invoke();
     }
 
     private void OnUpdateGateLater(object sender, RoutedEventArgs e)
@@ -954,64 +1057,79 @@ public partial class MainWindow : Window
     internal void RefreshAgentHookRows()
     {
         if (AgentHookRowsPanel == null) return;
-        AgentHookRowsPanel.Children.Clear();
-        var installer = new AgentHookInstaller(hookBinaryPath: SyncedHookBinaryPath);
-        foreach (var kind in AgentKindExtensions.InstallableCases)
+        var scanVersion = ++_hookRowsScanVersion;
+        var binaryPath = SyncedHookBinaryPath;
+        _ = Task.Run(() =>
         {
-            var status = installer.DetectStatus(kind);
-            var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
-            var label = status.Label();
-            if (status == AgentInstallStatus.Installed && _agentHooks.LastAgentSession(kind) is { } last)
+            var installer = new AgentHookInstaller(hookBinaryPath: binaryPath);
+            return AgentKindExtensions.InstallableCases
+                .Select(kind => (Kind: kind, Status: installer.DetectStatus(kind)))
+                .ToList();
+        }).ContinueWith(t =>
+        {
+            if (t.IsFaulted || t.IsCanceled) return;
+            Dispatcher.BeginInvoke(() =>
             {
-                label += $" · 最近收到事件：{last.UpdatedAtUtc.ToLocalTime():HH:mm:ss}";
-            }
-            var btn = new Button
-            {
-                Content = status == AgentInstallStatus.Installed ? "卸载" : (status == AgentInstallStatus.NeedsUpdate ? "更新" : "一键启用"),
-                Style = (Style)FindResource("FluidGhostButtonStyle"),
-                Padding = new Thickness(10, 3, 10, 3)
-            };
-            DockPanel.SetDock(btn, Dock.Right);
-            btn.Click += (_, _) =>
-            {
-                try
+                if (scanVersion != _hookRowsScanVersion || AgentHookRowsPanel == null) return;
+                AgentHookRowsPanel.Children.Clear();
+                var installer = new AgentHookInstaller(hookBinaryPath: binaryPath);
+                foreach (var (kind, status) in t.Result)
                 {
-                    if (status == AgentInstallStatus.Installed)
+                    var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
+                    var label = status.Label();
+                    if (status == AgentInstallStatus.Installed && _agentHooks.LastAgentSession(kind) is { } last)
                     {
-                        installer.Uninstall(kind);
-                        var cliId = kind.CliIdentifier();
-                        if (!_settings.Current.AgentHooks.DisabledAgents.Any(x => string.Equals(x, cliId, StringComparison.OrdinalIgnoreCase)))
+                        label += $" · 最近收到事件：{last.UpdatedAtUtc.ToLocalTime():HH:mm:ss}";
+                    }
+                    var btn = new Button
+                    {
+                        Content = status == AgentInstallStatus.Installed ? "卸载" : (status == AgentInstallStatus.NeedsUpdate ? "更新" : "一键启用"),
+                        Style = (Style)FindResource("FluidGhostButtonStyle"),
+                        Padding = new Thickness(10, 3, 10, 3)
+                    };
+                    DockPanel.SetDock(btn, Dock.Right);
+                    btn.Click += (_, _) =>
+                    {
+                        try
                         {
-                            _settings.Current.AgentHooks.DisabledAgents.Add(cliId);
-                            _settings.Save();
+                            if (status == AgentInstallStatus.Installed)
+                            {
+                                installer.Uninstall(kind);
+                                var cliId = kind.CliIdentifier();
+                                if (!_settings.Current.AgentHooks.DisabledAgents.Any(x => string.Equals(x, cliId, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    _settings.Current.AgentHooks.DisabledAgents.Add(cliId);
+                                    _settings.Save();
+                                }
+                                AgentHookStatusLabel.Text = $"已从 {kind.DisplayName()} 移除 Tally Hook。";
+                            }
+                            else
+                            {
+                                _settings.Current.AgentHooks.DisabledAgents.RemoveAll(x => string.Equals(x, kind.CliIdentifier(), StringComparison.OrdinalIgnoreCase));
+                                _settings.Save();
+                                installer.Install(kind);
+                                AgentHookStatusLabel.Text = $"已配置 {kind.DisplayName()}，请新开会话。";
+                            }
                         }
-                        AgentHookStatusLabel.Text = $"已从 {kind.DisplayName()} 移除 Tally Hook。";
-                    }
-                    else
+                        catch (Exception ex)
+                        {
+                            AgentHookStatusLabel.Text = $"操作失败：{ex.Message}";
+                        }
+                        RefreshAgentHookRows();
+                    };
+                    if (status is not (AgentInstallStatus.Disabled or AgentInstallStatus.Unreadable)) row.Children.Add(btn);
+                    row.Children.Add(new TextBlock
                     {
-                        _settings.Current.AgentHooks.DisabledAgents.RemoveAll(x => string.Equals(x, kind.CliIdentifier(), StringComparison.OrdinalIgnoreCase));
-                        _settings.Save();
-                        installer.Install(kind);
-                        AgentHookStatusLabel.Text = $"已配置 {kind.DisplayName()}，请新开会话。";
-                    }
+                        Text = $"{kind.DisplayName()}  [{label}]  ·  {kind.ConfigSummary()}",
+                        FontSize = 12,
+                        Foreground = (System.Windows.Media.Brush)FindResource("DpInkBrush"),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+                    AgentHookRowsPanel.Children.Add(row);
                 }
-                catch (Exception ex)
-                {
-                    AgentHookStatusLabel.Text = $"操作失败：{ex.Message}";
-                }
-                RefreshAgentHookRows();
-            };
-            if (status is not (AgentInstallStatus.Disabled or AgentInstallStatus.Unreadable)) row.Children.Add(btn);
-            row.Children.Add(new TextBlock
-            {
-                Text = $"{kind.DisplayName()}  [{label}]  ·  {kind.ConfigSummary()}",
-                FontSize = 12,
-                Foreground = (System.Windows.Media.Brush)FindResource("DpInkBrush"),
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
             });
-            AgentHookRowsPanel.Children.Add(row);
-        }
+        });
     }
 
     private void OnCopyCustomHookCommand(object sender, RoutedEventArgs e)
@@ -1036,7 +1154,6 @@ public partial class MainWindow : Window
         var prevAutoInstall = hooks.AutoInstallDetectedAgents;
         hooks.AutoInstallDetectedAgents = AgentAutoInstallCheck.IsChecked == true;
         hooks.NotifyOnCompletion = NotifyOnCompletionCheck.IsChecked == true;
-        hooks.BotExternalPushEnabled = BotExternalPushCheck.IsChecked == true;
         hooks.AlwaysDispatchExternalPush = AlwaysExternalPushCheck.IsChecked == true;
         if (PresenceAwayCombo.SelectedItem is ComboBoxItem awayItem && int.TryParse(awayItem.Tag?.ToString(), out var secs))
             hooks.PresenceAwaySeconds = Math.Clamp(secs, 10, 600);
@@ -1075,7 +1192,15 @@ public partial class MainWindow : Window
             SelectComboTag(ExternalLinkModeCombo, "appScheme");
             _initializingControls = false;
         }
+        UpdateWebhookVisibility();
         _settings.Save();
+    }
+
+    private void UpdateWebhookVisibility()
+    {
+        var provider = _settings.Current.WebhookProvider;
+        WebhookDetailsPanel.Visibility = provider != WebhookProviderKind.Disabled ? Visibility.Visible : Visibility.Collapsed;
+        WebhookChatIdRow.Visibility = provider == WebhookProviderKind.Telegram ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void OnWebhookTextChanged(object sender, TextChangedEventArgs e)
@@ -1122,13 +1247,6 @@ public partial class MainWindow : Window
         {
             LaunchIntro.DismissIfEsc(e.Key);
         }
-    }
-
-    public void RevealWorkspace()
-    {
-        BeginAnimation(OpacityProperty, null);
-        if (SystemParameters.ClientAreaAnimation)
-            BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(210)));
     }
 
     private void OnWindowClosing(object? sender, CancelEventArgs e)

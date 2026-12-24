@@ -785,9 +785,8 @@
 "settings.group_general" = "Geral";
 "settings.group_about" = "Sobre";
 "settings.layout" = "Layout da janela";
-"settings.dedicated" = "Tela dedicada";
-"settings.fit" = "Ajustar na tela original";
-"settings.original" = "Manter layout original";
+"settings.dedicated" = "Ajustar ao celular";
+"settings.original" = "Layout do computador";
 "settings.fallback" = "Tela dedicada indisponível. Layout mantido.";
 "settings.synced" = "Última sincronização";
 "settings.offline" = "Offline · Atualiza ao reconectar";
@@ -1003,3 +1002,13 @@
 "conn.switch_tailscale" = "Usar Tailscale (Grátis)";
 "conn.ios_upgrade_desktop_hint" = "Faça upgrade no Tally desktop para sincronizar automaticamente ou use Tailscale gratuitamente.";
 "lobby.nearby_unlimited_hint" = "LAN direto grátis e ilimitado";
+"settings.maximize" = "Maximizar janela";
+"settings.maximize_hint" = "Amplia a janela no computador para a tela. Restaurada ao sair ou trocar.";
+"layout.computer_only" = "Este computador não suporta o ajuste ao celular.";
+"layout.update" = "Atualize o app nos dois dispositivos.";
+"layout.pending" = "Verificando o layout…";
+"layout.wait" = "Aguardando confirmação do computador…";
+"layout.restore" = "Restauração incompleta. Toque em Restaurar novamente.";
+"layout.overridden" = "Janela ajustada no computador.";
+"layout.failed" = "Não foi possível aplicar o layout.";
+"layout.limited" = "Janela ajustada ao tamanho permitido pelo app.";

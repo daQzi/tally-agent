@@ -99,10 +99,9 @@ class OpenUUDingPinExtTest {
 
     @Test
     fun decodesAdaptAndPrivacyExtensionPayloads() {
-        val adaptJson = """{"pinId":"pin-123","bundleId":"com.tencent.xinWeChat","profile":"chat","useVirtualDisplay":true,"splitPaneRatio":0.34,"recommendedGesturePreset":"trackpad"}"""
+        val adaptJson = """{"pinId":"pin-123","bundleId":"com.tencent.xinWeChat","profile":"chat","splitPaneRatio":0.34,"recommendedGesturePreset":"trackpad"}"""
         val adapt = RemoteControlFrameCodec.json.decodeFromString(DingPinAdaptState.serializer(), adaptJson)
         assertEquals("pin-123", adapt.pinId)
-        assertTrue(adapt.useVirtualDisplay)
         assertEquals(0.34, adapt.splitPaneRatio ?: 0.0, 0.001)
 
         val privacyJson = """{"privacyEnabled":true,"lockOnExit":false,"message":"Mac 已进入纯黑熄屏防窥"}"""

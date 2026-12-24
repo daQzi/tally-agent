@@ -1,0 +1,444 @@
+{
+  "snapshot": {
+    "windowLayout": {
+      "protocolVersion": 1,
+      "supportsDedicatedDisplay": false,
+      "supportsMaximize": true
+    },
+    "allowControl": true,
+    "pins": [],
+    "watchRules": {},
+    "hostScreenLocked": false,
+    "keepAwakeActive": false
+  },
+  "requests": [
+    {
+      "request": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "action": "set",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "mode": "original",
+        "maximize": true
+      },
+      "mac": "apply",
+      "windows": "apply"
+    },
+    {
+      "request": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "action": "set",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "mode": "original",
+        "maximize": false
+      },
+      "mac": "apply",
+      "windows": "apply"
+    },
+    {
+      "request": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "action": "set",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "mode": "dedicated",
+        "maximize": false,
+        "viewport": {
+          "canvasWidthPt": 390,
+          "canvasHeightPt": 780,
+          "devicePixelRatio": 3,
+          "deviceKind": "phone",
+          "preferredBaseWidth": 430,
+          "fontZoomSteps": 2
+        }
+      },
+      "mac": "apply",
+      "windows": "unsupported_mode"
+    },
+    {
+      "request": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "action": "set",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "mode": "dedicated",
+        "maximize": true,
+        "viewport": {
+          "canvasWidthPt": 390,
+          "canvasHeightPt": 780,
+          "devicePixelRatio": 3,
+          "deviceKind": "phone",
+          "preferredBaseWidth": 430,
+          "fontZoomSteps": 2
+        }
+      },
+      "mac": "unsupported_mode",
+      "windows": "unsupported_mode"
+    },
+    {
+      "request": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "action": "set",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "mode": "dedicated",
+        "maximize": false,
+        "viewport": {
+          "canvasWidthPt": 12,
+          "canvasHeightPt": 780,
+          "devicePixelRatio": 3,
+          "deviceKind": "phone",
+          "preferredBaseWidth": 430,
+          "fontZoomSteps": 2
+        }
+      },
+      "mac": "unsupported_mode",
+      "windows": "unsupported_mode"
+    },
+    {
+      "request": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "action": "set",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "mode": "original",
+        "maximize": true,
+        "viewport": {
+          "canvasWidthPt": 390,
+          "canvasHeightPt": 780,
+          "devicePixelRatio": 3,
+          "deviceKind": "phone",
+          "preferredBaseWidth": 430,
+          "fontZoomSteps": 2
+        }
+      },
+      "mac": "invalid_request",
+      "windows": "invalid_request"
+    },
+    {
+      "request": {
+        "protocolVersion": 2,
+        "windowId": 123,
+        "requestId": "req",
+        "action": "set",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "mode": "original",
+        "maximize": true
+      },
+      "mac": "protocol_mismatch",
+      "windows": "protocol_mismatch"
+    },
+    {
+      "request": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "action": "set",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 0,
+        "mode": "original",
+        "maximize": true
+      },
+      "mac": "invalid_request",
+      "windows": "invalid_request"
+    },
+    {
+      "request": {
+        "protocolVersion": 1,
+        "windowId": 444,
+        "requestId": "req",
+        "action": "set",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "mode": "original",
+        "maximize": true
+      },
+      "mac": "stale_target",
+      "windows": "stale_target"
+    },
+    {
+      "request": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "action": "set",
+        "layoutSessionId": "test",
+        "targetEpoch": 21,
+        "clientRevision": 1,
+        "mode": "original",
+        "maximize": true
+      },
+      "mac": "stale_target",
+      "windows": "stale_target"
+    },
+    {
+      "request": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "action": "set",
+        "layoutSessionId": "old",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "mode": "original",
+        "maximize": true
+      },
+      "mac": "stale_target",
+      "windows": "stale_target"
+    },
+    {
+      "request": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "action": "restore",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "scope": "session"
+      },
+      "mac": "apply",
+      "windows": "apply"
+    },
+    {
+      "request": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "action": "restore",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "scope": "other"
+      },
+      "mac": "invalid_request",
+      "windows": "invalid_request"
+    },
+    {
+      "request": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "action": "query",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1
+      },
+      "mac": "replay",
+      "windows": "replay"
+    }
+  ],
+  "previous": {
+    "protocolVersion": 1,
+    "windowId": 123,
+    "requestId": "req",
+    "layoutSessionId": "test",
+    "targetEpoch": 1,
+    "clientRevision": 1,
+    "stateRevision": 1,
+    "phase": "stable",
+    "result": "applied",
+    "bundleId": "app",
+    "effectiveMode": "original",
+    "maximizeActive": true,
+    "restorePending": false,
+    "ownsPlacement": true,
+    "reason": "",
+    "allowControl": true,
+    "adjustable": true,
+    "blockedReason": ""
+  },
+  "reports": [
+    {
+      "report": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "stateRevision": 2,
+        "phase": "stable",
+        "result": "applied",
+        "bundleId": "app",
+        "effectiveMode": "original",
+        "maximizeActive": true,
+        "restorePending": false,
+        "ownsPlacement": true,
+        "reason": "",
+        "allowControl": true,
+        "adjustable": true,
+        "blockedReason": ""
+      },
+      "newer": true,
+      "matchesMax": true
+    },
+    {
+      "report": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "stateRevision": 1,
+        "phase": "stable",
+        "result": "applied",
+        "bundleId": "app",
+        "effectiveMode": "original",
+        "maximizeActive": true,
+        "restorePending": false,
+        "ownsPlacement": true,
+        "reason": "",
+        "allowControl": true,
+        "adjustable": true,
+        "blockedReason": ""
+      },
+      "newer": false,
+      "matchesMax": true
+    },
+    {
+      "report": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "layoutSessionId": "test",
+        "targetEpoch": 2,
+        "clientRevision": 1,
+        "stateRevision": 2,
+        "phase": "stable",
+        "result": "applied",
+        "bundleId": "app",
+        "effectiveMode": "original",
+        "maximizeActive": true,
+        "restorePending": false,
+        "ownsPlacement": true,
+        "reason": "",
+        "allowControl": true,
+        "adjustable": true,
+        "blockedReason": ""
+      },
+      "newer": false,
+      "matchesMax": true
+    },
+    {
+      "report": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "layoutSessionId": "old",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "stateRevision": 2,
+        "phase": "stable",
+        "result": "applied",
+        "bundleId": "app",
+        "effectiveMode": "original",
+        "maximizeActive": true,
+        "restorePending": false,
+        "ownsPlacement": true,
+        "reason": "",
+        "allowControl": true,
+        "adjustable": true,
+        "blockedReason": ""
+      },
+      "newer": false,
+      "matchesMax": true
+    },
+    {
+      "report": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "stateRevision": 2,
+        "phase": "stable",
+        "result": "failed",
+        "bundleId": "app",
+        "effectiveMode": "original",
+        "maximizeActive": true,
+        "restorePending": true,
+        "ownsPlacement": true,
+        "reason": "",
+        "allowControl": true,
+        "adjustable": true,
+        "blockedReason": ""
+      },
+      "newer": true,
+      "matchesMax": false
+    },
+    {
+      "report": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "stateRevision": 2,
+        "phase": "user_overridden",
+        "result": "applied",
+        "bundleId": "app",
+        "effectiveMode": "original",
+        "maximizeActive": false,
+        "restorePending": false,
+        "ownsPlacement": true,
+        "reason": "",
+        "allowControl": true,
+        "adjustable": true,
+        "blockedReason": ""
+      },
+      "newer": true,
+      "matchesMax": false
+    },
+    {
+      "report": {
+        "protocolVersion": 1,
+        "windowId": 123,
+        "requestId": "req",
+        "layoutSessionId": "test",
+        "targetEpoch": 1,
+        "clientRevision": 1,
+        "stateRevision": 2,
+        "phase": "stable",
+        "result": "applied_limited",
+        "bundleId": "app",
+        "effectiveMode": "original",
+        "maximizeActive": true,
+        "restorePending": false,
+        "ownsPlacement": true,
+        "reason": "",
+        "allowControl": true,
+        "adjustable": true,
+        "blockedReason": ""
+      },
+      "newer": true,
+      "matchesMax": true
+    }
+  ]
+}

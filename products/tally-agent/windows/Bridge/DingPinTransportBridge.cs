@@ -204,25 +204,6 @@ public sealed class DingPinTransportBridge : IDisposable
             uint modifiers,
             uint scrollPhase,
             uint momentumPhase);
-
-        [DllImport(NativeDll, EntryPoint = "openuu_send_mobile_viewport", CallingConvention = CallingConvention.Cdecl)]
-        internal static extern int openuu_send_mobile_viewport(
-            IntPtr rt,
-            [MarshalAs(UnmanagedType.I1)] bool enabled,
-            float canvasWidthPt,
-            float canvasHeightPt,
-            float devicePixelRatio,
-            uint preferredBaseWidth,
-            IntPtr deviceKind,
-            uint targetWindowId,
-            int fontZoomDelta,
-            [MarshalAs(UnmanagedType.I1)] bool hasDefaultZoomOverride,
-            int defaultZoomSteps,
-            uint heightOverflowPolicy,
-            [MarshalAs(UnmanagedType.I1)] bool deferRestoreUntilDisconnect,
-            [MarshalAs(UnmanagedType.I1)] bool hasDisconnectGraceOverride,
-            uint disconnectGraceSecs,
-            [MarshalAs(UnmanagedType.I1)] bool forceRestoreAll);
     }
 
     private IntPtr _runtime = IntPtr.Zero;

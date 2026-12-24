@@ -938,20 +938,6 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendStreamQuality(
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendResizeWindow(
-    JNIEnv * /*env*/,
-    jclass /*clazz*/,
-    jlong handle,
-    jint window_id,
-    jfloat width,
-    jfloat height
-) {
-    auto entry = lookup_entry(static_cast<uint64_t>(handle));
-    if (!entry || !entry->rt) return -1;
-    return openuu_send_resize_window(entry->rt, static_cast<uint32_t>(window_id), width, height);
-}
-
-extern "C" JNIEXPORT jint JNICALL
 Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendClipboardText(
     JNIEnv *env,
     jclass /*clazz*/,
@@ -1302,50 +1288,6 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendScrollEventPhased(
         static_cast<uint32_t>(modifiers),
         static_cast<uint32_t>(scroll_phase),
         static_cast<uint32_t>(momentum_phase)
-    );
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendMobileViewport(
-    JNIEnv *env,
-    jclass /*clazz*/,
-    jlong handle,
-    jboolean enabled,
-    jfloat canvas_width_pt,
-    jfloat canvas_height_pt,
-    jfloat device_pixel_ratio,
-    jint preferred_base_width,
-    jstring j_device_kind,
-    jint target_window_id,
-    jint font_zoom_delta,
-    jboolean has_default_zoom_override,
-    jint default_zoom_steps,
-    jint height_overflow_policy,
-    jboolean defer_restore_until_disconnect,
-    jboolean has_disconnect_grace_override,
-    jint disconnect_grace_secs,
-    jboolean force_restore_all
-) {
-    auto entry = lookup_entry(static_cast<uint64_t>(handle));
-    if (!entry || !entry->rt) return -1;
-    std::string kind = jstring_to_utf8(env, j_device_kind);
-    return openuu_send_mobile_viewport(
-        entry->rt,
-        enabled == JNI_TRUE,
-        static_cast<float>(canvas_width_pt),
-        static_cast<float>(canvas_height_pt),
-        static_cast<float>(device_pixel_ratio),
-        static_cast<uint32_t>(preferred_base_width),
-        kind.c_str(),
-        static_cast<uint32_t>(target_window_id),
-        static_cast<int32_t>(font_zoom_delta),
-        has_default_zoom_override == JNI_TRUE,
-        static_cast<int32_t>(default_zoom_steps),
-        static_cast<uint32_t>(height_overflow_policy),
-        defer_restore_until_disconnect == JNI_TRUE,
-        has_disconnect_grace_override == JNI_TRUE,
-        static_cast<uint32_t>(disconnect_grace_secs),
-        force_restore_all == JNI_TRUE
     );
 }
 

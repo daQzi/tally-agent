@@ -2624,13 +2624,6 @@ DP_WIN_API int32_t dp_win_set_topmost(uint64_t hwnd_val, int32_t topmost) {
     return ok ? 0 : -2;
 }
 
-DP_WIN_API int32_t dp_win_resize_window(uint64_t hwnd_val, int32_t width, int32_t height) {
-    HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
-    if (!IsWindow(hwnd)) return -1;
-    BOOL ok = SetWindowPos(hwnd, nullptr, 0, 0, (std::max)(240, width), (std::max)(200, height), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    return ok ? 0 : -2;
-}
-
 DP_WIN_API int32_t dp_win_set_keep_awake(int32_t enabled) {
     EXECUTION_STATE st = enabled
         ? (ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)

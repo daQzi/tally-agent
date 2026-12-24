@@ -785,9 +785,8 @@
 "settings.group_general" = "General";
 "settings.group_about" = "Acerca de";
 "settings.layout" = "Diseño de ventana";
-"settings.dedicated" = "Pantalla dedicada";
-"settings.fit" = "Ajustar en la pantalla original";
-"settings.original" = "Conservar diseño";
+"settings.dedicated" = "Ajuste al móvil";
+"settings.original" = "Diseño del equipo";
 "settings.fallback" = "Pantalla dedicada no disponible. Se mantiene el diseño.";
 "settings.synced" = "Última sincronización";
 "settings.offline" = "Sin conexión · Se actualizará al reconectar";
@@ -1003,3 +1002,13 @@
 "conn.switch_tailscale" = "Usar Tailscale (Gratis)";
 "conn.ios_upgrade_desktop_hint" = "Mejora a Pro en Tally de escritorio para sincronizarlo automáticamente, o usa Tailscale gratis.";
 "lobby.nearby_unlimited_hint" = "LAN directo gratis e ilimitado";
+"settings.maximize" = "Maximizar ventana";
+"settings.maximize_hint" = "Amplía la ventana en el equipo a su pantalla. Se restaura al salir o cambiar.";
+"layout.computer_only" = "Este equipo no permite el ajuste al móvil.";
+"layout.update" = "Actualiza la aplicación en ambos dispositivos.";
+"layout.pending" = "Comprobando el diseño…";
+"layout.wait" = "Esperando confirmación del equipo…";
+"layout.restore" = "Restauración incompleta. Pulsa Restaurar para reintentar.";
+"layout.overridden" = "Ventana ajustada en el equipo.";
+"layout.failed" = "No se pudo aplicar el diseño.";
+"layout.limited" = "Ventana ajustada al tamaño permitido por la aplicación.";

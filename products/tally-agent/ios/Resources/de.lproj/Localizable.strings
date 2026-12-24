@@ -785,9 +785,8 @@
 "settings.group_general" = "Allgemein";
 "settings.group_about" = "Über";
 "settings.layout" = "Fensterlayout";
-"settings.dedicated" = "Eigener Bildschirm";
-"settings.fit" = "Auf aktuellem Bildschirm anpassen";
-"settings.original" = "Layout beibehalten";
+"settings.dedicated" = "Handy-Anpassung";
+"settings.original" = "Computerlayout";
 "settings.fallback" = "Eigener Bildschirm nicht verfügbar. Layout bleibt erhalten.";
 "settings.synced" = "Letzte Synchronisierung";
 "settings.offline" = "Offline · Aktualisierung nach Verbindung";
@@ -1003,3 +1002,13 @@
 "conn.switch_tailscale" = "Tailscale (Kostenlos)";
 "conn.ios_upgrade_desktop_hint" = "Upgrade auf dem Tally-Desktop, um Pro automatisch zu synchronisieren, oder nutze kostenloses Tailscale.";
 "lobby.nearby_unlimited_hint" = "Kostenloses unbegrenztes LAN-Direkt";
+"settings.maximize" = "Fenster maximieren";
+"settings.maximize_hint" = "Vergrößert das Fenster am Computer auf den Bildschirm. Wird beim Verlassen oder Wechseln zurückgesetzt.";
+"layout.computer_only" = "Handy-Anpassung ist auf diesem Computer nicht verfügbar.";
+"layout.update" = "App auf beiden Geräten aktualisieren.";
+"layout.pending" = "Layout wird geprüft…";
+"layout.wait" = "Warte auf Bestätigung des Computers…";
+"layout.restore" = "Wiederherstellung unvollständig. Erneut versuchen.";
+"layout.overridden" = "Fenster am Computer angepasst.";
+"layout.failed" = "Layout konnte nicht angewendet werden.";
+"layout.limited" = "Fenster auf die von der App erlaubte Größe angepasst.";

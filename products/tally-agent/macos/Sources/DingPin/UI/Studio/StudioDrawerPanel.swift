@@ -774,20 +774,6 @@ public final class StudioDrawerPanel: NSPanel {
         applyDockAnchor(CapsuleDockAnchor(edge: edge, ratio: ratio, displayID: state.dockAnchor.displayID), animated: true)
     }
 
-    fileprivate func handleContextMenuPersona(_ persona: StudioCapsulePersona) {
-        appState.persisted.studioCapsulePersona = persona
-        appState.schedulePersist()
-        state.isTucked = false
-        relayoutCollapsedFrame(animated: true)
-        scheduleAutoTuckIfNeeded()
-    }
-
-    fileprivate func handleContextMenuMaterial(_ material: StudioCapsuleMaterial) {
-        appState.persisted.studioCapsuleMaterial = material
-        appState.schedulePersist()
-        relayoutCollapsedFrame(animated: false)
-    }
-
     fileprivate func handleContextMenuToggleAutoTuck() {
         appState.persisted.studioCapsuleAutoTuck.toggle()
         if !appState.persisted.studioCapsuleAutoTuck {
@@ -881,23 +867,6 @@ public final class StudioDrawerPanel: NSPanel {
                 scheduleAutoTuckIfNeeded()
             }
         }
-
-        if appState.persisted.studioCapsulePersona == .sentryEyes,
-           appState.persisted.studioCapsuleMotionLevel == .lively,
-           !ThemeManager.shouldReduceMotion,
-           !state.isTucked {
-            let dx = mouse.x - capScreen.midX
-            let dy = mouse.y - capScreen.midY
-            let dist = hypot(dx, dy)
-            let nextGaze = dist <= 160 ? CGSize(width: dx / 160, height: dy / 160) : .zero
-            if abs(nextGaze.width - state.gazeOffset.width) > 0.06
-                || abs(nextGaze.height - state.gazeOffset.height) > 0.06
-                || (nextGaze == .zero && state.gazeOffset != .zero) {
-                state.gazeOffset = nextGaze
-            }
-        } else if state.gazeOffset != .zero {
-            state.gazeOffset = .zero
-        }
     }
 
     private func scheduleHoverSummaryIfNeeded() {
@@ -949,18 +918,6 @@ private final class CapsuleContextMenuHandler: NSObject {
         guard let raw = sender.representedObject as? String,
               let edge = CapsuleDockEdge(rawValue: raw) else { return }
         owner?.handleContextMenuEdge(edge)
-    }
-
-    @objc func selectPersona(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let persona = StudioCapsulePersona(rawValue: raw) else { return }
-        owner?.handleContextMenuPersona(persona)
-    }
-
-    @objc func selectMaterial(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let material = StudioCapsuleMaterial(rawValue: raw) else { return }
-        owner?.handleContextMenuMaterial(material)
     }
 
     @objc func toggleAutoTuck(_ sender: NSMenuItem) {

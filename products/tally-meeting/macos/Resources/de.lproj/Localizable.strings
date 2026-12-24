@@ -640,3 +640,7 @@
 "settings.compact.network_permissions_diag" = "Netzwerk, Berechtigungen & Diagnose";
 "settings.compact.about" = "Über";
 "settings.compact.bound_hosts" = "%d/%d Computer gebunden";
+"settings.compact.pause_all_alerts" = "Alle Hinweise pausieren";
+"settings.compact.hotkeys_startup" = "Kurzbefehle & Start";
+"capsule.hide" = "Kapsel ausblenden";
+"win.agent_hotkeys_hint" = "Kurzbefehle: Strg+Alt+P Arbeitsbereich · Strg+Alt+H Kapsel umschalten · Strg+Alt+Umschalt+P Sichtschutz";

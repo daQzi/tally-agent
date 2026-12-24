@@ -785,9 +785,8 @@
 "settings.group_general" = "通用";
 "settings.group_about" = "关于";
 "settings.layout" = "窗口布局";
-"settings.dedicated" = "专属屏幕";
-"settings.fit" = "原屏自适应";
-"settings.original" = "保持原布局";
+"settings.dedicated" = "手机适配";
+"settings.original" = "电脑布局";
 "settings.fallback" = "无法创建专属屏幕，已保留原布局。";
 "settings.synced" = "最后同步";
 "settings.offline" = "已断线，重连后补看提醒";
@@ -1003,3 +1002,13 @@
 "conn.switch_tailscale" = "切换 Tailscale 免费直连";
 "conn.ios_upgrade_desktop_hint" = "可在 Tally 电脑端升级 Pro 会员并自动同步到本机，或切换至 Tailscale 免费直连。";
 "lobby.nearby_unlimited_hint" = "局域网直连免费不限台数";
+"settings.maximize" = "放大窗口";
+"settings.maximize_hint" = "在电脑上把窗口放大到所在屏幕，退出或切换时自动还原。";
+"layout.computer_only" = "这台电脑不支持手机适配，使用电脑布局。";
+"layout.update" = "请同时更新手机端和电脑端。";
+"layout.pending" = "正在确认窗口布局…";
+"layout.wait" = "仍在等待电脑确认…";
+"layout.restore" = "窗口还原未完成，请点“还原”重试。";
+"layout.overridden" = "窗口已在电脑上手动调整。";
+"layout.failed" = "未能应用该窗口布局。";
+"layout.limited" = "已调整到该软件允许的尺寸。";

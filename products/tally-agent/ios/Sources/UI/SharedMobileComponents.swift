@@ -24,18 +24,32 @@ public struct Base64ThumbnailView: View {
         }
     }
 
+    private static let imageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 128
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
+
     public static func decodeImage(_ raw: String?) -> UIImage? {
         guard let raw, !raw.isEmpty else { return nil }
+        let cacheKey = raw as NSString
+        if let cached = imageCache.object(forKey: cacheKey) {
+            return cached
+        }
         let cleaned: String
         if let comma = raw.firstIndex(of: ","), raw[..<comma].contains("base64") {
             cleaned = String(raw[raw.index(after: comma)...])
         } else {
             cleaned = raw
         }
-        guard let data = Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters) else {
+        guard let data = Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters),
+              let image = UIImage(data: data) else {
             return nil
         }
-        return UIImage(data: data)
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        imageCache.setObject(image, forKey: cacheKey, cost: max(1, cost))
+        return image
     }
 }
 
@@ -68,113 +82,6 @@ public struct Base64AppIconBadge: View {
                         .foregroundStyle(palette.azure)
                 )
                 .frame(width: size, height: size)
-        }
-    }
-}
-
-/// Unified 5-language + Follow-System selector reusable across Pairing & Home settings sheets.
-public struct LanguagePickerSection: View {
-    public let palette: DingPinMobilePalette
-    private let l10n = L10nStore.shared
-
-    public init(palette: DingPinMobilePalette) {
-        self.palette = palette
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(l10n.t("lang.title"))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(palette.ink)
-            Text(l10n.t("lang.subtitle"))
-                .font(.caption)
-                .foregroundStyle(palette.muted)
-
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: 8),
-                    GridItem(.flexible(), spacing: 8),
-                    GridItem(.flexible(), spacing: 8)
-                ],
-                spacing: 8
-            ) {
-                ForEach(AppLanguage.allCases) { lang in
-                    let selected = l10n.language == lang
-                    Button {
-                        l10n.setLanguage(lang)
-                    } label: {
-                        Text(lang.fixedDisplayName)
-                            .font(.caption.weight(selected ? .bold : .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .foregroundStyle(selected ? palette.ctaInk : palette.ink)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .padding(.horizontal, 6)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(selected ? palette.ctaStart : palette.recessed)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(selected ? palette.ctaStart : palette.border, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
-}
-
-public struct AppearancePickerSection: View {
-    public let selected: AppAppearanceMode
-    public let palette: DingPinMobilePalette
-    public var onSelect: (AppAppearanceMode) -> Void
-    private let l10n = L10nStore.shared
-
-    public init(
-        selected: AppAppearanceMode,
-        palette: DingPinMobilePalette,
-        onSelect: @escaping (AppAppearanceMode) -> Void
-    ) {
-        self.selected = selected
-        self.palette = palette
-        self.onSelect = onSelect
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(l10n.t("theme.title"))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(palette.ink)
-            Text(l10n.t("theme.subtitle"))
-                .font(.caption)
-                .foregroundStyle(palette.muted)
-
-            HStack(spacing: 8) {
-                ForEach(AppAppearanceMode.allCases) { mode in
-                    let isSel = mode == selected
-                    Button {
-                        onSelect(mode)
-                    } label: {
-                        Text(l10n.t(mode.labelKey))
-                            .font(.caption.weight(isSel ? .bold : .medium))
-                            .foregroundStyle(isSel ? palette.ctaInk : palette.ink)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(isSel ? palette.ctaStart : palette.recessed)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(isSel ? palette.ctaStart : palette.border, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
         }
     }
 }

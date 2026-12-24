@@ -12,6 +12,7 @@ public partial class RemoteAccessWindow : Window
     private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
 
     public event Action? StopRequested;
+    private RemoteAccessState? _lastPresentedState;
 
     public RemoteAccessWindow()
     {
@@ -21,6 +22,9 @@ public partial class RemoteAccessWindow : Window
 
     public void Present(RemoteAccessState state)
     {
+        if (IsVisible && Equals(_lastPresentedState, state)) return;
+        var privacyEntered = state.Privacy && _lastPresentedState?.Privacy != true;
+        _lastPresentedState = state;
         var strings = L10nService.Instance;
         Device.Visibility = state.Privacy ? Visibility.Collapsed : Visibility.Visible;
         Device.Text = state.Privacy ? "" : string.IsNullOrWhiteSpace(state.Device) ? strings["remote.access.unknown"] : state.Device;
@@ -30,7 +34,7 @@ public partial class RemoteAccessWindow : Window
         Left = SystemParameters.WorkArea.Right - Width - 14;
         Top = SystemParameters.WorkArea.Top + 14;
         if (!IsVisible) Show();
-        if (state.Privacy) { Topmost = false; Topmost = true; }
+        if (privacyEntered) { Topmost = false; Topmost = true; }
     }
 
     protected override void OnClosing(CancelEventArgs e)

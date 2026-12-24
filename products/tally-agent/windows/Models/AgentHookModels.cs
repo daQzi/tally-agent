@@ -268,17 +268,13 @@ public enum WebhookProviderKind
 public sealed class AgentHookConfig
 {
     public bool Enabled { get; set; } = true;
-    /// <summary>Default true: automatically notify and push installed Coding Agent events without requiring a pinned window.</summary>
-    public bool AutoWatchUnpinnedSessions { get; set; } = true;
     /// <summary>Default true: trigger notifications and pushes when an agent turn completes.</summary>
     public bool NotifyOnCompletion { get; set; } = true;
     public List<string> MutedDirectories { get; set; } = [];
     public int PresenceAwaySeconds { get; set; } = 45;
     public bool AlwaysDispatchExternalPush { get; set; } = false;
-    public bool BotExternalPushEnabled { get; set; } = false;
     public ExternalPushLinkMode ExternalPushLinkMode { get; set; } = ExternalPushLinkMode.AppScheme;
     /// <summary>Default true: automatically configure detected Agent CLIs/IDEs on startup.</summary>
     public bool AutoInstallDetectedAgents { get; set; } = true;
     public List<string> DisabledAgents { get; set; } = [];
-    public string LastCodexReview { get; set; } = "";
 }

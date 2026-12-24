@@ -6,8 +6,27 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import app.dingpin.remote.core.viewport.LayoutChoice
+import app.dingpin.remote.core.viewport.LayoutReport
 
 class DingPinV5ProtocolTest {
+    @kotlinx.serialization.Serializable
+    private data class ReportCase(val report: LayoutReport, val newer: Boolean, val matchesMax: Boolean)
+
+    @kotlinx.serialization.Serializable
+    private data class LayoutCases(val snapshot: DingPinWatchSnapshotPayload, val previous: LayoutReport, val reports: List<ReportCase>)
+
+    @Test
+    fun layoutAcknowledgementsAreBoundToWindowAndSession() {
+        val data = java.io.File("../../../../shared/protocol/window-layout-cases.json").readText()
+        val cases = RemoteControlFrameCodec.json.decodeFromString(LayoutCases.serializer(), data)
+        assertEquals(true, cases.snapshot.windowLayout?.supportsMaximize)
+        for (item in cases.reports) {
+            assertEquals(item.newer, item.report.isNewer(cases.previous))
+            assertEquals(item.matchesMax, item.report.matches(LayoutChoice.MAXIMIZE))
+        }
+    }
+
     @kotlinx.serialization.Serializable
     private data class Frame(val host: String, val pin: String, val window: Int, val control: Boolean,
                              val unread: Boolean, val bot: String, val remaining: List<String>)
@@ -280,50 +299,4 @@ class DingPinV5ProtocolTest {
         assertEquals(0L, emptyDecoded.timestampMs)
     }
 
-    @Test
-    fun decodesPhase2AdaptStateWithMobileStageFitAndV4Fallback() {
-        val phase2Json = """
-        {
-          "pinId": "pin-wecom",
-          "bundleId": "com.tencent.weworkmac",
-          "profile": "chat",
-          "useVirtualDisplay": true,
-          "splitPaneRatio": 0.33,
-          "recommendedGesturePreset": "content",
-          "mobileStageFitActive": true,
-          "supportsMobileStageFit": true
-        }
-        """.trimIndent()
-
-        val decodedPhase2 = RemoteControlFrameCodec.json.decodeFromString(
-            DingPinAdaptState.serializer(),
-            phase2Json
-        )
-        assertEquals("pin-wecom", decodedPhase2.pinId)
-        assertEquals("com.tencent.weworkmac", decodedPhase2.bundleId)
-        assertEquals("chat", decodedPhase2.profile)
-        assertTrue(decodedPhase2.useVirtualDisplay)
-        assertEquals(0.33, decodedPhase2.splitPaneRatio ?: 0.0, 0.001)
-        assertEquals("content", decodedPhase2.recommendedGesturePreset)
-        assertTrue(decodedPhase2.mobileStageFitActive)
-        assertTrue(decodedPhase2.supportsMobileStageFit)
-
-        val v4Json = """
-        {
-          "pinId": "pin-legacy",
-          "bundleId": "com.apple.Safari",
-          "profile": "browser",
-          "useVirtualDisplay": false,
-          "recommendedGesturePreset": "trackpad"
-        }
-        """.trimIndent()
-
-        val decodedV4 = RemoteControlFrameCodec.json.decodeFromString(
-            DingPinAdaptState.serializer(),
-            v4Json
-        )
-        assertEquals("pin-legacy", decodedV4.pinId)
-        assertFalse(decodedV4.mobileStageFitActive)
-        assertFalse(decodedV4.supportsMobileStageFit)
-    }
 }

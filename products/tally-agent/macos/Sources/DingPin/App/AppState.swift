@@ -40,8 +40,6 @@ public final class AppState {
 
     @ObservationIgnored private var cmdCommaMonitor: Any?
 
-    public var activePermissionGuideScenario: PermissionGuideScenario?
-    public var permissionGuideContinueAction: (() -> Void)?
     public var hasPlayedLaunchIntro: Bool = false
     public var hasPendingStartupPermissionCheck: Bool = false
 
@@ -49,7 +47,6 @@ public final class AppState {
     public var studioDrawer: StudioDrawerPanel?
 
     private let webhookDispatcher = WebhookDispatcher()
-    private let speechNotifier = SpeechNotifier()
 
     public let keychainStore = KeychainSecretStore()
     public let cloudAccount: CloudAccountManager
@@ -113,8 +110,7 @@ public final class AppState {
         // Always rescue any crash-leftover windows from previous virtual-display or viewport runs,
         // even when autoStartRemoteHost is disabled.
         if permissionManager.hasAccessibilityAccess() {
-            VirtualDisplayManager().restoreCrashLeftoversOnStartup()
-            MobileViewportCoordinator().restoreCrashLeftoversOnStartup()
+            ensureCompanionController().rescueCrashLeftoversOnStartup()
         }
 
         if let data = UserDefaults.standard.data(forKey: Self.requiredUpdateKey),
@@ -184,7 +180,6 @@ public final class AppState {
         companionController?.stop(synchronousForShutdown: true)
         agentHooks.stop()
         cloudAccount.stopBackgroundLifecycle()
-        speechNotifier.stop()
         hotkeyManager.unregisterAll()
         powerManager.setKeepAwake(false, reason: "shutdown")
         _ = try? store.flushNow()
@@ -478,7 +473,6 @@ public final class AppState {
     ) {
         // The compact companion card is 388pt wide; the multi-step permission guide
         // always opens in its own appropriately sized window.
-        permissionGuideContinueAction = onContinue
         permissionGuideWindow.show(
             scenario: scenario,
             permissionManager: permissionManager,
@@ -503,18 +497,6 @@ public final class AppState {
         }
         persisted.hasCompletedInitialAgentSetup = true
         schedulePersist()
-    }
-
-    public func dismissPermissionGuide() {
-        activePermissionGuideScenario = nil
-        permissionGuideContinueAction = nil
-    }
-
-    public func completePermissionGuideAndContinue() {
-        let action = permissionGuideContinueAction
-        activePermissionGuideScenario = nil
-        permissionGuideContinueAction = nil
-        action?()
     }
 
     public func revealCurrentAppInFinder() {

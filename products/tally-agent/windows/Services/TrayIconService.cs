@@ -18,12 +18,14 @@ public sealed class TrayIconService : IDisposable
     private readonly bool _ownsIconHandle;
     private readonly PropertyChangedEventHandler _l10nHandler;
     private readonly ToolStripMenuItem _openHomeItem = new();
+    private readonly ToolStripMenuItem _capsuleItem = new();
     private readonly ToolStripMenuItem _privacyItem = new();
     private readonly ToolStripMenuItem _settingsItem = new();
     private readonly ToolStripMenuItem _quitItem = new();
 
     public event Action? OpenHomeRequested;
     public event Action? RemindersRequested;
+    public event Action? ToggleCapsuleRequested;
     public event Action? TogglePrivacyCurtainRequested;
     public event Action? OpenSettingsRequested;
     public event Action? QuitRequested;
@@ -40,6 +42,7 @@ public sealed class TrayIconService : IDisposable
 
         _menu = new ContextMenuStrip();
         _openHomeItem.Click += (_, _) => OpenHomeRequested?.Invoke();
+        _capsuleItem.Click += (_, _) => ToggleCapsuleRequested?.Invoke();
         _privacyItem.Click += (_, _) => TogglePrivacyCurtainRequested?.Invoke();
         _settingsItem.Click += (_, _) => OpenSettingsRequested?.Invoke();
         _quitItem.Click += (_, _) => QuitRequested?.Invoke();
@@ -47,6 +50,7 @@ public sealed class TrayIconService : IDisposable
         _menu.Items.AddRange(new ToolStripItem[]
         {
             _openHomeItem,
+            _capsuleItem,
             _privacyItem,
             new ToolStripSeparator(),
             _settingsItem,
@@ -64,10 +68,13 @@ public sealed class TrayIconService : IDisposable
 
     internal void AgentNotice(string message) => _notifyIcon.ShowBalloonTip(5000, "Tally Agent", message, ToolTipIcon.Info);
 
+    public void SetCapsuleVisible(bool visible) => _capsuleItem.Checked = visible;
+
     public void RefreshLabels()
     {
         var l10n = L10nService.Instance;
         _openHomeItem.Text = l10n.Get("bot.home", "Tally Agent");
+        _capsuleItem.Text = l10n.Get("settings.compact.show_capsule", "Show Desktop Capsule");
         _privacyItem.Text = l10n["menubar.privacy_curtain"];
         _settingsItem.Text = l10n["menubar.settings"];
         _quitItem.Text = l10n["menubar.quit"];

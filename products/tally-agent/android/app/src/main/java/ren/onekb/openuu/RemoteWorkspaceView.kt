@@ -136,6 +136,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -260,17 +261,14 @@ fun RemoteWorkspaceView(
 ) {
     val colors = LocalDingPinColors.current
     val hostName by viewModel.hostName.collectAsState()
-    val linkQuality by viewModel.linkQuality.collectAsState()
     val windowTopology by viewModel.windowTopology.collectAsState()
     val apps by viewModel.remoteApps.collectAsState()
     var showWindows by remember { mutableStateOf(false) }
     val activeWindowId by viewModel.activeWindowId.collectAsState()
     val newWindowBanner by viewModel.newWindowBanner.collectAsState()
     val popoverReadyIds by viewModel.popoverReadyIds.collectAsState()
-    val telemetry by viewModel.videoTelemetry.collectAsState()
+    val videoDimensions by viewModel.videoDimensions.collectAsState()
     val videoStage by viewModel.videoStage.collectAsState()
-    val cursorPos by viewModel.cursorPos.collectAsState()
-    val cursorKind by viewModel.cursorKind.collectAsState()
     val touchMode by viewModel.touchMode.collectAsState()
     val videoFitMode by viewModel.videoFitMode.collectAsState()
     val streamQualityPreset by viewModel.streamQualityPreset.collectAsState()
@@ -287,7 +285,12 @@ fun RemoteWorkspaceView(
     val autoImeOnInputTap by viewModel.autoImeOnInputTap.collectAsState()
     val privacyCurtainEnabled by viewModel.privacyCurtainEnabled.collectAsState()
     val privacyLockOnExit by viewModel.privacyLockOnExit.collectAsState()
-    val privacyStatusMessage by viewModel.privacyStatusMessage.collectAsState()
+    val supportsVirtualDisplay by viewModel.supportsVirtualDisplay.collectAsState()
+    val layoutMessage by viewModel.layoutMessage.collectAsState()
+    val layoutReady by viewModel.layoutReady.collectAsState()
+    val canRestore by viewModel.canRestore.collectAsState()
+    val supportsWindowMaximize by viewModel.supportsWindowMaximize.collectAsState()
+    val maximizeWindow by viewModel.maximizeWindow.collectAsState()
     val touchFeedback by viewModel.touchFeedback.collectAsState()
     val snugSpec by viewModel.snugSpec.collectAsState()
     val diagIsRunning by viewModel.diagIsRunning.collectAsState()
@@ -329,8 +332,6 @@ fun RemoteWorkspaceView(
     var pan by remember { mutableStateOf(Offset.Zero) }
     var zoomLocked by rememberSaveable { mutableStateOf(false) }
     var zoomSingleFingerMode by rememberSaveable { mutableStateOf(ZoomSingleFingerMode.SCROLL_PAGE) }
-    var fullBleedCanvas by rememberSaveable { mutableStateOf(hintPrefs.getBoolean("dingpin_full_bleed_canvas", false)) }
-    var fullDesktopToolbarExpanded by rememberSaveable { mutableStateOf(false) }
     var manualFullDesktopLandscape by rememberSaveable(activeWindowId) { mutableStateOf<Boolean?>(null) }
     var wasFullDesktopOrientationApplied by remember { mutableStateOf(false) }
     var appliedSmartZoomKey by remember { mutableStateOf<String?>(null) }
@@ -344,6 +345,9 @@ fun RemoteWorkspaceView(
         }
     }
 
+    LaunchedEffect(showControlSheet) {
+        if (showControlSheet) viewModel.refreshLayoutIfNeeded()
+    }
     LaunchedEffect(transientToast) {
         if (transientToast != null) {
             delay(1200L)
@@ -369,15 +373,14 @@ fun RemoteWorkspaceView(
         }
     }
 
-    val chatPanes = if (!isLandscape && !isTabletLayout && snugSpec.enabled &&
-        activeAdaptState.bundleId.lowercase() !in snugSpec.excludedBundleIds) {
+    val chatPanes = if (!isLandscape && !isTabletLayout && snugSpec.enabled) {
         ChatPanes.resolve(windowTopology.firstOrNull { it.windowId == activeWindowId }, activeAdaptState)
     } else null
     val visiblePane = if (chatPanes != null) activeSplitFocus else DingPinSplitFocus.FULL
     LaunchedEffect(activeWindowId, visiblePane) {
         if (chatPanes != null && touchMode == TouchMode.TRACKPAD) {
             val x = if (visiblePane == DingPinSplitFocus.LEFT_LIST) chatPanes.ratio / 2 else (1 + chatPanes.ratio) / 2
-            viewModel.updateCursorPos(Offset(x, cursorPos.y))
+            viewModel.updateCursorPos(Offset(x, viewModel.cursorPos.value.y))
         }
         zoom = 1f
         pan = Offset.Zero
@@ -473,33 +476,13 @@ fun RemoteWorkspaceView(
         }
     }
 
-    val activeLocale = L10n.resolvedLocaleCode
-    val linkBadge = remember(linkQuality, telemetry.fps, activeLocale) {
-        val mode = when (linkQuality.linkMode.lowercase()) {
-            "lan" -> L10n.t("link.lan")
-            "tailscale" -> L10n.t("link.tailscale")
-            "wan_relay", "relay" -> L10n.t("link.relay")
-            else -> L10n.t("link.p2p")
-        }
-        buildList {
-            add(mode)
-            if (telemetry.fps > 0.5) add("${telemetry.fps.toInt()}fps")
-            if (linkQuality.rttMs > 0) add("${linkQuality.rttMs}ms")
-        }.joinToString(" · ")
-    }
-
     val currentSyncSignature = remember(
-        snugSpec.enabled,
         snugSpec.densityPreset,
-        snugSpec.densityPercent,
         snugSpec.followRotation,
-        snugSpec.excludedBundleIds,
         activeAdaptState.bundleId,
-        snugSpec.disconnectGrace,
-        snugSpec.preserveWidthOnOverflow,
         isTabletLayout
     ) {
-        "${snugSpec.enabled}|${snugSpec.densityPreset}|${snugSpec.densityPercent}|${snugSpec.followRotation}|${snugSpec.excludedBundleIds.sorted().joinToString(",")}|${activeAdaptState.bundleId}|${snugSpec.disconnectGrace}|${snugSpec.preserveWidthOnOverflow}|$isTabletLayout"
+        "${snugSpec.densityPreset}|${snugSpec.followRotation}|${activeAdaptState.bundleId}|$isTabletLayout"
     }
 
     LaunchedEffect(isActive, isFullDesktop, fullDesktopViewMode, manualFullDesktopLandscape) {
@@ -524,8 +507,8 @@ fun RemoteWorkspaceView(
         wasFullDesktopOrientationApplied = true
     }
 
-    val (fdVideoW, fdVideoH) = if (telemetry.width > 0 && telemetry.height > 0) {
-        telemetry.width.toFloat() to telemetry.height.toFloat()
+    val (fdVideoW, fdVideoH) = if (videoDimensions.first > 0 && videoDimensions.second > 0) {
+        videoDimensions.first.toFloat() to videoDimensions.second.toFloat()
     } else {
         viewModel.currentLogicalSize()
     }
@@ -601,51 +584,6 @@ fun RemoteWorkspaceView(
         snugSyncGate.markSynced(activeWindowId, settledW, settledH, currentSyncSignature)
     }
 
-    LaunchedEffect(
-        activeWindowId,
-        currentSyncSignature,
-        activeAdaptState.mobileStageFitActive,
-        activeAdaptState.adaptStatus,
-        isFullDesktop,
-        isKeyboardUiVisible,
-        zoom > 1.03f,
-        allowControl
-    ) {
-        if (!hasActiveWindow || isFullDesktop || !allowControl || !snugSpec.enabled || isKeyboardUiVisible || zoom > 1.03f) {
-            return@LaunchedEffect
-        }
-        val status = activeAdaptState.adaptStatus.orEmpty()
-        if (activeAdaptState.mobileStageFitActive ||
-            status == "permission_missing" ||
-            status == "read_only_mode" ||
-            status == "fullscreen_locked"
-        ) {
-            return@LaunchedEffect
-        }
-        if (activeAdaptState.bundleId.isNotEmpty() && viewModel.isSnugBundleExcluded(activeAdaptState.bundleId)) {
-            return@LaunchedEffect
-        }
-        for (delayMs in listOf(700L, 1100L)) {
-            delay(delayMs)
-            val (retryW, retryH) = viewportSizeDp
-            if (retryW < 180f || retryH < 180f) return@LaunchedEffect
-            val curAdapt = viewModel.activeAdaptState.value
-            val curStatus = curAdapt.adaptStatus.orEmpty()
-            if (curAdapt.mobileStageFitActive ||
-                curStatus == "permission_missing" ||
-                curStatus == "read_only_mode" ||
-                curStatus == "fullscreen_locked"
-            ) {
-                return@LaunchedEffect
-            }
-            viewModel.syncSnugViewport(
-                canvasWidthDp = retryW,
-                canvasHeightDp = retryH,
-                densityScale = density.density,
-                isTablet = isTabletLayout
-            )
-        }
-    }
 
     BackHandler(enabled = isActive) {
         when {
@@ -739,10 +677,7 @@ fun RemoteWorkspaceView(
                     zoom = z
                     pan = p
                 },
-                cursorPos = cursorPos,
-                cursorKind = cursorKind,
-                telemetry = telemetry,
-                linkBadge = linkBadge,
+                videoDimensions = videoDimensions,
                 showDebugHud = showDebugHud,
                 transientToast = transientToast,
                 onTransientToast = { transientToast = it },
@@ -879,28 +814,35 @@ fun RemoteWorkspaceView(
 
             if (roundedBezel) {
                 // Opaque corner mask punches rounded corners cleanly over the remote video viewport across all Android API levels
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val radiusPx = 24.dp.toPx()
-                    val outer = Path().apply { addRect(Rect(0f, 0f, size.width, size.height)) }
-                    val inner = Path().apply {
-                        addRoundRect(
-                            RoundRect(
-                                left = 0f,
-                                top = 0f,
-                                right = size.width,
-                                bottom = size.height,
-                                cornerRadius = CornerRadius(radiusPx, radiusPx)
-                            )
-                        )
-                    }
-                    val mask = Path.combine(PathOperation.Difference, outer, inner)
-                    drawPath(path = mask, color = colors.canvas)
-                    drawRoundRect(
-                        color = colors.border,
-                        cornerRadius = CornerRadius(radiusPx, radiusPx),
-                        style = Stroke(width = 1.dp.toPx())
-                    )
-                }
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val radiusPx = 24.dp.toPx()
+                            val outer = Path().apply { addRect(Rect(0f, 0f, size.width, size.height)) }
+                            val inner = Path().apply {
+                                addRoundRect(
+                                    RoundRect(
+                                        left = 0f,
+                                        top = 0f,
+                                        right = size.width,
+                                        bottom = size.height,
+                                        cornerRadius = CornerRadius(radiusPx, radiusPx)
+                                    )
+                                )
+                            }
+                            val mask = Path.combine(PathOperation.Difference, outer, inner)
+                            val stroke = Stroke(width = 1.dp.toPx())
+                            onDrawBehind {
+                                drawPath(path = mask, color = colors.canvas)
+                                drawRoundRect(
+                                    color = colors.border,
+                                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                                    style = stroke
+                                )
+                            }
+                        }
+                )
             }
         }
     }
@@ -925,13 +867,7 @@ fun RemoteWorkspaceView(
                     modifier = Modifier.fillMaxSize()
                 )
                 FullDesktopFloatingToolbar(
-                    expanded = fullDesktopToolbarExpanded,
-                    title = activeRemoteTitle,
-                    touchMode = touchMode,
-                    isLandscape = isLandscape,
                     zoom = zoom,
-                    zoomLocked = zoomLocked,
-                    onToggleExpanded = { fullDesktopToolbarExpanded = !fullDesktopToolbarExpanded },
                     onBack = onBackToMonitor,
                     onToggleFocusZoom = {
                         if (zoom > 1.03f) {
@@ -946,13 +882,7 @@ fun RemoteWorkspaceView(
                             pan = Offset.Zero
                         }
                     },
-                    onRotate = toggleSessionOrientation,
                     onToggleKeyboard = toggleKeyboardDockAction,
-                    onToggleZoomLock = {
-                        zoomLocked = !zoomLocked
-                        transientToast = L10n.t(if (zoomLocked) "ws.zoom_locked" else "ws.zoom_unlocked")
-                    },
-                    onToggleTouchMode = viewModel::toggleTouchMode,
                     onOpenSettings = {
                         showControlSheet = true
                     },
@@ -971,30 +901,23 @@ fun RemoteWorkspaceView(
                 (app?.windows.orEmpty() + siblings.map { AppWindowBrief(it.windowId, it.displayTitle) })
                     .filterNot { it.windowId in popups }.distinctBy { it.windowId }
             }
-            val fullBleed = !isHandheldBezel && fullBleedCanvas
             Box(
-                Modifier.fillMaxSize()
-                    .then(if (isHandheldBezel || !fullBleedCanvas) Modifier.displayCutoutPadding() else Modifier)
+                Modifier
+                    .fillMaxSize()
+                    .displayCutoutPadding()
             ) {
                 // Keep canvas dimensions stable across dock / IME toggles so host never rebuilds encoder.
                 BezelViewportBox(
                     roundedBezel = isHandheldBezel,
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(
-                            if (fullBleed) {
-                                Modifier
-                            } else {
-                                Modifier
-                                    .statusBarsPadding()
-                                    .navigationBarsPadding()
-                                    .padding(
-                                        top = 54.dp,
-                                        bottom = 62.dp,
-                                        start = if (isHandheldBezel) 9.dp else 0.dp,
-                                        end = if (isHandheldBezel) 9.dp else 0.dp
-                                    )
-                            }
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(
+                            top = 54.dp,
+                            bottom = 62.dp,
+                            start = if (isHandheldBezel) 9.dp else 0.dp,
+                            end = if (isHandheldBezel) 9.dp else 0.dp
                         )
                 )
 
@@ -1002,10 +925,9 @@ fun RemoteWorkspaceView(
                     Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(if (fullBleed) colors.surface.copy(alpha = 0.86f) else Color.Transparent)
                         .statusBarsPadding()
                 ) {
-                    RemoteSessionHeader(activeRemoteTitle, hostName, onBackToMonitor, windows, activeWindowId, allowControl, null) {
+                    RemoteSessionHeader(activeRemoteTitle, hostName, onBackToMonitor, windows, activeWindowId, allowControl) {
                         viewModel.requestHostAppLibrary(false)
                         showWindows = true
                     }
@@ -1052,27 +974,15 @@ fun RemoteWorkspaceView(
                         Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .background(if (fullBleed) colors.surface else colors.canvas)
+                            .background(colors.canvas)
                             .navigationBarsPadding()
                     ) {
                         RemoteFrameDock(
                             touchMode = touchMode,
                             isLandscape = isLandscape,
-                            zoomed = zoom > 1.03f,
                             onTouch = viewModel::toggleTouchMode,
                             onKeyboard = toggleKeyboardDockAction,
                             onRotate = toggleSessionOrientation,
-                            onZoom = {
-                                if (zoom > 1.03f) {
-                                    zoom = 1f
-                                    pan = Offset.Zero
-                                    zoomLocked = false
-                                    zoomSingleFingerMode = ZoomSingleFingerMode.SCROLL_PAGE
-                                } else {
-                                    zoom = 1.7f
-                                    pan = Offset.Zero
-                                }
-                            },
                             onSettings = {
                                 showControlSheet = true
                             }
@@ -1233,28 +1143,35 @@ fun RemoteWorkspaceView(
     }
 
     if (showControlSheet) {
+        val sheetTelemetry by viewModel.videoTelemetry.collectAsState()
+        val sheetLinkQuality by viewModel.linkQuality.collectAsState()
+        val sheetHostStats by viewModel.hostVideoStats.collectAsState()
+        val sheetLocale = L10n.resolvedLocaleCode
+        val sheetLinkBadge = remember(sheetLinkQuality, sheetTelemetry.fps, sheetLocale) {
+            formatRemoteLinkBadge(sheetLinkQuality, sheetTelemetry.fps.toDouble())
+        }
         SessionControlSheet(
-            touchMode = touchMode,
-            onSelectTouchMode = viewModel::setTouchMode,
             onRightClick = viewModel::triggerOrArmRightClick,
             streamQualityPreset = streamQualityPreset,
             highRefreshEnabled = highRefreshEnabled,
-            videoTelemetry = telemetry,
-            hostStats = viewModel.hostVideoStats.collectAsState().value,
-            linkBadge = linkBadge,
-            videoStage = videoStage,
+            videoTelemetry = sheetTelemetry,
+            hostStats = sheetHostStats,
+            linkBadge = sheetLinkBadge,
             videoFitMode = videoFitMode,
-            zoom = zoom,
             showDebugHud = showDebugHud,
             hasActiveWindow = hasActiveWindow,
-            adaptState = activeAdaptState,
+            supportsVirtualDisplay = supportsVirtualDisplay,
+            layoutMessage = if (allowControl) layoutMessage else "",
+            layoutReady = allowControl && layoutReady,
+            canRestore = allowControl && canRestore,
+            supportsWindowMaximize = supportsWindowMaximize,
+            maximizeWindow = maximizeWindow,
+            onToggleMaximizeWindow = { viewModel.setMaximizeWindow(it) },
             snugSpec = snugSpec,
             isFullDesktop = isFullDesktop,
             privacyCurtainEnabled = privacyCurtainEnabled,
             privacyLockOnExit = privacyLockOnExit,
-            privacyStatusMessage = privacyStatusMessage,
             autoImeOnInputTap = autoImeOnInputTap,
-            fullBleedCanvas = fullBleedCanvas,
             remoteBezelMode = remoteBezelMode,
             fullDesktopViewMode = fullDesktopViewMode,
             zoomLocked = zoomLocked,
@@ -1265,31 +1182,28 @@ fun RemoteWorkspaceView(
                 zoomLocked = !zoomLocked
                 transientToast = L10n.t(if (zoomLocked) "ws.zoom_locked" else "ws.zoom_unlocked")
             },
-            onToggleFullBleedCanvas = {
-                fullBleedCanvas = !fullBleedCanvas
-                hintPrefs.edit().putBoolean("dingpin_full_bleed_canvas", fullBleedCanvas).apply()
-            },
             onToggleAutoIme = { viewModel.setAutoImeOnInputTap(!autoImeOnInputTap) },
             onSelectQuality = { preset ->
-                viewModel.selectQuality(preset)
-                transientToast = L10n.t("ws.toast_quality", preset.shortLabel)
+                if (streamQualityPreset != preset) {
+                    viewModel.selectQuality(preset)
+                    transientToast = L10n.t("ws.toast_quality", preset.shortLabel)
+                }
             },
             onToggleHighRefresh = { enabled ->
                 viewModel.setHighRefreshEnabled(enabled)
             },
-            onToggleFitMode = { viewModel.toggleVideoFitMode() },
-            onZoomReset = {
-                zoom = 1f
-                pan = Offset.Zero
-                zoomLocked = false
+            onSelectFitMode = { targetMode ->
+                if (videoFitMode != targetMode) {
+                    viewModel.toggleVideoFitMode()
+                }
             },
-            onToggleVirtualDisplay = { viewModel.toggleVirtualDisplayAdapt() },
-            onToggleSnug = { viewModel.toggleSnugEnabled() },
+            onSelectDisplayMode = { mode ->
+                viewModel.setDisplayMode(mode)
+            },
             onSelectSnugDensity = { preset -> viewModel.setSnugDensity(preset) },
             onToggleSnugFollowRotation = { viewModel.toggleSnugFollowRotation() },
-            onRestoreSnugWindowsNow = {
-                viewModel.restoreSnugWindowsNow()
-                transientToast = L10n.t("snug.restore_all_now")
+            onRestoreAllHostWindows = {
+                viewModel.requestRestoreAllHostWindows()
                 showControlSheet = false
             },
             onTogglePrivacyCurtain = { enabled, lockOnExit ->
@@ -1307,10 +1221,6 @@ fun RemoteWorkspaceView(
             onRefreshKeyframe = {
                 viewModel.requestKeyframe()
                 transientToast = L10n.t("ws.toast_keyframe")
-                showControlSheet = false
-            },
-            onResizeToViewport = {
-                viewModel.resizeActiveWindowToViewport()
                 showControlSheet = false
             },
             onOpenGestureGuide = {
@@ -1354,7 +1264,7 @@ fun RemoteWorkspaceView(
 
 @Composable
 private fun RemoteSessionHeader(title: String, host: String, onBack: () -> Unit,
-                                windows: List<AppWindowBrief>, active: Int, allowControl: Boolean, onChat: (() -> Unit)?, onWindows: () -> Unit) {
+                                windows: List<AppWindowBrief>, active: Int, allowControl: Boolean, onWindows: () -> Unit) {
     val colors = LocalDingPinColors.current
     Row(
         Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 8.dp),
@@ -1370,7 +1280,6 @@ private fun RemoteSessionHeader(title: String, host: String, onBack: () -> Unit,
             if (host.isNotBlank()) Text(host, color = colors.muted, fontSize = 11.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (onChat != null) TextButton(onClick = onChat) { Text(tr("studio.chat"), color = colors.azure) }
         val index = windows.indexOfFirst { it.windowId == active }
         if (index >= 0 && (windows.size > 1 || allowControl)) {
             TextButton(onClick = onWindows) {
@@ -1436,19 +1345,10 @@ private fun AppWindowSheet(
 
 @Composable
 private fun FullDesktopFloatingToolbar(
-    expanded: Boolean,
-    title: String,
-    touchMode: TouchMode,
-    isLandscape: Boolean,
     zoom: Float,
-    zoomLocked: Boolean,
-    onToggleExpanded: () -> Unit,
     onBack: () -> Unit,
     onToggleFocusZoom: () -> Unit,
-    onRotate: () -> Unit,
     onToggleKeyboard: () -> Unit,
-    onToggleZoomLock: () -> Unit,
-    onToggleTouchMode: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1468,17 +1368,6 @@ private fun FullDesktopFloatingToolbar(
             IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("ws.overlay_back"), tint = colors.ink, modifier = Modifier.size(18.dp))
             }
-            if (expanded) {
-                Text(
-                    text = title,
-                    color = colors.ink,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 120.dp).padding(horizontal = 4.dp)
-                )
-            }
             Surface(
                 onClick = onToggleFocusZoom,
                 color = if (zoom > 1.03f) colors.azureSoft else Color.Transparent,
@@ -1493,49 +1382,11 @@ private fun FullDesktopFloatingToolbar(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                 )
             }
-            IconButton(onClick = onRotate, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    Icons.Rounded.ScreenRotation,
-                    tr(if (isLandscape) "ws.overlay_rotate_portrait" else "ws.overlay_rotate_landscape"),
-                    tint = colors.ink,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
             IconButton(onClick = onToggleKeyboard, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.Rounded.Keyboard, tr("remote.pod.keyboard"), tint = colors.ink, modifier = Modifier.size(18.dp))
             }
-            if (expanded) {
-                IconButton(onClick = onToggleZoomLock, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        if (zoomLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                        tr(if (zoomLocked) "ws.zoom_locked" else "ws.zoom_lock"),
-                        tint = if (zoomLocked) colors.amber else colors.ink,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                IconButton(onClick = onToggleTouchMode, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        if (touchMode == TouchMode.DIRECT_TOUCH) Icons.Rounded.TouchApp else Icons.Rounded.Mouse,
-                        tr(if (touchMode == TouchMode.DIRECT_TOUCH) "remote.pod.touch_direct" else "remote.pod.touch_trackpad"),
-                        tint = colors.ink,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.MoreHoriz, tr("common.more"), tint = colors.ink, modifier = Modifier.size(18.dp))
-                }
-            } else {
-                IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.Tune, tr("common.more"), tint = colors.ink, modifier = Modifier.size(17.dp))
-                }
-            }
-            IconButton(onClick = onToggleExpanded, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                    tr(if (expanded) "ws.toolbar_collapse" else "ws.toolbar_expand"),
-                    tint = colors.muted,
-                    modifier = Modifier.size(18.dp)
-                )
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.MoreHoriz, tr("common.more"), tint = colors.ink, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -1545,11 +1396,9 @@ private fun FullDesktopFloatingToolbar(
 private fun RemoteFrameDock(
     touchMode: TouchMode,
     isLandscape: Boolean,
-    zoomed: Boolean,
     onTouch: () -> Unit,
     onKeyboard: () -> Unit,
     onRotate: () -> Unit,
-    onZoom: () -> Unit,
     onSettings: () -> Unit
 ) {
     Row(
@@ -1566,10 +1415,6 @@ private fun RemoteFrameDock(
             Icons.Rounded.ScreenRotation,
             tr(if (isLandscape) "ws.overlay_rotate_portrait" else "ws.overlay_rotate_landscape"),
             false, Modifier.weight(1f), onRotate
-        )
-        RemoteFrameTool(
-            if (zoomed) Icons.Rounded.ZoomOutMap else Icons.Rounded.Fullscreen,
-            tr(if (zoomed) "ws.zoom_reset_short" else "workspace.zoom_in"), zoomed, Modifier.weight(1f), onZoom
         )
         RemoteFrameTool(Icons.Rounded.MoreHoriz, tr("common.more"), false, Modifier.weight(1f), onSettings)
     }
@@ -1596,50 +1441,30 @@ private fun RemoteFrameTool(icon: ImageVector, label: String, active: Boolean, m
     }
 }
 
-@Composable
-private fun RemoteTouchOptions(mode: TouchMode, onSelect: (TouchMode) -> Unit) {
-    val colors = LocalDingPinColors.current
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TouchMode.entries.forEach { option ->
-            val selected = mode == option
-            Surface(
-                onClick = { onSelect(option) },
-                color = if (selected) colors.azureSoft else colors.elevated,
-                modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Box(Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
-                    Text(option.label, color = if (selected) colors.azure else colors.ink, fontSize = 13.sp)
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SessionControlSheet(
-    touchMode: TouchMode,
-    onSelectTouchMode: (TouchMode) -> Unit,
     onRightClick: () -> Unit,
     streamQualityPreset: StreamQualityPreset,
     highRefreshEnabled: Boolean,
     videoTelemetry: VideoTelemetry,
     hostStats: HostVideoStats?,
     linkBadge: String,
-    videoStage: String,
     videoFitMode: VideoFitMode,
-    zoom: Float,
     showDebugHud: Boolean,
     hasActiveWindow: Boolean,
-    adaptState: DingPinAdaptState,
+    supportsVirtualDisplay: Boolean,
+    layoutMessage: String,
+    layoutReady: Boolean,
+    canRestore: Boolean,
+    supportsWindowMaximize: Boolean,
+    maximizeWindow: Boolean,
+    onToggleMaximizeWindow: (Boolean) -> Unit,
     snugSpec: SnugViewportSpec,
     isFullDesktop: Boolean,
     privacyCurtainEnabled: Boolean,
     privacyLockOnExit: Boolean,
-    privacyStatusMessage: String,
     autoImeOnInputTap: Boolean,
-    fullBleedCanvas: Boolean,
     remoteBezelMode: RemoteBezelMode,
     fullDesktopViewMode: FullDesktopViewMode,
     zoomLocked: Boolean,
@@ -1647,42 +1472,32 @@ private fun SessionControlSheet(
     onSelectBezelMode: (RemoteBezelMode) -> Unit,
     onSelectFullDesktopViewMode: (FullDesktopViewMode) -> Unit,
     onToggleZoomLocked: () -> Unit,
-    onToggleFullBleedCanvas: () -> Unit,
     onToggleAutoIme: () -> Unit,
     onSelectQuality: (StreamQualityPreset) -> Unit,
     onToggleHighRefresh: (Boolean) -> Unit,
-    onToggleFitMode: () -> Unit,
-    onZoomReset: () -> Unit,
-    onToggleVirtualDisplay: () -> Unit,
-    onToggleSnug: () -> Unit,
+    onSelectFitMode: (VideoFitMode) -> Unit,
+    onSelectDisplayMode: (String) -> Unit,
     onSelectSnugDensity: (SnugDensityPreset) -> Unit,
     onToggleSnugFollowRotation: () -> Unit,
-    onRestoreSnugWindowsNow: () -> Unit,
+    onRestoreAllHostWindows: () -> Unit,
     onTogglePrivacyCurtain: (enabled: Boolean, lockOnExit: Boolean) -> Unit,
     onToggleDebugHud: () -> Unit,
     onPickFile: () -> Unit,
     onPushClipboard: () -> Unit,
     onRefreshKeyframe: () -> Unit,
-    onResizeToViewport: () -> Unit,
     onOpenGestureGuide: () -> Unit,
     onOpenLinkDiagnostics: () -> Unit,
     onDisconnect: () -> Unit
 ) {
     val colors = LocalDingPinColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showAllQuality by rememberSaveable { mutableStateOf(false) }
     var showMore by rememberSaveable { mutableStateOf(false) }
-    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
-    val adaptMode = when {
-        adaptState.useVirtualDisplay -> "dedicated"
-        snugSpec.enabled -> "fit"
-        else -> "original"
-    }
-    fun applyAdaptMode(mode: String) {
-        val wantVirtual = mode == "dedicated"
-        val wantSnug = mode == "fit"
-        if (adaptState.useVirtualDisplay != wantVirtual) onToggleVirtualDisplay()
-        if (snugSpec.enabled != wantSnug) onToggleSnug()
+    val adaptMode = if (supportsVirtualDisplay && snugSpec.enabled) "dedicated" else "original"
+    val adaptOptions = remember(supportsVirtualDisplay) {
+        buildList {
+            if (supportsVirtualDisplay) add("dedicated" to "settings.dedicated")
+            add("original" to "settings.original")
+        }
     }
 
     ModalBottomSheet(
@@ -1719,6 +1534,7 @@ private fun SessionControlSheet(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Top 4 high-frequency quick tiles (aligned with iOS; Restore Windows stays outside)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1732,8 +1548,8 @@ private fun SessionControlSheet(
                 SheetQuickTile(Icons.Rounded.ContentPaste, tr("ws.quick_clipboard"), modifier = Modifier.weight(1f)) {
                     onPushClipboard()
                 }
-                SheetQuickTile(Icons.Rounded.AspectRatio, tr("ws.quick_restore"), modifier = Modifier.weight(1f)) {
-                    onResizeToViewport()
+                if (!isFullDesktop && canRestore) SheetQuickTile(Icons.Rounded.AspectRatio, tr("ws.quick_restore"), modifier = Modifier.weight(1f)) {
+                    onRestoreAllHostWindows()
                 }
             }
             if (privacyCurtainEnabled) {
@@ -1749,6 +1565,7 @@ private fun SessionControlSheet(
                 }
             }
 
+            // Quality 3-tier capsule bar (7-tier & high refresh live in single-level More)
             Surface(
                 color = colors.elevated,
                 shape = RoundedCornerShape(10.dp),
@@ -1790,49 +1607,10 @@ private fun SessionControlSheet(
                         }
                     }
                     Text(streamQualityPreset.detailLabel, fontSize = 11.sp, color = colors.muted)
-                    TextButton(onClick = { showAllQuality = !showAllQuality }) {
-                        Text(
-                            if (showAllQuality) tr("ws.quality_advanced_collapse") else tr("ws.quality_advanced"),
-                            fontSize = 12.sp,
-                            color = colors.azure
-                        )
-                    }
-                    if (showAllQuality) {
-                        StreamQualityPreset.entries.chunked(3).forEach { rowPresets ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                rowPresets.forEach { preset ->
-                                    val selected = streamQualityPreset == preset
-                                    Surface(
-                                        onClick = { onSelectQuality(preset) },
-                                        color = if (selected) colors.azureSoft else colors.surface,
-                                        shape = RoundedCornerShape(6.dp),
-                                        border = BorderStroke(0.5.dp, if (selected) colors.borderStrong else colors.border),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = preset.shortLabel,
-                                                fontSize = 11.sp,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (selected) colors.azure else colors.muted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                                repeat((3 - rowPresets.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
-                            }
-                        }
-                        SheetSwitchRow(tr("ws.high_refresh_title"), highRefreshEnabled, { onToggleHighRefresh(!highRefreshEnabled) })
-                    }
                 }
             }
 
-            Surface(
+            if (isFullDesktop || layoutReady || layoutMessage.isNotEmpty()) Surface(
                 color = colors.elevated,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(0.5.dp, colors.border),
@@ -1875,7 +1653,9 @@ private fun SessionControlSheet(
                             }
                         }
                         Text(tr("ws.desktop_view_hint"), fontSize = 11.sp, color = colors.muted)
-                    } else {
+                    } else if (layoutReady) {
+                        if (layoutMessage.isNotEmpty()) Text(tr(layoutMessage), fontSize = 11.sp, color = colors.muted)
+                        if (!supportsVirtualDisplay) Text(tr("layout.computer_only"), fontSize = 11.sp, color = colors.muted)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1884,14 +1664,10 @@ private fun SessionControlSheet(
                                 .padding(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            listOf(
-                                "dedicated" to tr("settings.dedicated"),
-                                "fit" to tr("settings.fit"),
-                                "original" to tr("settings.original")
-                            ).forEach { (mode, label) ->
+                            adaptOptions.forEach { (mode, labelKey) ->
                                 val selected = adaptMode == mode
                                 Surface(
-                                    onClick = { applyAdaptMode(mode) },
+                                    onClick = { onSelectDisplayMode(mode) },
                                     color = if (selected) colors.azureSoft else Color.Transparent,
                                     shape = RoundedCornerShape(6.dp),
                                     border = if (selected) BorderStroke(0.5.dp, colors.borderStrong) else null,
@@ -1899,7 +1675,7 @@ private fun SessionControlSheet(
                                 ) {
                                     Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
                                         Text(
-                                            text = label,
+                                            text = tr(labelKey),
                                             fontSize = 11.5.sp,
                                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                             color = if (selected) colors.azure else colors.muted,
@@ -1909,7 +1685,19 @@ private fun SessionControlSheet(
                                 }
                             }
                         }
-                        if (snugSpec.enabled) {
+                        if (adaptMode == "original" && supportsWindowMaximize) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(tr("settings.maximize"), fontSize = 12.sp, color = colors.ink)
+                                    Text(tr("settings.maximize_hint"), fontSize = 10.5.sp, color = colors.muted)
+                                }
+                                Switch(checked = maximizeWindow, onCheckedChange = onToggleMaximizeWindow)
+                            }
+                        }
+                        if (adaptMode != "original" && snugSpec.enabled) {
                             Text(tr("ws.text_size_label"), fontSize = 11.5.sp, color = colors.muted)
                             Row(
                                 modifier = Modifier
@@ -1946,10 +1734,13 @@ private fun SessionControlSheet(
                                 }
                             }
                         }
+                    } else if (layoutMessage.isNotEmpty()) {
+                        Text(tr(layoutMessage), fontSize = 11.sp, color = colors.muted)
                     }
                 }
             }
 
+            // Single-level expandable More Settings (zero nested drawers, zero duplicate switches)
             Surface(
                 color = colors.elevated,
                 shape = RoundedCornerShape(10.dp),
@@ -1957,444 +1748,49 @@ private fun SessionControlSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    SheetActionRow(Icons.Rounded.Tune, tr("ws.more_diagnostics")) { showMore = !showMore }
-                    if (showMore) {
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                        SheetSwitchRow(tr("ws.zoom_lock"), zoomLocked, onToggleZoomLocked)
-                        SheetSwitchRow(tr("workspace.show_frame"), remoteBezelMode == RemoteBezelMode.HANDHELD_BEZEL, {
-                            onSelectBezelMode(
-                                if (remoteBezelMode == RemoteBezelMode.HANDHELD_BEZEL) RemoteBezelMode.FRAMELESS
-                                else RemoteBezelMode.HANDHELD_BEZEL
-                            )
-                        })
-                        if (remoteBezelMode == RemoteBezelMode.FRAMELESS) {
-                            SheetSwitchRow(tr("ws.full_bleed_canvas"), fullBleedCanvas, onToggleFullBleedCanvas)
-                        }
-                        SheetSwitchRow(tr("ws.auto_ime_title"), autoImeOnInputTap, onToggleAutoIme)
-                        if (hasActiveWindow) {
-                            SheetSwitchRow(tr("ws.hidpi_virtual_display"), adaptState.useVirtualDisplay, onToggleVirtualDisplay)
-                        }
-                        if (snugSpec.enabled) {
-                            SheetSwitchRow(tr("snug.follow_rotation"), snugSpec.followRotation, onToggleSnugFollowRotation)
-                            SheetActionRow(Icons.Rounded.AspectRatio, tr("snug.restore_all_now"), onRestoreSnugWindowsNow)
-                        }
-                        SheetSwitchRow(tr("ws.toggle_hud"), showDebugHud, onToggleDebugHud)
-                        SheetActionRow(Icons.Rounded.Speed, tr("tab.link_diagnostics"), onOpenLinkDiagnostics)
-                        SheetActionRow(Icons.AutoMirrored.Rounded.HelpOutline, tr("ws.action_gestures"), onOpenGestureGuide)
-                        SheetActionRow(Icons.Rounded.AdsClick, tr("remote.longpress_rightclick")) {
-                            onRightClick()
-                            onDismiss()
-                        }
-                        if (hasActiveWindow) {
-                            SheetActionRow(Icons.Rounded.Refresh, tr("ws.action_keyframe"), onRefreshKeyframe)
-                        }
-                        SheetActionRow(Icons.Rounded.Tune, tr("ws.diagnostics")) { showDiagnostics = !showDiagnostics }
-                        if (showDiagnostics) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(linkBadge, fontSize = 11.sp, color = colors.ink, fontFamily = FontFamily.Monospace)
-                                hostStats?.let {
-                                    Text(tr("ws.stats_host", it.captureFps, it.encodeFps, it.writeFps), fontSize = 11.sp, color = colors.ink, fontFamily = FontFamily.Monospace)
-                                    Text(tr("ws.stats_delay", it.encodeMs, it.queueMs), fontSize = 11.sp, color = colors.ink, fontFamily = FontFamily.Monospace)
-                                }
-                                Text(tr("ws.stats_display", videoTelemetry.decodeFps, videoTelemetry.decodeMs, videoTelemetry.fps), fontSize = 11.sp, color = colors.ink, fontFamily = FontFamily.Monospace)
-                            }
-                        }
-                    }
-                }
-            }
-
-            Surface(
-                onClick = onDisconnect,
-                color = colors.vermilionSoft,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, colors.vermilion.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, tint = colors.vermilion, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(7.dp))
-                    Text(tr("lobby.back_to_devices"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.vermilion)
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun LegacySessionControlSheet(
-    touchMode: TouchMode,
-    onSelectTouchMode: (TouchMode) -> Unit,
-    onRightClick: () -> Unit,
-    streamQualityPreset: StreamQualityPreset,
-    highRefreshEnabled: Boolean,
-    videoTelemetry: VideoTelemetry,
-    hostStats: HostVideoStats?,
-    linkBadge: String,
-    videoStage: String,
-    videoFitMode: VideoFitMode,
-    zoom: Float,
-    showDebugHud: Boolean,
-    hasActiveWindow: Boolean,
-    adaptState: DingPinAdaptState,
-    snugSpec: SnugViewportSpec,
-    isFullDesktop: Boolean,
-    privacyCurtainEnabled: Boolean,
-    privacyLockOnExit: Boolean,
-    privacyStatusMessage: String,
-    autoImeOnInputTap: Boolean,
-    fullBleedCanvas: Boolean,
-    remoteBezelMode: RemoteBezelMode,
-    fullDesktopViewMode: FullDesktopViewMode,
-    zoomLocked: Boolean,
-    onDismiss: () -> Unit,
-    onSelectBezelMode: (RemoteBezelMode) -> Unit,
-    onSelectFullDesktopViewMode: (FullDesktopViewMode) -> Unit,
-    onToggleZoomLocked: () -> Unit,
-    onToggleFullBleedCanvas: () -> Unit,
-    onToggleAutoIme: () -> Unit,
-    onSelectQuality: (StreamQualityPreset) -> Unit,
-    onToggleHighRefresh: (Boolean) -> Unit,
-    onToggleFitMode: () -> Unit,
-    onZoomReset: () -> Unit,
-    onToggleVirtualDisplay: () -> Unit,
-    onToggleSnug: () -> Unit,
-    onSelectSnugDensity: (SnugDensityPreset) -> Unit,
-    onToggleSnugFollowRotation: () -> Unit,
-    onRestoreSnugWindowsNow: () -> Unit,
-    onTogglePrivacyCurtain: (enabled: Boolean, lockOnExit: Boolean) -> Unit,
-    onToggleDebugHud: () -> Unit,
-    onPickFile: () -> Unit,
-    onPushClipboard: () -> Unit,
-    onRefreshKeyframe: () -> Unit,
-    onResizeToViewport: () -> Unit,
-    onOpenGestureGuide: () -> Unit,
-    onOpenLinkDiagnostics: () -> Unit,
-    onDisconnect: () -> Unit
-) {
-    val colors = LocalDingPinColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.canvas,
-        contentColor = colors.ink
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onDismiss) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(tr("btn.back"))
-                }
-                Text(tr("workspace.settings"), modifier = Modifier.padding(start = 12.dp),
-                    style = MaterialTheme.typography.titleMedium, color = colors.ink)
-            }
-        }
-        Column(
-            modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
-                .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                color = colors.elevated,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, colors.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(tr("ws.quality_header"), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.ink)
-                        val liveW = if (videoTelemetry.actualWidth > 0) videoTelemetry.actualWidth else videoTelemetry.width
-                        val liveH = if (videoTelemetry.actualHeight > 0) videoTelemetry.actualHeight else videoTelemetry.height
-                        if (hasActiveWindow && liveW > 0 && liveH > 0) {
-                            Text(
-                                text = String.format(
-                                    Locale.US,
-                                    "%s · %dx%d · %dfps · %.1fMbps",
-                                    videoTelemetry.codec,
-                                    liveW,
-                                    liveH,
-                                    videoTelemetry.fps,
-                                    videoTelemetry.bitrateMbps
-                                ),
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.5.sp,
-                                color = colors.emerald
-                            )
-                        }
-                    }
-
-                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(colors.recessed)
-                            .padding(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        StreamQualityPreset.entries.chunked(3).forEach { rowPresets ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                rowPresets.forEach { preset ->
-                                    val selected = streamQualityPreset == preset
-                                    Surface(
-                                        onClick = { onSelectQuality(preset) },
-                                        color = if (selected) colors.azureSoft else Color.Transparent,
-                                        shape = RoundedCornerShape(6.dp),
-                                        border = if (selected) BorderStroke(0.5.dp, colors.borderStrong) else null,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = preset.shortLabel,
-                                                fontSize = 12.sp,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (selected) colors.azure else colors.muted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                                repeat((3 - rowPresets.size).coerceAtLeast(0)) {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-
-                    Text(streamQualityPreset.detailLabel, fontSize = 11.sp, color = colors.muted)
-
-                    HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
+                            .clickable { showMore = !showMore }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(tr("ws.high_refresh_title"), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.ink)
-                            Text(tr("ws.high_refresh_desc"), fontSize = 11.sp, color = colors.muted)
-                        }
-                        Switch(
-                            checked = highRefreshEnabled,
-                            onCheckedChange = onToggleHighRefresh
+                        Icon(Icons.Rounded.Tune, contentDescription = null, tint = colors.muted, modifier = Modifier.size(18.dp))
+                        Text(tr("remote.pod.more"), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.ink, modifier = Modifier.weight(1f))
+                        Icon(
+                            if (showMore) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = colors.muted,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                }
-            }
-
-            // Fit/Fill + Reset Zoom row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = onToggleFitMode,
-                    color = colors.elevated,
-                    shape = RoundedCornerShape(9.dp),
-                    border = BorderStroke(0.5.dp, colors.border),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(tr("ws.zoom_label"), fontSize = 13.sp, color = colors.muted)
-                        Text(videoFitMode.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.ink)
-                    }
-                }
-
-                Surface(
-                    onClick = onZoomReset,
-                    color = colors.elevated,
-                    shape = RoundedCornerShape(9.dp),
-                    border = BorderStroke(0.5.dp, colors.border)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(Icons.Rounded.ZoomOutMap, contentDescription = null, tint = colors.ink, modifier = Modifier.size(15.dp))
-                        Text(
-                            text = tr("ws.zoom_reset_btn", zoom),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.ink
-                        )
-                    }
-                }
-            }
-
-            Text(tr("ws.desktop_view_title"), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.ink)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(colors.recessed)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                FullDesktopViewMode.entries.forEach { mode ->
-                    val selected = fullDesktopViewMode == mode
-                    Surface(
-                        onClick = { onSelectFullDesktopViewMode(mode) },
-                        color = if (selected) colors.azureSoft else Color.Transparent,
-                        shape = RoundedCornerShape(6.dp),
-                        border = if (selected) BorderStroke(0.5.dp, colors.borderStrong) else null,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = mode.label,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) colors.azure else colors.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-            Text(tr("ws.desktop_view_hint"), fontSize = 11.sp, color = colors.muted)
-
-            SheetSwitchRow(tr("ws.zoom_lock"), zoomLocked, onToggleZoomLocked)
-
-            if (hasActiveWindow && remoteBezelMode == RemoteBezelMode.FRAMELESS) {
-                Surface(
-                    color = colors.elevated,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, colors.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column {
-                        SheetSwitchRow(tr("ws.full_bleed_canvas"), fullBleedCanvas, onToggleFullBleedCanvas)
-                    }
-                }
-            }
-
-            Text(tr("workspace.gestures"), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.ink)
-            RemoteTouchOptions(touchMode, onSelectTouchMode)
-            SheetSwitchRow(tr("workspace.show_frame"), remoteBezelMode == RemoteBezelMode.HANDHELD_BEZEL, {
-                onSelectBezelMode(if (remoteBezelMode == RemoteBezelMode.HANDHELD_BEZEL) RemoteBezelMode.FRAMELESS else RemoteBezelMode.HANDHELD_BEZEL)
-            })
-
-            var showAdvanced by rememberSaveable { mutableStateOf(false) }
-            SheetActionRow(Icons.Rounded.Tune, tr("workspace.more_controls")) { showAdvanced = !showAdvanced }
-            if (showAdvanced) {
-                // DingPin 专属控制区 (分栏焦点 + 虚拟屏重排 + 熄屏防窥 + 听窗联动)
-                Surface(
-                    color = colors.elevated,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, colors.borderStrong),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("Tally · ${tr("ws.controls")}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.azure)
-
-                        SheetSwitchRow(
-                            label = tr("ws.hidpi_virtual_display"),
-                            checked = adaptState.useVirtualDisplay,
-                            onToggle = onToggleVirtualDisplay
-                        )
+                    if (showMore) {
                         HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                        SheetSwitchRow(
-                            label = tr("ws.auto_ime_title"),
-                            checked = autoImeOnInputTap,
-                            onToggle = onToggleAutoIme
-                        )
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                        SheetSwitchRow(
-                            label = tr("ws.privacy_curtain_title"),
-                            checked = privacyCurtainEnabled,
-                            onToggle = { onTogglePrivacyCurtain(!privacyCurtainEnabled, privacyLockOnExit) }
-                        )
-                        if (privacyCurtainEnabled) {
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                            SheetSwitchRow(
-                                label = tr("ws.privacy_lock_exit"),
-                                checked = privacyLockOnExit,
-                                onToggle = { onTogglePrivacyCurtain(true, !privacyLockOnExit) }
-                            )
-                            Text(
-                                text = tr("ws.privacy_lock_exit_sub"),
-                                fontSize = 11.sp,
-                                color = colors.amber
-                            )
-                            if (privacyStatusMessage.isNotBlank()) {
-                                Text(privacyStatusMessage, fontSize = 11.sp, color = colors.emerald)
-                            }
-                        }
-                    }
-                }
 
-                if (!isFullDesktop && hasActiveWindow) {
-                    Surface(
-                        color = colors.elevated,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.5.dp, colors.borderStrong),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                        // Fine-grained 7-tier quality grid + high refresh toggle
                         Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            SheetSwitchRow(
-                                label = if (snugSpec.enabled) tr("snug.layout_fit") else tr("snug.layout_original"),
-                                checked = snugSpec.enabled,
-                                onToggle = onToggleSnug
-                            )
-                            if (snugSpec.enabled) {
-                                Text(tr("ws.text_size_label"), fontSize = 11.5.sp, color = colors.muted)
+                            Text(tr("ws.quality_advanced"), fontSize = 11.5.sp, color = colors.muted)
+                            StreamQualityPreset.entries.chunked(3).forEach { rowPresets ->
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(colors.recessed)
-                                        .padding(2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    listOf(
-                                        SnugDensityPreset.COMPACT,
-                                        SnugDensityPreset.STANDARD,
-                                        SnugDensityPreset.LARGE
-                                    ).forEach { preset ->
-                                        val selected = snugSpec.densityPreset == preset
+                                    rowPresets.forEach { preset ->
+                                        val selected = streamQualityPreset == preset
                                         Surface(
-                                            onClick = { onSelectSnugDensity(preset) },
-                                            color = if (selected) colors.azureSoft else Color.Transparent,
+                                            onClick = { onSelectQuality(preset) },
+                                            color = if (selected) colors.azureSoft else colors.surface,
                                             shape = RoundedCornerShape(6.dp),
-                                            border = if (selected) BorderStroke(0.5.dp, colors.borderStrong) else null,
+                                            border = BorderStroke(0.5.dp, if (selected) colors.borderStrong else colors.border),
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Box(modifier = Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                            Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
                                                 Text(
-                                                    text = tr(preset.labelKey),
+                                                    text = preset.shortLabel,
                                                     fontSize = 11.sp,
                                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                                     color = if (selected) colors.azure else colors.muted,
@@ -2404,101 +1800,96 @@ private fun LegacySessionControlSheet(
                                             }
                                         }
                                     }
+                                    repeat((3 - rowPresets.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
                                 }
-                                HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                                SheetSwitchRow(
-                                    label = tr("snug.follow_rotation"),
-                                    checked = snugSpec.followRotation,
-                                    onToggle = onToggleSnugFollowRotation
-                                )
-                                HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                                SheetActionRow(Icons.Rounded.AspectRatio, tr("snug.restore_all_now"), onRestoreSnugWindowsNow)
                             }
                         }
-                    }
-                }
+                        SheetSwitchRow(tr("ws.high_refresh_title"), highRefreshEnabled, { onToggleHighRefresh(!highRefreshEnabled) })
 
-                    // Core Actions group
-                Surface(
-                    color = colors.elevated,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, colors.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column {
-                        SheetActionRow(Icons.Rounded.Speed, tr("tab.link_diagnostics"), onOpenLinkDiagnostics)
                         HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                        SheetActionRow(Icons.Rounded.UploadFile, tr("ws.action_send_file"), onPickFile)
+
+                        // Fit / Fill aspect ratio (restored)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(tr("ws.zoom_label"), fontSize = 13.sp, color = colors.ink, modifier = Modifier.weight(1f))
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.recessed)
+                                    .padding(2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                VideoFitMode.entries.forEach { mode ->
+                                    val selected = videoFitMode == mode
+                                    Surface(
+                                        onClick = { onSelectFitMode(mode) },
+                                        color = if (selected) colors.azureSoft else Color.Transparent,
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = mode.label,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) colors.azure else colors.muted,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!isFullDesktop) {
+                            if (layoutReady && snugSpec.enabled) {
+                                SheetSwitchRow(tr("snug.follow_rotation"), snugSpec.followRotation, onToggleSnugFollowRotation)
+                            }
+                            SheetSwitchRow(tr("ws.show_round_bezel"), remoteBezelMode == RemoteBezelMode.HANDHELD_BEZEL, {
+                                onSelectBezelMode(
+                                    if (remoteBezelMode == RemoteBezelMode.HANDHELD_BEZEL) RemoteBezelMode.FRAMELESS
+                                    else RemoteBezelMode.HANDHELD_BEZEL
+                                )
+                            })
+                            SheetSwitchRow(tr("ws.auto_ime_title"), autoImeOnInputTap, onToggleAutoIme)
+                        } else {
+                            SheetSwitchRow(tr("ws.zoom_lock"), zoomLocked, onToggleZoomLocked)
+                        }
+
                         HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                        SheetActionRow(Icons.Rounded.ContentPaste, tr("ws.action_push_clip"), onPushClipboard)
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                        SheetActionRow(Icons.AutoMirrored.Rounded.HelpOutline, tr("ws.action_gestures"), onOpenGestureGuide)
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.border)
+
                         SheetActionRow(Icons.Rounded.AdsClick, tr("remote.longpress_rightclick")) {
                             onRightClick()
                             onDismiss()
                         }
-                    }
-                }
-
-                // Collapsible Diagnostics & Calibration
-                Surface(
-                    color = colors.elevated,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, colors.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showDiagnostics = !showDiagnostics }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(tr("ws.diagnostics"), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.ink)
-                                Text(tr(if (hasActiveWindow) videoStage else "ws.diagnostics_sub"), fontSize = 11.sp, color = colors.muted)
-                            }
-                            Icon(
-                                imageVector = if (showDiagnostics) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = colors.muted,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        SheetActionRow(Icons.AutoMirrored.Rounded.HelpOutline, tr("ws.action_gestures"), onOpenGestureGuide)
+                        SheetActionRow(Icons.Rounded.Speed, tr("tab.link_diagnostics"), onOpenLinkDiagnostics)
+                        if (hasActiveWindow) {
+                            SheetActionRow(Icons.Rounded.Refresh, tr("ws.action_keyframe"), onRefreshKeyframe)
                         }
-                        AnimatedVisibility(visible = showDiagnostics) {
-                            Column {
-                                HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                                if (hasActiveWindow) {
-                                    Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        @Composable fun line(value: String) {
-                                            Text(value, fontSize = 11.sp, color = colors.ink, fontFamily = FontFamily.Monospace)
-                                        }
-                                        line(linkBadge)
-                                        hostStats?.let {
-                                            line(tr("ws.stats_host", it.captureFps, it.encodeFps, it.writeFps))
-                                            line(tr("ws.stats_delay", it.encodeMs, it.queueMs))
-                                        }
-                                        line(tr("ws.stats_display", videoTelemetry.decodeFps, videoTelemetry.decodeMs, videoTelemetry.fps))
-                                        line(tr("ws.stats_queue", videoTelemetry.pendingFrames, videoTelemetry.skippedFrames, videoTelemetry.worstGapMs))
-                                    }
+                        SheetSwitchRow(tr("ws.toggle_hud"), showDebugHud, onToggleDebugHud)
+
+                        // Compact live diagnostics footer (flat inside More, no second nested toggle)
+                        if (hasActiveWindow) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.border)
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(linkBadge, fontSize = 11.sp, color = colors.muted, fontFamily = FontFamily.Monospace)
+                                hostStats?.let {
+                                    Text(tr("ws.stats_host", it.captureFps, it.encodeFps, it.writeFps), fontSize = 11.sp, color = colors.muted, fontFamily = FontFamily.Monospace)
+                                    Text(tr("ws.stats_delay", it.encodeMs, it.queueMs), fontSize = 11.sp, color = colors.muted, fontFamily = FontFamily.Monospace)
                                 }
-                                SheetSwitchRow(tr("ws.toggle_hud"), showDebugHud, onToggleDebugHud)
-                                if (hasActiveWindow) {
-                                    HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                                    SheetActionRow(Icons.Rounded.AspectRatio, tr("ws.action_resize_win"), onResizeToViewport)
-                                    HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                                    SheetActionRow(Icons.Rounded.Refresh, tr("ws.action_keyframe"), onRefreshKeyframe)
-                                }
+                                Text(tr("ws.stats_display", videoTelemetry.decodeFps, videoTelemetry.decodeMs, videoTelemetry.fps), fontSize = 11.sp, color = colors.muted, fontFamily = FontFamily.Monospace)
                             }
                         }
                     }
                 }
-
             }
-            // Disconnect
+
             Surface(
                 onClick = onDisconnect,
                 color = colors.vermilionSoft,
@@ -2607,10 +1998,7 @@ private fun RemoteVideoCanvas(
     zoomSingleFingerMode: ZoomSingleFingerMode,
     allowControl: Boolean,
     onZoomPanChanged: (Float, Offset) -> Unit,
-    cursorPos: Offset,
-    cursorKind: String,
-    telemetry: VideoTelemetry,
-    linkBadge: String,
+    videoDimensions: Pair<Int, Int>,
     showDebugHud: Boolean,
     transientToast: String?,
     onTransientToast: (String) -> Unit,
@@ -2647,8 +2035,8 @@ private fun RemoteVideoCanvas(
         LaunchedEffect(logicalW, logicalH) { onViewportLogicalSizeChanged(Size(logicalW, logicalH)) }
         LaunchedEffect(dpW, dpH) { onViewportDpSizeChanged(dpW, dpH) }
 
-        val (streamW, streamH) = if (telemetry.width > 0 && telemetry.height > 0) {
-            telemetry.width.toFloat() to telemetry.height.toFloat()
+        val (streamW, streamH) = if (videoDimensions.first > 0 && videoDimensions.second > 0) {
+            videoDimensions.first.toFloat() to videoDimensions.second.toFloat()
         } else {
             viewModel.currentLogicalSize()
         }
@@ -2951,23 +2339,28 @@ private fun RemoteVideoCanvas(
                 },
                 update = { container ->
                     val sv = container.getChildAt(0) as SurfaceView
-                    val scaledW = (fittedW * effectiveScale).roundToInt().coerceAtLeast(1)
-                    val scaledH = (fittedH * effectiveScale).roundToInt().coerceAtLeast(1)
+                    val baseW = fittedW.roundToInt().coerceAtLeast(1)
+                    val baseH = fittedH.roundToInt().coerceAtLeast(1)
                     val lp = sv.layoutParams as FrameLayout.LayoutParams
-                    if (lp.width != scaledW || lp.height != scaledH) {
-                        lp.width = scaledW
-                        lp.height = scaledH
+                    if (lp.width != baseW || lp.height != baseH) {
+                        lp.width = baseW
+                        lp.height = baseH
                         lp.gravity = Gravity.CENTER
                         sv.layoutParams = lp
                     }
+                    sv.pivotX = baseW / 2f
+                    sv.pivotY = baseH / 2f
+                    sv.scaleX = effectiveScale
+                    sv.scaleY = effectiveScale
                     sv.translationX = effectivePan.x
                     sv.translationY = effectivePan.y
-                    val svLeft = (containerW - scaledW) / 2f + effectivePan.x
-                    val svTop = (containerH - scaledH) / 2f + effectivePan.y
-                    val clipLeft = (-svLeft).roundToInt().coerceIn(0, scaledW)
-                    val clipTop = (-svTop).roundToInt().coerceIn(0, scaledH)
-                    val clipRight = (containerW - svLeft).roundToInt().coerceIn(clipLeft, scaledW)
-                    val clipBottom = (containerH - svTop).roundToInt().coerceIn(clipTop, scaledH)
+                    val safeScale = effectiveScale.coerceAtLeast(0.01f)
+                    val svLeft = (containerW - baseW * safeScale) / 2f + effectivePan.x
+                    val svTop = (containerH - baseH * safeScale) / 2f + effectivePan.y
+                    val clipLeft = ((-svLeft) / safeScale).roundToInt().coerceIn(0, baseW)
+                    val clipTop = ((-svTop) / safeScale).roundToInt().coerceIn(0, baseH)
+                    val clipRight = ((containerW - svLeft) / safeScale).roundToInt().coerceIn(clipLeft, baseW)
+                    val clipBottom = ((containerH - svTop) / safeScale).roundToInt().coerceIn(clipTop, baseH)
                     val cached = sv.tag as? android.graphics.Rect
                     if (cached == null ||
                         cached.left != clipLeft ||
@@ -3304,9 +2697,8 @@ private fun RemoteVideoCanvas(
         }
 
         if (touchMode == TouchMode.TRACKPAD) {
-            MacCursorOverlay(
-                cursorPos = cursorPos,
-                cursorKind = cursorKind,
+            RemoteCursorOverlayLayer(
+                viewModel = viewModel,
                 videoRect = baseRect,
                 effectiveScale = effectiveScale,
                 pan = effectivePan,
@@ -3392,9 +2784,8 @@ private fun RemoteVideoCanvas(
         }
 
         if (showDebugHud) {
-            DebugTelemetryHud(
-                telemetry = telemetry,
-                linkBadge = linkBadge,
+            IsolatedDebugTelemetryHud(
+                viewModel = viewModel,
                 touchMode = touchMode,
                 videoFitMode = videoFitMode,
                 zoom = zoom,
@@ -3930,6 +3321,66 @@ private suspend fun PointerInputScope.detectRemoteWorkspaceGestures(
     }
 }
 
+private fun formatRemoteLinkBadge(linkQuality: ControlEvent.LinkQuality, fps: Double): String {
+    val mode = when (linkQuality.linkMode.lowercase()) {
+        "lan" -> L10n.t("link.lan")
+        "tailscale" -> L10n.t("link.tailscale")
+        "wan_relay", "relay" -> L10n.t("link.relay")
+        else -> L10n.t("link.p2p")
+    }
+    return buildList {
+        add(mode)
+        if (fps > 0.5) add("${fps.toInt()}fps")
+        if (linkQuality.rttMs > 0) add("${linkQuality.rttMs}ms")
+    }.joinToString(" · ")
+}
+
+@Composable
+private fun RemoteCursorOverlayLayer(
+    viewModel: OpenUUViewModel,
+    videoRect: Rect,
+    effectiveScale: Float,
+    pan: Offset,
+    isDragging: Boolean,
+    isLongPressArmed: Boolean
+) {
+    val cursorPos by viewModel.cursorPos.collectAsState()
+    val cursorKind by viewModel.cursorKind.collectAsState()
+    MacCursorOverlay(
+        cursorPos = cursorPos,
+        cursorKind = cursorKind,
+        videoRect = videoRect,
+        effectiveScale = effectiveScale,
+        pan = pan,
+        isDragging = isDragging,
+        isLongPressArmed = isLongPressArmed
+    )
+}
+
+@Composable
+private fun IsolatedDebugTelemetryHud(
+    viewModel: OpenUUViewModel,
+    touchMode: TouchMode,
+    videoFitMode: VideoFitMode,
+    zoom: Float,
+    modifier: Modifier = Modifier
+) {
+    val telemetry by viewModel.videoTelemetry.collectAsState()
+    val linkQuality by viewModel.linkQuality.collectAsState()
+    val activeLocale = L10n.resolvedLocaleCode
+    val linkBadge = remember(linkQuality, telemetry.fps, activeLocale) {
+        formatRemoteLinkBadge(linkQuality, telemetry.fps.toDouble())
+    }
+    DebugTelemetryHud(
+        telemetry = telemetry,
+        linkBadge = linkBadge,
+        touchMode = touchMode,
+        videoFitMode = videoFitMode,
+        zoom = zoom,
+        modifier = modifier
+    )
+}
+
 @Composable
 private fun MacCursorOverlay(
     cursorPos: Offset,
@@ -3941,6 +3392,7 @@ private fun MacCursorOverlay(
     isLongPressArmed: Boolean = false
 ) {
     val colors = LocalDingPinColors.current
+    val arrowPath = remember { Path() }
     Canvas(modifier = Modifier.fillMaxSize()) {
         val x = (videoRect.left + cursorPos.x * videoRect.width - videoRect.center.x) * effectiveScale + videoRect.center.x + pan.x
         val y = (videoRect.top + cursorPos.y * videoRect.height - videoRect.center.y) * effectiveScale + videoRect.center.y + pan.y
@@ -3971,7 +3423,8 @@ private fun MacCursorOverlay(
             }
             else -> {
                 val s = 18.dp.toPx()
-                val path = Path().apply {
+                arrowPath.reset()
+                arrowPath.apply {
                     moveTo(x, y)
                     lineTo(x, y + s)
                     lineTo(x + s * 0.32f, y + s * 0.72f)
@@ -3981,8 +3434,8 @@ private fun MacCursorOverlay(
                     lineTo(x + s * 0.85f, y + s * 0.58f)
                     close()
                 }
-                drawPath(path, Color.Black)
-                drawPath(path, Color.White, style = Stroke(width = 2.2f, join = StrokeJoin.Round))
+                drawPath(arrowPath, Color.Black)
+                drawPath(arrowPath, Color.White, style = Stroke(width = 2.2f, join = StrokeJoin.Round))
             }
         }
     }

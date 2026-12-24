@@ -40,14 +40,14 @@ Active messages in **Tally Agent v2.0**:
 | `agent_hooks_feed` | Host → Mobile | Live list of up to 24 active Coding Agent hook sessions (`session_id`, `agent`, `agent_name`, `project_name`, `session_title`, `cwd`, `phase`, `headline`, `detail`, `markdown_body`, `updated_at_ms`) |
 | `request_agent_hooks_feed` | Mobile → Host | Requests immediate push of `agent_hooks_feed` |
 | `agent_voice_reply` | Mobile → Host | Sends an editable mobile voice/text draft (`session_id`, `agent`, `text`, `submit`, `source`) to the matching desktop Coding Agent session |
-| `watch_pins_snapshot` | Host → Mobile | Minimal host status snapshot (`allowControl`, `pins: []`, `hostScreenLocked`, `keepAwakeActive`, `supportsVirtualDisplay`) |
+| `watch_pins_snapshot` | Host → Mobile | Minimal host status snapshot (`allowControl`, `pins: []`, `watchRules: {}`, `hostScreenLocked`, `keepAwakeActive`, `windowLayout`) |
 | `watch_request_snapshot` | Mobile → Host | Requests immediate host status, `agent_hooks_feed`, `privacy_state`, and host app library push & wakes host screen |
 | `request_app_library` / `app_library_action` | Bidirectional | Lists running & installed host applications/windows and dispatches window actions (`open`, `focus`, `close`) |
 | `workspace_previews` / `workspace_preview` | Bidirectional | On-demand scaled JPEG window previews for multi-window switching |
 | `privacy_toggle` / `privacy_state` | Bidirectional | Toggles black-screen Host Privacy Curtain and `lockOnExit` preference |
 | `wake_display` / `keep_awake_toggle` | Mobile → Host | Wakes host display or toggles host sleep-prevention |
-| `adapt_config` / `adapt_state` | Bidirectional | Single-window virtual display / responsive adaptation & split-pane ratio |
-| `mobile_stage_fit` / `restore_all_windows` | Mobile → Host | Fits host window canvas cleanly to mobile portrait viewport or restores all adjusted windows |
+| `window_layout` / `window_layout_state` | Bidirectional | [Single-window layout v1](window-layout.json): query after focus, then send one complete set or restore. Newer clientRevision wins. [Replay cases](window-layout-cases.json). Only confirmed state may update preferences; protocol mismatch requires updating both peers. |
+| `adapt_state` | Host → Mobile | Optional viewport telemetry and gesture recommendations only |
 | `touch_native_config` / `touch_native_feedback` | Bidirectional | Smart target control alignment & IME focus feedback |
 | `video_stats` | Host → Mobile | Optional per-window sample while streaming: `windowId`, `captureFps`, `encodeFps`, `writeFps` (successful transport writes), `encodeMs` and `queueMs` (mean pre-write wait). Ignore unknown extensions and samples outside the current target. These are not display FPS or end-to-end latency. |
 | `send_sas` | Mobile → Host | Sends Secure Attention Sequence on Windows hosts when allowed |

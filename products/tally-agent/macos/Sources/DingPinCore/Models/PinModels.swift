@@ -416,22 +416,7 @@ public struct StudioCapsuleCustomAvatar: Codable, Sendable, Equatable {
 public struct PersistedAppState: Codable, Sendable, Equatable {
     public var customAliases: [String: String]
     public var hotkeyBindings: [String: HotkeyBinding]
-    public var defaultKeepRendering: Bool
-    public var defaultCursorDodge: Bool
-    public var useDisplayP3: Bool
-    public var dynamicFPSEnabled: Bool
-    public var showsCursorInCapture: Bool
-    public var hasCompletedTour: Bool
-    public var savedPins: [PinRecord]
-    public var edgeDockSide: EdgeDockSide
-    public var edgeDockVerticalRatio: Double
-    public var autoPopEdgeDockOnAlert: Bool
-    public var notchHUDEnabled: Bool
-    public var ttsEnabled: Bool
-    public var ttsVolume: Float
     public var webhookConfig: WebhookConfig
-    public var replayBufferEnabled: Bool
-    public var silentPassthroughMode: SilentPassthroughMode
     public var dockPresenceMode: DockPresenceMode
     public static let defaultPublicUpdateFeedURL = "https://github.com/daQzi/tally/releases/latest/download/appcast.xml"
 
@@ -441,88 +426,36 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
     public var lastSilentUpdateCheckAt: Date?
     public var ignoredUpdateVersion: String?
     public var visualTheme: VisualThemePreset
-    public var perAppProfiles: [String: PerAppProfileConfig]
-    public var watchAlertPresentation: WatchAlertPresentationMode
     public var openHomeOnLaunch: Bool
     public var appearanceMode: AppAppearanceMode
     public var appLanguage: AppLanguage
     public var playLaunchIntroAnimation: Bool
     public var launchIntroStyle: LaunchIntroStyle
-    public var pinCornerRadius: Double
-    public var autoHidePinChrome: Bool
-    public var defaultSpawnCorner: PinSpawnCorner
-    public var defaultInitialScalePercent: Double
-    public var defaultPinFPSMode: PinFrameRateMode
-    public var defaultAlwaysOnTop: Bool
-    public var defaultShowInAllSpaces: Bool
-    public var defaultPinOpacity: Double
-    public var windowPickerMode: WindowPickerMode
-    public var calendarSyncEnabled: Bool
-    public var selectedCalendarIdentifiers: [String]
-    public var calendarPreAlertMinutes: Int
-    public var autoDetectMeetingsEnabled: Bool
-    public var autoStopMeetingAfterSilenceMinutes: Int
-    public var localAICallCount: Int
-    public var localTranscribedSeconds: Int
-    public var localKnowledgeChunksCount: Int
     public var watchSystemNotificationEnabled: Bool
     public var watchNotificationHideDetails: Bool
-    public var watchWindowBannerEnabled: Bool
     public var watchAlertsPaused: Bool
     public var manualKeepAwakeEnabled: Bool
-    public var watchPacePreset: WatchPacePreset
     public var autoStartRemoteHost: Bool
     public var stealthInScreenShare: Bool
-    public var studioCapsuleMinimalStyle: StudioMinimalCapsuleStyle
-    public var studioCapsuleIdleEffect: StudioCapsuleIdleEffect
     public var studioAutoShowCapsuleOnLaunch: Bool
     public var studioClickOutsideCollapse: Bool
     public var studioEscCollapseEnabled: Bool
     public var studioHoverPeekEnabled: Bool
     public var studioHoverPeekDelayMs: Int
-    public var studioSnapTopOnCollapse: Bool
     public var studioWakeOnAlertWhenHidden: Bool
     public var studioCapsuleDockAnchor: CapsuleDockAnchor
-    public var studioCapsulePersona: StudioCapsulePersona
     public var studioCapsuleSizePreset: StudioCapsuleSizePreset
-    public var studioCapsuleMaterial: StudioCapsuleMaterial
-    public var studioCapsuleMotionLevel: StudioCapsuleMotionLevel
     public var studioCapsuleAutoTuck: Bool
-    public var studioCapsuleIdleOpacity: Double
     public var studioCapsuleAllowFreeFloat: Bool
     public var studioCapsuleVisible: Bool
     public var studioCapsuleAlertPeekSeconds: Int
-    public var studioCapsuleCustomAvatar: StudioCapsuleCustomAvatar
     public var hasCompletedInitialAgentSetup: Bool
-    public var defaultPinSpawnCompactRightAligned: Bool
-    public var remoteCreatedPinsStartMinimized: Bool
-    public var clotheslineAlwaysVisible: Bool
-    public var clotheslineAutoHideDelaySeconds: Double
-    public var defaultNewPinTarget: NewPinTarget
-    public var clotheslineCompactCapsuleStyle: Bool
-    public var migratedDefaultVisualPickerV095: Bool
-    public var migratedDefaultClotheslineTargetV096: Bool
     public var agentHookConfig: AgentHookConfig
 
     public init(
         customAliases: [String: String] = [:],
         hotkeyBindings: [String: HotkeyBinding] = HotkeySpec.defaultSerializedBindings(),
-        defaultKeepRendering: Bool = true,
-        defaultCursorDodge: Bool = false,
-        useDisplayP3: Bool = true,
-        dynamicFPSEnabled: Bool = true,
-        showsCursorInCapture: Bool = false,
-        hasCompletedTour: Bool = false,
-        savedPins: [PinRecord] = [],
-        edgeDockSide: EdgeDockSide = .right,
-        edgeDockVerticalRatio: Double = 0.5,
-        autoPopEdgeDockOnAlert: Bool = true,
-        notchHUDEnabled: Bool = false,
-        ttsEnabled: Bool = true,
-        ttsVolume: Float = 0.45,
         webhookConfig: WebhookConfig = WebhookConfig(),
-        replayBufferEnabled: Bool = true,
-        silentPassthroughMode: SilentPassthroughMode = .silentFirst,
         dockPresenceMode: DockPresenceMode = .dockWhenWindowOpen,
         firstLaunchDate: Date = Date(),
         updateFeedURL: String = PersistedAppState.defaultPublicUpdateFeedURL,
@@ -530,87 +463,35 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
         lastSilentUpdateCheckAt: Date? = nil,
         ignoredUpdateVersion: String? = nil,
         visualTheme: VisualThemePreset = .cloudAzure,
-        perAppProfiles: [String: PerAppProfileConfig] = [:],
-        watchAlertPresentation: WatchAlertPresentationMode = .screenToastCard,
         openHomeOnLaunch: Bool = false,
         appearanceMode: AppAppearanceMode = .system,
         appLanguage: AppLanguage = .system,
         playLaunchIntroAnimation: Bool = true,
         launchIntroStyle: LaunchIntroStyle = .optical,
-        pinCornerRadius: Double = 16.0,
-        autoHidePinChrome: Bool = true,
-        defaultSpawnCorner: PinSpawnCorner = .topRight,
-        defaultInitialScalePercent: Double = 45.0,
-        defaultPinFPSMode: PinFrameRateMode = .smartDynamic,
-        defaultAlwaysOnTop: Bool = true,
-        defaultShowInAllSpaces: Bool = true,
-        defaultPinOpacity: Double = 1.0,
-        windowPickerMode: WindowPickerMode = .visualGrid,
-        calendarSyncEnabled: Bool = false,
-        selectedCalendarIdentifiers: [String] = [],
-        calendarPreAlertMinutes: Int = 2,
-        autoDetectMeetingsEnabled: Bool = true,
-        autoStopMeetingAfterSilenceMinutes: Int = 15,
-        localAICallCount: Int = 0,
-        localTranscribedSeconds: Int = 0,
-        localKnowledgeChunksCount: Int = 0,
         watchSystemNotificationEnabled: Bool = true,
         watchNotificationHideDetails: Bool = false,
-        watchWindowBannerEnabled: Bool = true,
         watchAlertsPaused: Bool = false,
         manualKeepAwakeEnabled: Bool = false,
-        watchPacePreset: WatchPacePreset = .balanced,
         autoStartRemoteHost: Bool = false,
         stealthInScreenShare: Bool = false,
-        studioCapsuleMinimalStyle: StudioMinimalCapsuleStyle = .compactIsland,
-        studioCapsuleIdleEffect: StudioCapsuleIdleEffect = .none,
         studioAutoShowCapsuleOnLaunch: Bool = true,
         studioClickOutsideCollapse: Bool = true,
         studioEscCollapseEnabled: Bool = true,
         studioHoverPeekEnabled: Bool = true,
         studioHoverPeekDelayMs: Int = 380,
-        studioSnapTopOnCollapse: Bool = true,
         studioWakeOnAlertWhenHidden: Bool = false,
         studioCapsuleDockAnchor: CapsuleDockAnchor = .defaultTopCenter,
-        studioCapsulePersona: StudioCapsulePersona = .sentryEyes,
         studioCapsuleSizePreset: StudioCapsuleSizePreset = .mini,
-        studioCapsuleMaterial: StudioCapsuleMaterial = .brushedStrip,
-        studioCapsuleMotionLevel: StudioCapsuleMotionLevel = .lively,
         studioCapsuleAutoTuck: Bool = true,
-        studioCapsuleIdleOpacity: Double = 0.85,
         studioCapsuleAllowFreeFloat: Bool = true,
         studioCapsuleAlertPeekSeconds: Int = 5,
-        studioCapsuleCustomAvatar: StudioCapsuleCustomAvatar = StudioCapsuleCustomAvatar(),
         studioCapsuleVisible: Bool = true,
         hasCompletedInitialAgentSetup: Bool = false,
-        defaultPinSpawnCompactRightAligned: Bool = true,
-        remoteCreatedPinsStartMinimized: Bool = true,
-        clotheslineAlwaysVisible: Bool = true,
-        clotheslineAutoHideDelaySeconds: Double = 0.25,
-        defaultNewPinTarget: NewPinTarget = .clothesline,
-        clotheslineCompactCapsuleStyle: Bool = false,
-        migratedDefaultVisualPickerV095: Bool = true,
-        migratedDefaultClotheslineTargetV096: Bool = true,
         agentHookConfig: AgentHookConfig = AgentHookConfig()
     ) {
         self.customAliases = customAliases
         self.hotkeyBindings = hotkeyBindings
-        self.defaultKeepRendering = defaultKeepRendering
-        self.defaultCursorDodge = defaultCursorDodge
-        self.useDisplayP3 = useDisplayP3
-        self.dynamicFPSEnabled = dynamicFPSEnabled
-        self.showsCursorInCapture = showsCursorInCapture
-        self.hasCompletedTour = hasCompletedTour
-        self.savedPins = savedPins
-        self.edgeDockSide = edgeDockSide
-        self.edgeDockVerticalRatio = min(max(edgeDockVerticalRatio, 0.05), 0.95)
-        self.autoPopEdgeDockOnAlert = autoPopEdgeDockOnAlert
-        self.notchHUDEnabled = notchHUDEnabled
-        self.ttsEnabled = ttsEnabled
-        self.ttsVolume = ttsVolume
         self.webhookConfig = webhookConfig
-        self.replayBufferEnabled = replayBufferEnabled
-        self.silentPassthroughMode = silentPassthroughMode
         self.dockPresenceMode = dockPresenceMode
         // Normalize to whole seconds so ISO-8601 JSON persistence round-trips without sub-second drift.
         self.firstLaunchDate = Date(timeIntervalSince1970: floor(firstLaunchDate.timeIntervalSince1970))
@@ -620,67 +501,30 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
         let cleanedIgnored = ignoredUpdateVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.ignoredUpdateVersion = (cleanedIgnored?.isEmpty == false) ? cleanedIgnored : nil
         self.visualTheme = visualTheme
-        self.perAppProfiles = perAppProfiles
-        self.watchAlertPresentation = watchAlertPresentation
         self.openHomeOnLaunch = openHomeOnLaunch
         self.appearanceMode = appearanceMode
         self.appLanguage = appLanguage
         self.playLaunchIntroAnimation = playLaunchIntroAnimation
         self.launchIntroStyle = launchIntroStyle
-        self.pinCornerRadius = min(max(pinCornerRadius, 0.0), 18.0)
-        self.autoHidePinChrome = autoHidePinChrome
-        self.defaultSpawnCorner = defaultSpawnCorner
-        self.defaultInitialScalePercent = min(max(defaultInitialScalePercent, 20.0), 100.0)
-        self.defaultPinFPSMode = defaultPinFPSMode
-        self.defaultAlwaysOnTop = defaultAlwaysOnTop
-        self.defaultShowInAllSpaces = defaultShowInAllSpaces
-        self.defaultPinOpacity = min(max(defaultPinOpacity, 0.25), 1.0)
-        self.windowPickerMode = windowPickerMode
-        self.calendarSyncEnabled = calendarSyncEnabled
-        self.selectedCalendarIdentifiers = selectedCalendarIdentifiers
-        self.calendarPreAlertMinutes = min(max(calendarPreAlertMinutes, 1), 15)
-        self.autoDetectMeetingsEnabled = autoDetectMeetingsEnabled
-        self.autoStopMeetingAfterSilenceMinutes = max(0, min(60, autoStopMeetingAfterSilenceMinutes))
-        self.localAICallCount = max(0, localAICallCount)
-        self.localTranscribedSeconds = max(0, localTranscribedSeconds)
-        self.localKnowledgeChunksCount = max(0, localKnowledgeChunksCount)
         self.watchSystemNotificationEnabled = watchSystemNotificationEnabled
         self.watchNotificationHideDetails = watchNotificationHideDetails
-        self.watchWindowBannerEnabled = watchWindowBannerEnabled
         self.watchAlertsPaused = watchAlertsPaused
         self.manualKeepAwakeEnabled = manualKeepAwakeEnabled
-        self.watchPacePreset = watchPacePreset
         self.autoStartRemoteHost = autoStartRemoteHost
         self.stealthInScreenShare = stealthInScreenShare
-        self.studioCapsuleMinimalStyle = studioCapsuleMinimalStyle
-        self.studioCapsuleIdleEffect = studioCapsuleIdleEffect
         self.studioAutoShowCapsuleOnLaunch = studioAutoShowCapsuleOnLaunch
         self.studioClickOutsideCollapse = studioClickOutsideCollapse
         self.studioEscCollapseEnabled = studioEscCollapseEnabled
         self.studioHoverPeekEnabled = studioHoverPeekEnabled
         self.studioHoverPeekDelayMs = max(0, min(1500, studioHoverPeekDelayMs))
-        self.studioSnapTopOnCollapse = studioSnapTopOnCollapse
         self.studioWakeOnAlertWhenHidden = studioWakeOnAlertWhenHidden
         self.studioCapsuleDockAnchor = studioCapsuleDockAnchor
-        self.studioCapsulePersona = studioCapsulePersona
         self.studioCapsuleSizePreset = studioCapsuleSizePreset
-        self.studioCapsuleMaterial = studioCapsuleMaterial
-        self.studioCapsuleMotionLevel = studioCapsuleMotionLevel
         self.studioCapsuleAutoTuck = studioCapsuleAutoTuck
-        self.studioCapsuleIdleOpacity = min(max(studioCapsuleIdleOpacity, 0.45), 1.0)
         self.studioCapsuleAllowFreeFloat = studioCapsuleAllowFreeFloat
         self.studioCapsuleVisible = studioCapsuleVisible
         self.studioCapsuleAlertPeekSeconds = max(0, min(15, studioCapsuleAlertPeekSeconds))
-        self.studioCapsuleCustomAvatar = studioCapsuleCustomAvatar
         self.hasCompletedInitialAgentSetup = hasCompletedInitialAgentSetup
-        self.defaultPinSpawnCompactRightAligned = defaultPinSpawnCompactRightAligned
-        self.remoteCreatedPinsStartMinimized = remoteCreatedPinsStartMinimized
-        self.clotheslineAlwaysVisible = clotheslineAlwaysVisible
-        self.clotheslineAutoHideDelaySeconds = min(max(clotheslineAutoHideDelaySeconds, 0.05), 1.5)
-        self.defaultNewPinTarget = defaultNewPinTarget
-        self.clotheslineCompactCapsuleStyle = clotheslineCompactCapsuleStyle
-        self.migratedDefaultVisualPickerV095 = migratedDefaultVisualPickerV095
-        self.migratedDefaultClotheslineTargetV096 = migratedDefaultClotheslineTargetV096
         self.agentHookConfig = agentHookConfig
     }
 
@@ -688,23 +532,7 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         customAliases = try c.decodeIfPresent([String: String].self, forKey: .customAliases) ?? [:]
         hotkeyBindings = try c.decodeIfPresent([String: HotkeyBinding].self, forKey: .hotkeyBindings) ?? HotkeySpec.defaultSerializedBindings()
-        defaultKeepRendering = try c.decodeIfPresent(Bool.self, forKey: .defaultKeepRendering) ?? true
-        defaultCursorDodge = try c.decodeIfPresent(Bool.self, forKey: .defaultCursorDodge) ?? false
-        useDisplayP3 = try c.decodeIfPresent(Bool.self, forKey: .useDisplayP3) ?? true
-        dynamicFPSEnabled = try c.decodeIfPresent(Bool.self, forKey: .dynamicFPSEnabled) ?? true
-        showsCursorInCapture = try c.decodeIfPresent(Bool.self, forKey: .showsCursorInCapture) ?? false
-        hasCompletedTour = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedTour) ?? false
-        savedPins = try c.decodeIfPresent([PinRecord].self, forKey: .savedPins) ?? []
-        edgeDockSide = try c.decodeIfPresent(EdgeDockSide.self, forKey: .edgeDockSide) ?? .right
-        let rawRatio = try c.decodeIfPresent(Double.self, forKey: .edgeDockVerticalRatio) ?? 0.5
-        edgeDockVerticalRatio = min(max(rawRatio, 0.05), 0.95)
-        autoPopEdgeDockOnAlert = try c.decodeIfPresent(Bool.self, forKey: .autoPopEdgeDockOnAlert) ?? true
-        notchHUDEnabled = try c.decodeIfPresent(Bool.self, forKey: .notchHUDEnabled) ?? false
-        ttsEnabled = try c.decodeIfPresent(Bool.self, forKey: .ttsEnabled) ?? true
-        ttsVolume = try c.decodeIfPresent(Float.self, forKey: .ttsVolume) ?? 0.45
         webhookConfig = try c.decodeIfPresent(WebhookConfig.self, forKey: .webhookConfig) ?? WebhookConfig()
-        replayBufferEnabled = try c.decodeIfPresent(Bool.self, forKey: .replayBufferEnabled) ?? true
-        silentPassthroughMode = try c.decodeIfPresent(SilentPassthroughMode.self, forKey: .silentPassthroughMode) ?? .silentFirst
         dockPresenceMode = try c.decodeIfPresent(DockPresenceMode.self, forKey: .dockPresenceMode) ?? .alwaysInDock
         let rawFirstLaunch = try c.decodeIfPresent(Date.self, forKey: .firstLaunchDate) ?? Date()
         firstLaunchDate = Date(timeIntervalSince1970: floor(rawFirstLaunch.timeIntervalSince1970))
@@ -726,77 +554,33 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         ignoredUpdateVersion = (rawIgnored?.isEmpty == false) ? rawIgnored : nil
         visualTheme = try c.decodeIfPresent(VisualThemePreset.self, forKey: .visualTheme) ?? .cloudAzure
-        perAppProfiles = try c.decodeIfPresent([String: PerAppProfileConfig].self, forKey: .perAppProfiles) ?? [:]
-        watchAlertPresentation = try c.decodeIfPresent(WatchAlertPresentationMode.self, forKey: .watchAlertPresentation) ?? .screenToastCard
         openHomeOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .openHomeOnLaunch) ?? true
         appearanceMode = try c.decodeIfPresent(AppAppearanceMode.self, forKey: .appearanceMode) ?? .system
         appLanguage = try c.decodeIfPresent(AppLanguage.self, forKey: .appLanguage) ?? .system
         playLaunchIntroAnimation = try c.decodeIfPresent(Bool.self, forKey: .playLaunchIntroAnimation) ?? true
         launchIntroStyle = try c.decodeIfPresent(LaunchIntroStyle.self, forKey: .launchIntroStyle) ?? .optical
-        let rawRadius = try c.decodeIfPresent(Double.self, forKey: .pinCornerRadius) ?? 16.0
-        pinCornerRadius = min(max(rawRadius, 0.0), 18.0)
-        autoHidePinChrome = try c.decodeIfPresent(Bool.self, forKey: .autoHidePinChrome) ?? true
-        defaultSpawnCorner = try c.decodeIfPresent(PinSpawnCorner.self, forKey: .defaultSpawnCorner) ?? .topRight
-        let rawScale = try c.decodeIfPresent(Double.self, forKey: .defaultInitialScalePercent) ?? 45.0
-        defaultInitialScalePercent = min(max(rawScale, 20.0), 100.0)
-        defaultPinFPSMode = try c.decodeIfPresent(PinFrameRateMode.self, forKey: .defaultPinFPSMode) ?? .smartDynamic
-        defaultAlwaysOnTop = try c.decodeIfPresent(Bool.self, forKey: .defaultAlwaysOnTop) ?? true
-        defaultShowInAllSpaces = try c.decodeIfPresent(Bool.self, forKey: .defaultShowInAllSpaces) ?? true
-        let rawOpacity = try c.decodeIfPresent(Double.self, forKey: .defaultPinOpacity) ?? 1.0
-        defaultPinOpacity = min(max(rawOpacity, 0.25), 1.0)
-        windowPickerMode = try c.decodeIfPresent(WindowPickerMode.self, forKey: .windowPickerMode) ?? .visualGrid
-        calendarSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .calendarSyncEnabled) ?? false
-        selectedCalendarIdentifiers = try c.decodeIfPresent([String].self, forKey: .selectedCalendarIdentifiers) ?? []
-        let rawPre = try c.decodeIfPresent(Int.self, forKey: .calendarPreAlertMinutes) ?? 2
-        calendarPreAlertMinutes = min(max(rawPre, 1), 15)
-        autoDetectMeetingsEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoDetectMeetingsEnabled) ?? true
-        let rawStop = try c.decodeIfPresent(Int.self, forKey: .autoStopMeetingAfterSilenceMinutes) ?? 15
-        autoStopMeetingAfterSilenceMinutes = max(0, min(60, rawStop))
-        localAICallCount = max(0, try c.decodeIfPresent(Int.self, forKey: .localAICallCount) ?? 0)
-        localTranscribedSeconds = max(0, try c.decodeIfPresent(Int.self, forKey: .localTranscribedSeconds) ?? 0)
-        localKnowledgeChunksCount = max(0, try c.decodeIfPresent(Int.self, forKey: .localKnowledgeChunksCount) ?? 0)
         watchSystemNotificationEnabled = try c.decodeIfPresent(Bool.self, forKey: .watchSystemNotificationEnabled) ?? true
         watchNotificationHideDetails = try c.decodeIfPresent(Bool.self, forKey: .watchNotificationHideDetails) ?? false
-        watchWindowBannerEnabled = try c.decodeIfPresent(Bool.self, forKey: .watchWindowBannerEnabled) ?? true
         watchAlertsPaused = try c.decodeIfPresent(Bool.self, forKey: .watchAlertsPaused) ?? false
         manualKeepAwakeEnabled = try c.decodeIfPresent(Bool.self, forKey: .manualKeepAwakeEnabled) ?? false
-        watchPacePreset = try c.decodeIfPresent(WatchPacePreset.self, forKey: .watchPacePreset) ?? .balanced
         autoStartRemoteHost = try c.decodeIfPresent(Bool.self, forKey: .autoStartRemoteHost) ?? false
         stealthInScreenShare = try c.decodeIfPresent(Bool.self, forKey: .stealthInScreenShare) ?? false
-        studioCapsuleMinimalStyle = try c.decodeIfPresent(StudioMinimalCapsuleStyle.self, forKey: .studioCapsuleMinimalStyle) ?? .compactIsland
-        studioCapsuleIdleEffect = try c.decodeIfPresent(StudioCapsuleIdleEffect.self, forKey: .studioCapsuleIdleEffect) ?? .none
         studioAutoShowCapsuleOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .studioAutoShowCapsuleOnLaunch) ?? true
         studioClickOutsideCollapse = try c.decodeIfPresent(Bool.self, forKey: .studioClickOutsideCollapse) ?? true
         studioEscCollapseEnabled = try c.decodeIfPresent(Bool.self, forKey: .studioEscCollapseEnabled) ?? true
         studioHoverPeekEnabled = try c.decodeIfPresent(Bool.self, forKey: .studioHoverPeekEnabled) ?? true
         let rawHoverDelay = try c.decodeIfPresent(Int.self, forKey: .studioHoverPeekDelayMs) ?? 380
         studioHoverPeekDelayMs = max(0, min(1500, rawHoverDelay))
-        studioSnapTopOnCollapse = try c.decodeIfPresent(Bool.self, forKey: .studioSnapTopOnCollapse) ?? true
         studioWakeOnAlertWhenHidden = try c.decodeIfPresent(Bool.self, forKey: .studioWakeOnAlertWhenHidden) ?? true
         studioCapsuleDockAnchor = try c.decodeIfPresent(CapsuleDockAnchor.self, forKey: .studioCapsuleDockAnchor) ?? .defaultTopCenter
-        studioCapsulePersona = try c.decodeIfPresent(StudioCapsulePersona.self, forKey: .studioCapsulePersona) ?? .sentryEyes
         studioCapsuleSizePreset = try c.decodeIfPresent(StudioCapsuleSizePreset.self, forKey: .studioCapsuleSizePreset) ?? .compact
-        studioCapsuleMaterial = try c.decodeIfPresent(StudioCapsuleMaterial.self, forKey: .studioCapsuleMaterial) ?? .brushedStrip
-        studioCapsuleMotionLevel = try c.decodeIfPresent(StudioCapsuleMotionLevel.self, forKey: .studioCapsuleMotionLevel) ?? .lively
         studioCapsuleAutoTuck = try c.decodeIfPresent(Bool.self, forKey: .studioCapsuleAutoTuck) ?? true
-        let rawCapsuleOpacity = try c.decodeIfPresent(Double.self, forKey: .studioCapsuleIdleOpacity) ?? 0.85
-        studioCapsuleIdleOpacity = min(max(rawCapsuleOpacity, 0.45), 1.0)
         studioCapsuleAllowFreeFloat = try c.decodeIfPresent(Bool.self, forKey: .studioCapsuleAllowFreeFloat) ?? false
         let rawAlertPeekSeconds = try c.decodeIfPresent(Int.self, forKey: .studioCapsuleAlertPeekSeconds) ?? 5
         studioCapsuleAlertPeekSeconds = max(0, min(15, rawAlertPeekSeconds))
-        studioCapsuleCustomAvatar = try c.decodeIfPresent(StudioCapsuleCustomAvatar.self, forKey: .studioCapsuleCustomAvatar) ?? StudioCapsuleCustomAvatar()
         studioCapsuleVisible = try c.decodeIfPresent(Bool.self, forKey: .studioCapsuleVisible) ?? true
         // Legacy state files predate the first-run card; keep returning users in silent-start mode.
         hasCompletedInitialAgentSetup = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedInitialAgentSetup) ?? true
-        defaultPinSpawnCompactRightAligned = try c.decodeIfPresent(Bool.self, forKey: .defaultPinSpawnCompactRightAligned) ?? true
-        remoteCreatedPinsStartMinimized = try c.decodeIfPresent(Bool.self, forKey: .remoteCreatedPinsStartMinimized) ?? true
-        clotheslineAlwaysVisible = try c.decodeIfPresent(Bool.self, forKey: .clotheslineAlwaysVisible) ?? true
-        let rawAutoHideDelay = try c.decodeIfPresent(Double.self, forKey: .clotheslineAutoHideDelaySeconds) ?? 0.25
-        clotheslineAutoHideDelaySeconds = min(max(rawAutoHideDelay, 0.05), 1.5)
-        defaultNewPinTarget = try c.decodeIfPresent(NewPinTarget.self, forKey: .defaultNewPinTarget) ?? .floating
-        clotheslineCompactCapsuleStyle = try c.decodeIfPresent(Bool.self, forKey: .clotheslineCompactCapsuleStyle) ?? false
-        migratedDefaultVisualPickerV095 = try c.decodeIfPresent(Bool.self, forKey: .migratedDefaultVisualPickerV095) ?? false
-        migratedDefaultClotheslineTargetV096 = try c.decodeIfPresent(Bool.self, forKey: .migratedDefaultClotheslineTargetV096) ?? false
         agentHookConfig = try c.decodeIfPresent(AgentHookConfig.self, forKey: .agentHookConfig) ?? AgentHookConfig()
     }
 }

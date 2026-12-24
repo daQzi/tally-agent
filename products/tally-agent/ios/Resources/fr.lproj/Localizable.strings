@@ -785,9 +785,8 @@
 "settings.group_general" = "Général";
 "settings.group_about" = "À propos";
 "settings.layout" = "Disposition des fenêtres";
-"settings.dedicated" = "Écran dédié";
-"settings.fit" = "Ajuster sur l’écran d’origine";
-"settings.original" = "Garder la disposition";
+"settings.dedicated" = "Adapté au mobile";
+"settings.original" = "Disposition du PC";
 "settings.fallback" = "Écran dédié indisponible. Disposition conservée.";
 "settings.synced" = "Dernière synchronisation";
 "settings.offline" = "Hors ligne · Mise à jour à la reconnexion";
@@ -1003,3 +1002,13 @@
 "conn.switch_tailscale" = "Utiliser Tailscale (Gratuit)";
 "conn.ios_upgrade_desktop_hint" = "Passez à Pro sur Tally ordinateur pour synchroniser automatiquement, ou utilisez Tailscale gratuitement.";
 "lobby.nearby_unlimited_hint" = "LAN direct gratuit et illimité";
+"settings.maximize" = "Agrandir la fenêtre";
+"settings.maximize_hint" = "Agrandit la fenêtre sur l’ordinateur. Rétablie en quittant ou en changeant.";
+"layout.computer_only" = "L’adaptation au mobile est indisponible sur cet ordinateur.";
+"layout.update" = "Mettez à jour l’application sur les deux appareils.";
+"layout.pending" = "Vérification de la disposition…";
+"layout.wait" = "En attente de confirmation du PC…";
+"layout.restore" = "Restauration incomplète. Touchez Restaurer pour réessayer.";
+"layout.overridden" = "Fenêtre ajustée sur l’ordinateur.";
+"layout.failed" = "Impossible d’appliquer la disposition.";
+"layout.limited" = "Taille ajustée aux limites de l’application.";

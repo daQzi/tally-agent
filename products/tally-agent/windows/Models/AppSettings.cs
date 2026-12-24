@@ -5,8 +5,8 @@ public sealed class AppSettings
     public string LanguageCode { get; set; } = "system";
     public string UpdateChannel { get; set; } = "stable";
     public AppAppearanceMode AppearanceMode { get; set; } = AppAppearanceMode.System;
-    public ThemePalettePreset ThemePreset { get; set; } = ThemePalettePreset.CloudAzure;
     public bool LaunchAtLogin { get; set; } = false;
+    public bool OpenHomeOnLaunch { get; set; } = false;
     public bool HideInScreenShare { get; set; } = false;
     public bool CapsuleVisible { get; set; } = true;
     public bool CapsuleAutoTuck { get; set; } = true;

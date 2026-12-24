@@ -785,9 +785,8 @@
 "settings.group_general" = "일반";
 "settings.group_about" = "정보";
 "settings.layout" = "창 레이아웃";
-"settings.dedicated" = "전용 화면";
-"settings.fit" = "기존 화면에 맞춤";
-"settings.original" = "기존 레이아웃 유지";
+"settings.dedicated" = "휴대폰 맞춤";
+"settings.original" = "컴퓨터 레이아웃";
 "settings.fallback" = "전용 화면을 만들 수 없어 기존 레이아웃을 유지합니다.";
 "settings.synced" = "마지막 동기화";
 "settings.offline" = "오프라인 · 다시 연결하면 알림 갱신";
@@ -1003,3 +1002,13 @@
 "conn.switch_tailscale" = "Tailscale 무료 직결 사용";
 "conn.ios_upgrade_desktop_hint" = "Tally 데스크톱에서 Pro로 업그레이드하면 자동으로 동기화됩니다. 또는 무료 Tailscale 직결을 사용하세요.";
 "lobby.nearby_unlimited_hint" = "LAN 직결 무료 · 대수 제한 없음";
+"settings.maximize" = "창 최대화";
+"settings.maximize_hint" = "컴퓨터에서 창을 화면 크기로 확대합니다. 나가거나 전환하면 자동 복원됩니다.";
+"layout.computer_only" = "이 컴퓨터에서는 휴대폰 맞춤을 사용할 수 없습니다.";
+"layout.update" = "휴대폰과 컴퓨터의 앱을 모두 업데이트하세요.";
+"layout.pending" = "레이아웃 확인 중…";
+"layout.wait" = "컴퓨터 응답 대기 중…";
+"layout.restore" = "복원이 완료되지 않았습니다. 다시 복원하세요.";
+"layout.overridden" = "컴퓨터에서 창이 조정되었습니다.";
+"layout.failed" = "레이아웃을 적용하지 못했습니다.";
+"layout.limited" = "앱에서 허용하는 크기로 조정했습니다.";

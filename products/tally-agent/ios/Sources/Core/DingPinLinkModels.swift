@@ -1729,8 +1729,44 @@ struct FollowStatus: Codable, Sendable, Identifiable {
     }
 }
 
+struct LayoutCapabilities: Codable, Equatable, Sendable {
+    let protocolVersion: Int
+    let supportsDedicatedDisplay, supportsMaximize: Bool
+}
+
+enum LayoutChoice: String { case original, maximize, dedicated, restore }
+
+struct LayoutReport: Decodable {
+    let protocolVersion, targetEpoch, clientRevision, stateRevision: Int
+    let windowId: UInt32
+    let layoutSessionId, requestId, bundleId, phase, result, effectiveMode, reason: String
+    let maximizeActive, restorePending, allowControl, adjustable: Bool
+    let blockedReason: String
+
+    func isNewer(than previous: Self) -> Bool {
+        layoutSessionId == previous.layoutSessionId && targetEpoch == previous.targetEpoch &&
+            windowId == previous.windowId && bundleId == previous.bundleId && stateRevision > previous.stateRevision
+    }
+    var success: Bool { result == "applied" || result == "applied_limited" }
+    func matches(_ choice: LayoutChoice) -> Bool {
+        success && !restorePending && effectiveMode == (choice == .dedicated ? "dedicated" : "original") &&
+            maximizeActive == (choice == .maximize)
+    }
+    var message: String {
+        if restorePending { return "layout.restore" }
+        if reason == "protocol_mismatch" { return "layout.update" }
+        if phase == "user_overridden" { return "layout.overridden" }
+        if blockedReason == "accessibility_required" { return "ws.adapt_perm" }
+        if blockedReason == "fullscreen_window" || reason == "fullscreen_window" { return "ws.adapt_fullscreen" }
+        if !allowControl { return "ws.adapt_readonly" }
+        if !adjustable { return "layout.failed" }
+        if !success { return "layout.failed" }
+        return result == "applied_limited" ? "layout.limited" : ""
+    }
+}
+
 public struct DingPinPinsSnapshotExt: Codable, Sendable {
-    public let supportsVirtualDisplay: Bool?
+    let windowLayout: LayoutCapabilities?
     let follows: [FollowStatus]?
     public let allowControl: Bool
     public let pins: [CompanionPinSummary]
@@ -1778,11 +1814,8 @@ public struct DingPinAdaptState: Codable, Equatable, Sendable {
     public var pinId: String?
     public var bundleId: String
     public var profile: String
-    public var useVirtualDisplay: Bool
     public var splitPaneRatio: Double?
     public var recommendedGesturePreset: String
-    public var mobileStageFitActive: Bool
-    public var supportsMobileStageFit: Bool
     public var adaptStatus: String?
     public var zoomSupported: Bool?
     public var recommendedSplitFocus: String?
@@ -1794,11 +1827,8 @@ public struct DingPinAdaptState: Codable, Equatable, Sendable {
         pinId: String?,
         bundleId: String,
         profile: String,
-        useVirtualDisplay: Bool,
         splitPaneRatio: Double?,
         recommendedGesturePreset: String,
-        mobileStageFitActive: Bool,
-        supportsMobileStageFit: Bool,
         adaptStatus: String? = nil,
         zoomSupported: Bool? = nil,
         recommendedSplitFocus: String? = nil,
@@ -1809,11 +1839,8 @@ public struct DingPinAdaptState: Codable, Equatable, Sendable {
         self.pinId = pinId
         self.bundleId = bundleId
         self.profile = profile
-        self.useVirtualDisplay = useVirtualDisplay
         self.splitPaneRatio = splitPaneRatio
         self.recommendedGesturePreset = recommendedGesturePreset
-        self.mobileStageFitActive = mobileStageFitActive
-        self.supportsMobileStageFit = supportsMobileStageFit
         self.adaptStatus = adaptStatus
         self.zoomSupported = zoomSupported
         self.recommendedSplitFocus = recommendedSplitFocus
@@ -1826,11 +1853,8 @@ public struct DingPinAdaptState: Codable, Equatable, Sendable {
         pinId: nil,
         bundleId: "",
         profile: "generic",
-        useVirtualDisplay: true,
         splitPaneRatio: nil,
         recommendedGesturePreset: "trackpad",
-        mobileStageFitActive: false,
-        supportsMobileStageFit: false,
         adaptStatus: nil,
         zoomSupported: nil,
         recommendedSplitFocus: nil,
@@ -1956,63 +1980,32 @@ public enum SnugDensityPreset: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-public enum SnugDisconnectGrace: Int, CaseIterable, Identifiable, Sendable {
-    case immediate = 0
-    case sec15 = 15
-    case sec60 = 60
-
-    public var id: Int { rawValue }
-
-    public var labelKey: String {
-        switch self {
-        case .immediate: return "snug.grace_0"
-        case .sec15: return "snug.grace_15"
-        case .sec60: return "snug.grace_60"
-        }
-    }
-}
-
 public struct SnugViewportSpec: Equatable, Sendable {
-    public var enabled: Bool = true
+    public var enabled: Bool = false
     public var canvasWidthPt: Float = 0
     public var canvasHeightPt: Float = 0
     public var densityScale: Float = 2
     public var isTablet: Bool = false
     public var densityPreset: SnugDensityPreset = .standard
-    public var densityPercent: Int? = nil
     public var followRotation: Bool = true
-    public var excludedBundleIDs: Set<String> = []
-    public var preserveWidthOnOverflow: Bool = false
-    public var deferRestoreUntilDisconnect: Bool = false
-    public var disconnectGrace: SnugDisconnectGrace = .immediate
     public var fontZoomSteps: Int = 2
 
     public var deviceKind: String { isTablet ? "tablet" : "phone" }
 
     public var effectiveDensityPercent: Int {
-        let raw = densityPercent ?? densityPreset.percent
-        return max(75, min(150, raw))
+        max(75, min(150, densityPreset.percent))
     }
 
     public var preferredBaseWidth: UInt32 {
-        let pct = effectiveDensityPercent
+        let pct = Double(effectiveDensityPercent)
         if isTablet {
             let base = max(640.0, Double(canvasWidthPt) / 1.24)
-            return UInt32(max(520, min(1440, Int((base * 100.0 / Double(pct)).rounded()))))
+            return UInt32(max(520, min(1440, Int((base * 100.0 / pct).rounded()))))
         }
         let isLandscape = canvasWidthPt > canvasHeightPt && canvasHeightPt > 0
         let ratio = isLandscape ? max(0.36, Double(canvasHeightPt) / Double(max(1, canvasWidthPt))) : 1.0
         let base = isLandscape ? max(760.0, 430.0 / ratio) : 430.0
-        if densityPercent == nil && !isLandscape && densityPreset != .standard {
-            // Preserve legacy preset step when percent is explicitly unset
-            let presetPct = Double(densityPreset.percent)
-            return UInt32(max(300, min(1440, Int((base * 100.0 / presetPct).rounded()))))
-        }
-        return UInt32(max(300, min(1440, Int((base * 100.0 / Double(pct)).rounded()))))
-    }
-
-    public var fontZoomPercent: Int {
-        max(60, min(180, 100 + fontZoomSteps * 10))
+        return UInt32(max(300, min(1440, Int((base * 100.0 / pct).rounded()))))
     }
 
     public init(
@@ -2022,12 +2015,7 @@ public struct SnugViewportSpec: Equatable, Sendable {
         densityScale: Float = 2,
         isTablet: Bool = false,
         densityPreset: SnugDensityPreset = .standard,
-        densityPercent: Int? = nil,
         followRotation: Bool = true,
-        excludedBundleIDs: Set<String> = [],
-        preserveWidthOnOverflow: Bool = false,
-        deferRestoreUntilDisconnect: Bool = false,
-        disconnectGrace: SnugDisconnectGrace = .immediate,
         fontZoomSteps: Int = 2
     ) {
         self.enabled = enabled
@@ -2036,12 +2024,7 @@ public struct SnugViewportSpec: Equatable, Sendable {
         self.densityScale = densityScale
         self.isTablet = isTablet
         self.densityPreset = densityPreset
-        self.densityPercent = densityPercent
         self.followRotation = followRotation
-        self.excludedBundleIDs = excludedBundleIDs
-        self.preserveWidthOnOverflow = preserveWidthOnOverflow
-        self.deferRestoreUntilDisconnect = deferRestoreUntilDisconnect
-        self.disconnectGrace = disconnectGrace
         self.fontZoomSteps = fontZoomSteps
     }
 }

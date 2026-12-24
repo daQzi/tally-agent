@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Windows;
 using DingPin.Windows.Models;
+using DingPin.Windows.Services;
 
 namespace DingPin.Windows.UI.Windows;
 
@@ -18,16 +19,16 @@ public partial class MainWindow
     private void RefreshCloudUi()
     {
         var enabled = _cloudAccount.IsFeatureEnabled;
-        AccountSettingsTab.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
-        SidebarAccountCard.Visibility = enabled && _cloudAccount.IsAuthenticated ? Visibility.Visible : Visibility.Collapsed;
+        AccountSettingsCard.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
 
         var showGate = CanUseApp && LaunchIntro.Visibility != Visibility.Visible && _cloudAccount.RequiresLoginGate;
         CloudLoginGate.Visibility = showGate ? Visibility.Visible : Visibility.Collapsed;
         if (showGate)
         {
-            MainNavigation.IsEnabled = false;
+            TopNavigationBar.IsEnabled = false;
             MainContent.IsEnabled = false;
         }
+        AccessGateChanged?.Invoke();
 
         if (!enabled) return;
 
@@ -36,10 +37,11 @@ public partial class MainWindow
         var planBadge = _cloudAccount.IsPro ? "PRO" : "FREE";
         var displayName = !string.IsNullOrWhiteSpace(user?.DisplayName) ? user!.DisplayName : (user?.Identifier ?? "Tally Cloud");
 
-        SidebarAccountNameText.Text = displayName;
-        SidebarAccountPlanBadge.Text = planBadge;
-
         AccountProfileTitle.Text = $"{displayName}  [{planBadge}]";
+        AccountHostQuotaBadge.Text = L10nService.Instance.Format(
+            "settings.compact.bound_hosts",
+            _cloudAccount.ActiveHostCount,
+            _cloudAccount.EffectiveMaxBoundHosts);
         CloudLoginSubtitleText.Text = "四端共享账号 · 已连接 Tally 云服务";
         AccountProfileSubtitle.Text = !string.IsNullOrWhiteSpace(_cloudAccount.PlanExpiresAtText)
             ? $"Pro 有效期至 {_cloudAccount.PlanExpiresAtText}"
@@ -160,11 +162,5 @@ public partial class MainWindow
         await _cloudAccount.LogoutAsync();
         RefreshUpdateGate();
         RefreshCloudUi();
-    }
-
-    private void OnSidebarAccountClicked(object sender, RoutedEventArgs e)
-    {
-        SwitchSection("settings");
-        SettingsTabs.SelectedItem = AccountSettingsTab;
     }
 }

@@ -13,6 +13,7 @@ public struct PlacedMobileWindowRecord: Codable, Sendable, Equatable {
     public let wasFullScreen: Bool
     public let wasMinimized: Bool
     public var appliedZoomSteps: Int
+    public var maximizedFrame: CGRect?
     public var placedWidth: Double
     public var placedHeight: Double
     public var hasPlacedGeometry: Bool?
@@ -101,6 +102,33 @@ public enum PhysicalDisplayRestoreGeometry {
             width: visibleFrame.width,
             height: visibleFrame.height
         )
+    }
+
+    /// Only shrink on the source screen. A wide desktop window may not fit there yet.
+    public static func preMoveSize(current: CGSize, target: CGSize) -> CGSize {
+        CGSize(width: min(current.width, target.width), height: min(current.height, target.height))
+    }
+
+    /// Give WindowServer time to settle without delaying a successful move. Share the
+    /// retry deadline across a batch, but always give each window its first attempt.
+    @MainActor
+    public static func restoreWithRetry(
+        deadline: ContinuousClock.Instant,
+        isCurrent: () -> Bool,
+        wait: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        attempt: (Int) async -> Bool
+    ) async -> Bool {
+        for (index, delay) in [0, 180, 450, 850].enumerated() {
+            guard !Task.isCancelled, isCurrent() else { return false }
+            if delay > 0 {
+                let duration = Duration.milliseconds(delay)
+                guard ContinuousClock.now + duration < deadline else { return false }
+                do { try await wait(duration) } catch { return false }
+                guard !Task.isCancelled, isCurrent(), ContinuousClock.now < deadline else { return false }
+            }
+            if await attempt(index + 1) { return !Task.isCancelled && isCurrent() }
+        }
+        return false
     }
 
     public static func needsPreMoveShrink(

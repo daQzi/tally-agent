@@ -139,7 +139,8 @@ struct SettingsRootView: View {
     }
 
     private var settingsHome: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let currentVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        return VStack(alignment: .leading, spacing: 14) {
             if appState.cloudAccount.isFeatureEnabled {
                 accountRow
             }
@@ -153,20 +154,78 @@ struct SettingsRootView: View {
                         set: { appState.setLaunchAtLogin($0) }
                     )
                 )
-                SettingsRowDivider(palette: palette)
-                toggleRow(
-                    symbol: "macwindow",
-                    title: L10n.tr("settings.compact.open_home_on_launch", default: "启动时打开伴侣卡"),
-                    isOn: Binding(
-                        get: { appState.persisted.openHomeOnLaunch },
-                        set: {
-                            appState.persisted.openHomeOnLaunch = $0
-                            appState.schedulePersist()
+                if appState.loginItemStatus == .requiresApproval {
+                    SettingsRowDivider(palette: palette)
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                        Text(L10n.tr("settings.general.launch_approval_hint", default: "需要在「系统设置 → 登录项」中手动允许后生效"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(palette.homeMuted)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        Button(L10n.tr("settings.general.open_login_items", default: "打开登录项设置")) {
+                            appState.openLoginItemsSettings()
                         }
-                    )
-                )
+                        .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                }
                 SettingsRowDivider(palette: palette)
-                navRow(symbol: "gearshape", title: L10n.tr("settings.compact.appearance_language_hotkeys", default: "外观、语言与快捷键"), section: .general)
+                HStack(spacing: 9) {
+                    Image(systemName: "circle.lefthalf.filled")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.homeMuted)
+                        .frame(width: 18)
+                    Text(L10n.tr("theme.title", default: "应用外观"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.homeInk)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Picker("", selection: Binding(
+                        get: { appState.persisted.appearanceMode },
+                        set: { appState.setAppearanceMode($0) }
+                    )) {
+                        ForEach(AppAppearanceMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(width: 146)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                SettingsRowDivider(palette: palette)
+                HStack(spacing: 9) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.homeMuted)
+                        .frame(width: 18)
+                    Text(L10n.tr("lang.title", default: "界面语言"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.homeInk)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Picker("", selection: Binding(
+                        get: { appState.persisted.appLanguage },
+                        set: { appState.setAppLanguage($0) }
+                    )) {
+                        ForEach(AppLanguage.allCases) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 136)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                SettingsRowDivider(palette: palette)
+                navRow(symbol: "command", title: L10n.tr("settings.general.permissions_card", default: "权限与快捷键"), section: .general)
             }
 
             settingsGroup(L10n.tr("settings.compact.capsule_alerts", default: "胶囊与提醒")) {
@@ -202,6 +261,18 @@ struct SettingsRootView: View {
                     )
                 )
                 SettingsRowDivider(palette: palette)
+                toggleRow(
+                    symbol: "bell.slash",
+                    title: L10n.tr("settings.alerts.pause_all", default: "暂停全部提醒"),
+                    isOn: Binding(
+                        get: { appState.persisted.watchAlertsPaused },
+                        set: { paused in
+                            appState.persisted.watchAlertsPaused = paused
+                            appState.schedulePersist()
+                        }
+                    )
+                )
+                SettingsRowDivider(palette: palette)
                 navRow(symbol: "bell.badge", title: L10n.tr("settings.compact.alerts_tools_push", default: "提醒、工具与外部推送"), section: .watchAndListen)
             }
 
@@ -224,11 +295,22 @@ struct SettingsRootView: View {
                     )
                 )
                 SettingsRowDivider(palette: palette)
+                toggleRow(
+                    symbol: "hand.tap",
+                    title: L10n.tr("remote.allow_control", default: "允许手机操控电脑"),
+                    isOn: Binding(
+                        get: { appState.companionController?.allowControl ?? true },
+                        set: { allowed in
+                            appState.ensureCompanionController().allowControl = allowed
+                        }
+                    )
+                )
+                SettingsRowDivider(palette: palette)
                 navRow(symbol: "network", title: L10n.tr("settings.compact.network_permissions_diag", default: "网络、权限与诊断"), section: .phoneRemote)
             }
 
             settingsGroup(L10n.tr("settings.compact.about", default: "关于")) {
-                navRow(symbol: "info.circle", title: L10n.tr("update.about_title", default: "关于与更新"), section: .about)
+                navRow(symbol: "info.circle", title: L10n.tr("update.about_title", default: "关于与更新"), value: "v\(currentVer)", section: .about)
             }
         }
     }
@@ -318,7 +400,7 @@ struct SettingsRootView: View {
         .frame(height: 38)
     }
 
-    private func navRow(symbol: String, title: String, section: SettingsSection) -> some View {
+    private func navRow(symbol: String, title: String, value: String = "", section: SettingsSection) -> some View {
         Button {
             selectedSection = section
             showingSubpage = true
@@ -333,6 +415,11 @@ struct SettingsRootView: View {
                     .foregroundStyle(palette.homeInk)
                     .lineLimit(1)
                 Spacer(minLength: 4)
+                if !value.isEmpty {
+                    Text(value)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.homeMuted)
+                }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(palette.homeMuted)
@@ -345,7 +432,7 @@ struct SettingsRootView: View {
     }
 }
 
-// MARK: - 1. 通用
+// MARK: - 1. 权限与快捷键（次级子页，与外层零重复）
 
 private struct GeneralSettingsView: View {
     @Bindable var appState: AppState
@@ -358,103 +445,24 @@ private struct GeneralSettingsView: View {
         accessibilityTrusted: false,
         postEventPreflight: false
     )
-    @State private var showAdvanced = false
-    @State private var resetFeedback: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             SettingsCardGroup(
-                title: L10n.tr("settings.general.appearance_card", default: "外观与运行方式"),
+                title: L10n.tr("settings.compact.open_home_on_launch", default: "启动行为"),
                 palette: palette
             ) {
                 SettingsIconRow(
-                    symbol: "circle.lefthalf.filled",
-                    title: L10n.tr("theme.title", default: "应用外观"),
-                    subtitle: L10n.tr("theme.subtitle", default: "跟随系统或固定浅色 / 深色工作台界面"),
-                    palette: palette
-                ) {
-                    Picker("", selection: Binding(
-                        get: { appState.persisted.appearanceMode },
-                        set: { appState.setAppearanceMode($0) }
-                    )) {
-                        ForEach(AppAppearanceMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 196)
-                }
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
-                    symbol: "globe",
-                    title: L10n.tr("lang.title", default: "界面语言"),
-                    subtitle: L10n.tr("lang.subtitle", default: "默认跟随系统语言，也可手动指定显示语言"),
-                    palette: palette
-                ) {
-                    Picker("", selection: Binding(
-                        get: { appState.persisted.appLanguage },
-                        set: { appState.setAppLanguage($0) }
-                    )) {
-                        ForEach(AppLanguage.allCases) { lang in
-                            Text(lang.displayName).tag(lang)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 196)
-                }
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
-                    symbol: "power",
-                    title: L10n.tr("settings.general.launch_login", default: "登录 macOS 时自动启动"),
-                    subtitle: L10n.tr("settings.general.launch_login_sub", default: "开机后静默托管在顶部菜单栏并常驻胶囊"),
+                    symbol: "macwindow",
+                    title: L10n.tr("settings.compact.open_home_on_launch", default: "启动时打开伴侣卡"),
+                    subtitle: L10n.tr("settings.general.launch_login_sub", default: "关闭后启动仅静默常驻菜单栏与桌面胶囊"),
                     palette: palette
                 ) {
                     Toggle("", isOn: Binding(
-                        get: { appState.launchAtLogin },
-                        set: { appState.setLaunchAtLogin($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(palette.homeSwitchAccent)
-                }
-
-                if appState.loginItemStatus == .requiresApproval {
-                    HStack(spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.orange)
-                        Text(L10n.tr("settings.general.launch_approval_hint", default: "需要在「系统设置 → 登录项」中手动允许后生效"))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(palette.homeMuted)
-                        Spacer()
-                        Button(L10n.tr("settings.general.open_login_items", default: "打开登录项设置")) {
-                            appState.openLoginItemsSettings()
-                        }
-                        .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                }
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
-                    symbol: "eye.slash",
-                    title: L10n.tr("settings.general.stealth", default: "共享屏幕时隐身"),
-                    subtitle: L10n.tr("settings.general.stealth_sub", default: "在腾讯会议、飞书、Zoom 共享屏幕时隐藏胶囊与提词面板"),
-                    palette: palette
-                ) {
-                    Toggle("", isOn: Binding(
-                        get: { appState.isStealthEnabled },
-                        set: { newVal in
-                            if newVal != appState.isStealthEnabled {
-                                appState.toggleStealth()
-                            }
+                        get: { appState.persisted.openHomeOnLaunch },
+                        set: {
+                            appState.persisted.openHomeOnLaunch = $0
+                            appState.schedulePersist()
                         }
                     ))
                     .labelsHidden()
@@ -910,29 +918,6 @@ private struct CapsuleSettingsCardView: View {
                 .pickerStyle(.segmented)
                 .frame(width: 210)
             }
-
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
-                symbol: "eye.slash",
-                title: "闲置自动半藏",
-                subtitle: "空闲 5 秒后自动收窄贴边，悬停、来消息或开会时立即展开",
-                palette: palette
-            ) {
-                Toggle("", isOn: Binding(
-                    get: { appState.persisted.studioCapsuleAutoTuck },
-                    set: {
-                        appState.persisted.studioCapsuleAutoTuck = $0
-                        if !$0 { appState.studioDrawerState.isTucked = false }
-                        appState.schedulePersist()
-                        appState.studioDrawer?.relayoutCollapsedFrame(animated: true)
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(palette.homeSwitchAccent)
-            }
-
         }
     }
 }
@@ -966,6 +951,8 @@ private struct WatchAndListenSettingsView: View {
                     .tint(palette.homeSwitchAccent)
                 }
 
+                SettingsRowDivider(palette: palette)
+
                 SettingsIconRow(
                     symbol: "eye.slash",
                     title: "通知隐藏具体内容（隐私模式）",
@@ -984,26 +971,6 @@ private struct WatchAndListenSettingsView: View {
                     .tint(palette.homeSwitchAccent)
                     .disabled(!appState.persisted.watchSystemNotificationEnabled)
                 }
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
-                    symbol: "bell.slash",
-                    title: "暂停全部 Agent 提醒与推送",
-                    subtitle: "开启后保留本地记录，但不再弹窗、亮灯或发送任何外部推送。",
-                    palette: palette
-                ) {
-                    Toggle("", isOn: Binding(
-                        get: { appState.persisted.watchAlertsPaused },
-                        set: { paused in
-                            appState.persisted.watchAlertsPaused = paused
-                            appState.schedulePersist()
-                        }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(palette.homeSwitchAccent)
-                }
             }
 
             AgentIntegrationSettingsCardView(appState: appState, palette: palette)
@@ -1016,7 +983,7 @@ private struct WatchAndListenSettingsView: View {
     }
 }
 
-// MARK: - 4. 手机伴侣（精简版 · 图六）
+// MARK: - 4. 网络、权限与诊断（次级子页，与外层零重复）
 
 private struct PhoneRemoteSettingsView: View {
     @Bindable var appState: AppState
@@ -1047,67 +1014,17 @@ private struct PhoneRemoteSettingsView: View {
                             .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
                             .disabled(!companion.allowDingPinNetwork && (!companion.allowTailscale || companion.tailscaleAddress == nil))
                     }
-                }
-            }
-
-            SettingsCardGroup(
-                title: L10n.tr("connection.access", default: "Access"),
-                palette: palette
-            ) {
-                SettingsIconRow(
-                    symbol: "iphone.radiowaves.left.and.right",
-                    title: "启动时自动开启远控",
-                    palette: palette
-                ) {
-                    Toggle("", isOn: Binding(
-                        get: { appState.persisted.autoStartRemoteHost },
-                        set: { appState.setAutoStartRemoteHost($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(palette.homeSwitchAccent)
-                }
-
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
-                    symbol: "sun.max.fill",
-                    title: "保持电脑常亮不锁屏",
-                    subtitle: appState.isKeepAwakeActive ? "防休眠生效中" : "防止空闲锁屏导致远控中断",
-                    palette: palette
-                ) {
-                    HStack(spacing: 8) {
-                        Button(appState.isPrivacyCurtainActive ? "解除防窥" : "熄屏防窥") {
+                    SettingsRowDivider(palette: palette)
+                    SettingsIconRow(
+                        symbol: "eye.slash",
+                        title: L10n.tr("ws.quick_privacy", default: "熄屏防窥"),
+                        subtitle: appState.isPrivacyCurtainActive ? "当前已开启本机黑屏防窥" : "远程操控时可随时屏蔽电脑本地画面",
+                        palette: palette
+                    ) {
+                        Button(appState.isPrivacyCurtainActive ? "解除防窥" : "立即开启") {
                             _ = appState.togglePrivacyCurtainLocally(lockOnDisconnect: false)
                         }
                         .buttonStyle(DingPinButtonStyle(appState.isPrivacyCurtainActive ? .destructive : .secondary, size: .compact, palette: palette))
-
-                        Toggle("", isOn: Binding(
-                            get: { appState.persisted.manualKeepAwakeEnabled },
-                            set: { appState.setManualKeepAwake($0) }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .tint(palette.homeSwitchAccent)
-                    }
-                }
-
-                if let companion {
-                    SettingsRowDivider(palette: palette)
-
-                    SettingsIconRow(
-                        symbol: "hand.tap",
-                        title: "允许手机操控电脑",
-                        subtitle: "关闭后手机端仅可查看画面与审批",
-                        palette: palette
-                    ) {
-                        Toggle("", isOn: Binding(
-                            get: { companion.allowControl },
-                            set: { companion.allowControl = $0 }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .tint(palette.homeSwitchAccent)
                     }
                 }
             }
@@ -1272,131 +1189,109 @@ private struct PresenceAndExternalPushCardView: View {
 
             SettingsRowDivider(palette: palette)
 
-            SettingsIconRow(
-                symbol: "paperplane.fill",
-                title: "开启离线必达推送（Webhook / Bark）",
-                subtitle: "允许开启提醒的关注任务与 Hook 在满足条件时推送至外部渠道。",
-                palette: palette
-            ) {
-                Toggle("", isOn: Binding(
-                    get: { appState.persisted.agentHookConfig.botExternalPushEnabled },
-                    set: {
-                        appState.persisted.agentHookConfig.botExternalPushEnabled = $0
-                        appState.schedulePersist()
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("外部推送渠道")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .frame(width: 88, alignment: .leading)
+                    Picker("", selection: Binding(
+                        get: {
+                            appState.persisted.agentHookConfig.botExternalPushEnabled
+                                ? appState.persisted.webhookConfig.provider
+                                : .disabled
+                        },
+                        set: { newProvider in
+                            appState.persisted.webhookConfig.provider = newProvider
+                            appState.persisted.agentHookConfig.botExternalPushEnabled = (newProvider != .disabled)
+                            if newProvider == .bark {
+                                appState.persisted.agentHookConfig.externalPushLinkMode = .appScheme
+                            }
+                            appState.schedulePersist()
+                        }
+                    )) {
+                        ForEach(WebhookProviderKind.allCases) { kind in
+                            Text(kind.displayName).tag(kind)
+                        }
                     }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(palette.homeSwitchAccent)
-            }
+                    .labelsHidden()
+                }
 
-            if appState.persisted.agentHookConfig.botExternalPushEnabled {
-                SettingsRowDivider(palette: palette)
-
-                SettingsIconRow(
-                    symbol: "bell.and.waves.left.and.right",
-                    title: "在电脑前也始终发外部推送",
-                    subtitle: "开启后无需等到离开电脑或锁屏，看其他窗口时也同步发送。",
-                    palette: palette
-                ) {
-                    Toggle("", isOn: Binding(
+                if appState.persisted.agentHookConfig.botExternalPushEnabled && appState.persisted.webhookConfig.provider != .disabled {
+                    Toggle("在电脑前也始终发外部推送", isOn: Binding(
                         get: { appState.persisted.agentHookConfig.alwaysDispatchExternalPush },
                         set: {
                             appState.persisted.agentHookConfig.alwaysDispatchExternalPush = $0
                             appState.schedulePersist()
                         }
                     ))
-                    .labelsHidden()
+                    .font(.system(size: 12))
                     .toggleStyle(.switch)
+                    .controlSize(.small)
                     .tint(palette.homeSwitchAccent)
-                }
 
-                SettingsRowDivider(palette: palette)
-
-                VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("推送渠道")
+                        Text("Webhook URL")
                             .font(.system(size: 12.5, weight: .medium))
                             .frame(width: 88, alignment: .leading)
-                        Picker("", selection: $appState.persisted.webhookConfig.provider) {
-                            ForEach(WebhookProviderKind.allCases) { kind in
-                                Text(kind.displayName).tag(kind)
+                        TextField("https://...", text: $appState.persisted.webhookConfig.endpointURL)
+                            .textFieldStyle(.roundedBorder)
+                            .onChange(of: appState.persisted.webhookConfig.endpointURL) { _, _ in appState.schedulePersist() }
+                    }
+
+                    if appState.persisted.webhookConfig.provider == .telegram {
+                        HStack {
+                            Text("Chat ID")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .frame(width: 88, alignment: .leading)
+                            TextField("Telegram 会话 ID", text: $appState.persisted.webhookConfig.telegramChatID)
+                                .textFieldStyle(.roundedBorder)
+                                .onChange(of: appState.persisted.webhookConfig.telegramChatID) { _, _ in appState.schedulePersist() }
+                        }
+                    }
+
+                    HStack {
+                        Text("远控链接")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .frame(width: 88, alignment: .leading)
+                        Picker("", selection: Binding(
+                            get: { appState.persisted.agentHookConfig.externalPushLinkMode },
+                            set: {
+                                appState.persisted.agentHookConfig.externalPushLinkMode = $0
+                                appState.schedulePersist()
+                            }
+                        )) {
+                            ForEach(ExternalPushLinkMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
                             }
                         }
                         .labelsHidden()
-                        .onChange(of: appState.persisted.webhookConfig.provider) { _, newProvider in
-                            if newProvider == .bark {
-                                appState.persisted.agentHookConfig.externalPushLinkMode = .appScheme
-                            }
-                            appState.schedulePersist()
-                        }
                     }
 
-                    if appState.persisted.webhookConfig.provider != .disabled {
-                        HStack {
-                            Text("Webhook URL")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .frame(width: 88, alignment: .leading)
-                            TextField("https://...", text: $appState.persisted.webhookConfig.endpointURL)
-                                .textFieldStyle(.roundedBorder)
-                                .onChange(of: appState.persisted.webhookConfig.endpointURL) { _, _ in appState.schedulePersist() }
+                    HStack {
+                        if let webhookTestStatus {
+                            Text(webhookTestStatus)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.homeMuted)
                         }
-
-                        if appState.persisted.webhookConfig.provider == .telegram {
-                            HStack {
-                                Text("Chat ID")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .frame(width: 88, alignment: .leading)
-                                TextField("Telegram 会话 ID", text: $appState.persisted.webhookConfig.telegramChatID)
-                                    .textFieldStyle(.roundedBorder)
-                                    .onChange(of: appState.persisted.webhookConfig.telegramChatID) { _, _ in appState.schedulePersist() }
-                            }
-                        }
-
-                        HStack {
-                            Text("远控链接")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .frame(width: 88, alignment: .leading)
-                            Picker("", selection: Binding(
-                                get: { appState.persisted.agentHookConfig.externalPushLinkMode },
-                                set: {
-                                    appState.persisted.agentHookConfig.externalPushLinkMode = $0
-                                    appState.schedulePersist()
-                                }
-                            )) {
-                                ForEach(ExternalPushLinkMode.allCases) { mode in
-                                    Text(mode.displayName).tag(mode)
-                                }
-                            }
-                            .labelsHidden()
-                        }
-
-                        HStack {
-                            if let webhookTestStatus {
-                                Text(webhookTestStatus)
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(palette.homeMuted)
-                            }
-                            Spacer()
-                            Button("发送测试推送") {
-                                webhookTestStatus = "正在发送…"
-                                Task {
-                                    let res = await appState.sendTestWebhook()
-                                    await MainActor.run {
-                                        switch res {
-                                        case .success(let msg): webhookTestStatus = "成功：\(msg)"
-                                        case .failure(let err): webhookTestStatus = "失败：\(err.localizedDescription)"
-                                        }
+                        Spacer()
+                        Button("发送测试推送") {
+                            webhookTestStatus = "正在发送…"
+                            Task {
+                                let res = await appState.sendTestWebhook()
+                                await MainActor.run {
+                                    switch res {
+                                    case .success(let msg): webhookTestStatus = "成功：\(msg)"
+                                    case .failure(let err): webhookTestStatus = "失败：\(err.localizedDescription)"
                                     }
                                 }
                             }
-                            .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
                         }
+                        .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
         }
     }
 }

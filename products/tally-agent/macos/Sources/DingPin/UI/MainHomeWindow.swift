@@ -75,8 +75,7 @@ public final class MainHomeWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(
             rootView: MainHomeRootView(
                 appState: appState,
-                uiState: uiState,
-                onSetFullWorkbench: { [weak self] enabled in self?.setFullWorkbench(enabled) }
+                uiState: uiState
             )
         )
         hosting.sizingOptions = []
@@ -97,15 +96,6 @@ public final class MainHomeWindowController: NSObject, NSWindowDelegate {
         window?.close()
     }
 
-    public func setFullWorkbench(_ enabled: Bool) {
-        uiState.isFullWorkbench = enabled
-        guard let window else { return }
-        let target = enabled ? NSSize(width: 1020, height: 688) : NSSize(width: 388, height: 500)
-        window.minSize = enabled ? NSSize(width: 860, height: 580) : NSSize(width: 360, height: 440)
-        window.setContentSize(target)
-        window.center()
-    }
-
     public func windowDidBecomeKey(_ notification: Notification) {
         uiState.windowIsKey = true
         onWindowVisibilityChanged?()
@@ -119,7 +109,6 @@ public final class MainHomeWindowController: NSObject, NSWindowDelegate {
         uiState.windowIsKey = false
         window?.contentViewController = nil
         window = nil
-        uiState.isFullWorkbench = false
         onWindowVisibilityChanged?()
         onWindowClosed?()
         DiagnosticLogger.ui.debug("MainHomeWindow closed and released")
@@ -132,18 +121,14 @@ final class MainHomeUIState {
     var windowIsKey = false
     var selectedSection: MainHomeSection = .bots
     var selectedSettingsSection: SettingsSection = .general
-    var isFullWorkbench = false
     var showsAgentDetail = false
 }
 
 private struct MainHomeRootView: View {
     @Bindable var appState: AppState
     @Bindable var uiState: MainHomeUIState
-    let onSetFullWorkbench: (Bool) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var isShowingIntroOverlay: Bool = false
     private var palette: PrismPalette {
         ThemeManager.shared.resolvedPalette(for: colorScheme)
@@ -163,15 +148,9 @@ private struct MainHomeRootView: View {
                         .background(palette.homeBackground)
                         .foregroundStyle(palette.homeInk)
                 } else {
-                    Group {
-                        if uiState.isFullWorkbench {
-                            detailArea(palette: palette)
-                        } else {
-                            compactArea(palette: palette)
-                        }
-                    }
-                    .background(palette.homeBackground)
-                    .foregroundStyle(palette.homeInk)
+                    compactArea(palette: palette)
+                        .background(palette.homeBackground)
+                        .foregroundStyle(palette.homeInk)
                 }
             } else {
                 palette.homeBackground.ignoresSafeArea()
@@ -269,10 +248,6 @@ private struct MainHomeRootView: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(palette.homeBorder))
     }
 
-    private var appVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.9.0"
-    }
-
     // MARK: - Desktop navigation
 
     private func compactArea(palette: PrismPalette) -> some View {
@@ -303,461 +278,6 @@ private struct MainHomeRootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func detailArea(palette: PrismPalette) -> some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 9) {
-                    TallyLogo().frame(width: 30, height: 30)
-                    Text("Tally Agent")
-                        .font(.system(size: 19, weight: .medium, design: .serif))
-                        .foregroundStyle(palette.homeInk)
-                    Circle()
-                        .fill(BrushedReelTokens.light.signal)
-                        .frame(width: 6, height: 6)
-                }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 22)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    sidebarButton(.bots, palette: palette)
-                    sidebarButton(.phoneRemote, palette: palette)
-                }
-                EngravedLine().padding(.vertical, 12)
-                sidebarButton(.settings, palette: palette)
-
-                Spacer(minLength: 12)
-
-                Button {
-                    onSetFullWorkbench(false)
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "rectangle.compress.vertical")
-                            .font(.system(size: 12.5))
-                        Text("收起为伴侣卡")
-                            .lineLimit(1)
-                    }
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(palette.homeMuted)
-                    .padding(.horizontal, 10)
-                    .frame(height: 32)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.bottom, 8)
-
-                if appState.cloudAccount.isFeatureEnabled {
-                    sidebarAccountPlate(palette: palette)
-                        .padding(.bottom, 14)
-                }
-            }
-            .padding(.horizontal, 14).padding(.top, 26)
-            .frame(width: 208, alignment: .leading)
-            .frame(maxHeight: .infinity)
-            .background(WorkbenchSurface(palette: palette, sidebar: true))
-            .overlay(alignment: .trailing) { Rectangle().fill(palette.homeBorder).frame(width: 0.6) }
-
-            VStack(alignment: .leading, spacing: 0) {
-                Group {
-                    switch uiState.selectedSection {
-                    case .bots:
-                        AgentCompanionView(appState: appState, palette: palette)
-                    case .phoneRemote:
-                        PhoneRemoteHomeContentView(appState: appState, palette: palette)
-                    case .settings:
-                        SettingsRootView(
-                            appState: appState,
-                            selectedSection: $uiState.selectedSettingsSection,
-                            onBack: { uiState.selectedSection = .bots }
-                        )
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.opacity)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(alignment: .bottom) {
-                WorkbenchSurface(palette: palette)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.homeBackground)
-    }
-
-    private func sidebarButton(_ section: MainHomeSection, palette: PrismPalette) -> some View {
-        let selected = uiState.selectedSection == section
-        return Button {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: Double(BrushedReelTokens.screenMs) / 1000)) {
-                uiState.selectedSection = section
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: section.symbol)
-                    .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? palette.homeInk : palette.homeMuted)
-                    .frame(width: 20, height: 22)
-                Text(section.title)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                if section == .bots {
-                    let urgent = appState.agentHooks.sessions.values.filter { $0.phase == .needsAttention || $0.phase == .failed }.count
-                    if urgent > 0 {
-                        Text("\(urgent)")
-                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(BrushedReelTokens.light.signal, in: Capsule())
-                            .foregroundStyle(.white)
-                    }
-                }
-                if section == .settings && appState.updateBannerVisibility == .badgeOnly {
-                    Circle().fill(BrushedReelTokens.light.signal).frame(width: 5, height: 5)
-                }
-            }
-            .font(.system(size: 13.5, weight: selected ? .medium : .regular))
-            .foregroundStyle(selected ? palette.homeInk : palette.homeMuted)
-            .padding(.horizontal, 10)
-            .frame(height: 36)
-            .background(selected ? palette.homeSoftSelection : Color.clear, in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func sidebarAccountPlate(palette: PrismPalette) -> some View {
-        let cloud = appState.cloudAccount
-        return Button {
-            uiState.selectedSection = .settings
-            uiState.selectedSettingsSection = .account
-        } label: {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(cloud.user?.displayName.isEmpty == false ? cloud.user!.displayName : (cloud.user?.identifier ?? "Tally Cloud"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.homeInk)
-                        .lineLimit(1)
-                    Text(cloud.isPro ? "Pro 高速中继" : "Free 基础额度")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(palette.homeMuted)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                Text(cloud.currentPlan.badgeLabel)
-                    .font(.system(size: 10, weight: .bold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        cloud.isPro ? BrushedReelTokens.light.strip : palette.homeSoftSelection,
-                        in: RoundedRectangle(cornerRadius: 4)
-                    )
-                    .foregroundStyle(cloud.isPro ? BrushedReelTokens.light.readout : palette.homeMuted)
-            }
-            .padding(10)
-            .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(palette.homeBorder, lineWidth: 0.6)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct PhoneRemoteHomeContentView: View {
-    @Bindable var appState: AppState
-    let palette: PrismPalette
-    @State private var controller: CompanionController?
-
-    var body: some View {
-        Group {
-            if let controller {
-                CompanionWorkspaceContentView(appState: appState, companion: controller)
-                    .frame(maxWidth: 720)
-                    .frame(maxWidth: .infinity)
-            } else {
-                ProgressView("正在启动手机伴侣服务…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .onAppear {
-            let c = appState.ensureCompanionController()
-            c.refreshNetworkAddresses()
-            if !c.isRunning && !c.isStarting {
-                Task { @MainActor in
-                    await c.start()
-                }
-            }
-            controller = c
-        }
-    }
-}
-
-private struct HomeHelpAndAboutSheet: View {
-    @Bindable var appState: AppState
-    let palette: PrismPalette
-    @Binding var selectedTab: Int
-    let onDismiss: () -> Void
-    let onReplayIntro: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Picker("", selection: $selectedTab) {
-                    Text("使用指南与快捷键").tag(0)
-                    Text("关于 Tally").tag(1)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 210)
-
-                Spacer()
-
-                Button("关闭", action: onDismiss)
-                    .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .background(palette.homeTopbar)
-
-            Rectangle()
-                .fill(palette.homeBorder)
-                .frame(height: 0.5)
-
-            if selectedTab == 0 {
-                GuideHomeContentView(appState: appState, palette: palette)
-            } else {
-                AboutHomeContentView(appState: appState, palette: palette, onDismiss: onDismiss, onReplayIntro: onReplayIntro)
-            }
-        }
-        .frame(width: 740, height: 540)
-        .background(palette.homeBackground)
-        .foregroundStyle(palette.homeInk)
-    }
-}
-
-// MARK: - Section 5: 使用指南与权限检查
-
-private struct GuideHomeContentView: View {
-    @Bindable var appState: AppState
-    let palette: PrismPalette
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("全局快捷键速查")
-                        .font(.system(size: 14, weight: .semibold))
-
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                        shortcutRow("⌃⌥Space", title: "打开工作台", desc: "快速唤起 Tally Agent 主工作台")
-                        shortcutRow("⌃⌥H", title: "隐藏 / 显示胶囊", desc: "一键切换顶部 Agent 悬浮胶囊显示")
-                        shortcutRow("⌃⌥S", title: "屏幕共享隐身切换", desc: "共享屏幕时隐藏顶部悬浮胶囊")
-                        shortcutRow("Esc", title: "收起胶囊面板", desc: "收起展开列表但不影响后台 Agent 提醒")
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("系统权限健康检查")
-                        .font(.system(size: 14, weight: .semibold))
-
-                    permissionRow(
-                        title: "屏幕录制",
-                        granted: appState.hasScreenRecordingPermission(),
-                        desc: "用于手机端远控串流本机窗口与整屏画面"
-                    ) {
-                        appState.presentPermissionGuide(for: .startupCore)
-                    }
-
-                    permissionRow(
-                        title: "设备控制与辅助功能",
-                        granted: appState.passthroughPermissionStatus().isFullyVerified,
-                        desc: "用于从胶囊精准跳回原 IDE 窗口，以及手机端远程操控键鼠"
-                    ) {
-                        appState.presentPermissionGuide(for: .accessibility)
-                    }
-                }
-            }
-            .padding(24)
-        }
-    }
-
-    private func shortcutRow(_ keys: String, title: String, desc: String) -> some View {
-        HStack(spacing: 12) {
-            Text(keys)
-                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(palette.homeInk)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(palette.homeSidebar, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                Text(desc)
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.homeMuted)
-            }
-            Spacer()
-        }
-        .padding(12)
-        .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(palette.homeBorder, lineWidth: 1))
-    }
-
-    private func permissionRow(title: String, granted: Bool, desc: String, action: @escaping () -> Void) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(granted ? palette.homeInk : palette.homeMuted)
-                .font(.system(size: 14))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                Text(desc)
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.homeMuted)
-            }
-            Spacer()
-            Button(granted ? "已就绪" : "前往授权", action: action)
-                .buttonStyle(DingPinButtonStyle(granted ? .subtle : .secondary, size: .compact, palette: palette))
-        }
-        .padding(12)
-        .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(palette.homeBorder, lineWidth: 1))
-    }
-}
-
-// MARK: - Section 7: 关于、本地用量透明卡与离线授权
-
-private struct AboutHomeContentView: View {
-    @Bindable var appState: AppState
-    let palette: PrismPalette
-    let onDismiss: () -> Void
-    let onReplayIntro: () -> Void
-
-    @State private var telemetry = MemoryAndPowerSnapshot.sampleCurrentProcess()
-    @State private var benchmarkFeedback: String?
-
-    private var appVersionText: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "2"
-        return "v\(short) (\(build))"
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                // Hero Centered Brand Card with clickable replay
-                VStack(spacing: 12) {
-                    Button(action: onReplayIntro) {
-                        PrismBrandMark(size: 76, palette: palette)
-                    }
-                    .buttonStyle(TactilePressButtonStyle(pressedScale: 0.94))
-                    .help("重播开屏动画")
-
-                    VStack(spacing: 4) {
-                        let tagline = L10n.tr("app.tagline", default: "AI 编程 Agent 伴侣与手机远控")
-                        Text("Tally Agent")
-                            .font(.system(size: 20, weight: .bold))
-                        Text(tagline)
-                        Text(L10n.tr("app.story", default: "Tally Light 是演播室摄像机上的直播指示灯。"))
-                            .font(.body).multilineTextAlignment(.center).frame(maxWidth: 420).padding(.vertical, 6)
-                        Text(appVersionText)
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.homeMuted)
-                    }
-
-                    Button {
-                        onReplayIntro()
-                    } label: {
-                        Label("重播开屏动画（\(appState.persisted.launchIntroStyle.displayName)）", systemImage: "play.circle")
-                    }
-                    .buttonStyle(DingPinButtonStyle(.secondary, size: .regular, palette: palette))
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 24)
-                .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.homeBorder, lineWidth: 1))
-
-                // Transparent Local Usage Telemetry Cards
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("本机运行概览")
-                        .font(.system(size: 13.5, weight: .semibold))
-
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
-                        usageCard(
-                            title: "已接入 Agent",
-                            value: "\(appState.agentHooks.statuses.values.filter { $0 == .installed }.count) 个",
-                            sub: "零轮询原生 Hook 本地监听"
-                        )
-                        usageCard(
-                            title: "活跃会话",
-                            value: "\(appState.agentHooks.sessions.count) 个",
-                            sub: "胶囊与手机端实时同步"
-                        )
-                        usageCard(
-                            title: "远控状态",
-                            value: appState.companionController?.hasConnectedMobileClient == true ? "已连接" : "待命",
-                            sub: appState.companionController?.openuuLinkBadge ?? "未启动"
-                        )
-                    }
-                }
-
-                // Updates & Telemetry Card
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 10) {
-                        Button(L10n.tr("update.about_title", default: "About & Updates")) {
-                            onDismiss()
-                            appState.openMainHome(section: .settings, settingsSection: .about)
-                        }
-                        .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
-                        Spacer()
-
-                        Text(String(format: "内存 %.1f MB · 空闲唤醒 %llu", telemetry.physicalFootprintMB, telemetry.packageIdleWakeups))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(palette.homeMuted)
-
-                        Button("复制基准报告") {
-                            telemetry = MemoryAndPowerSnapshot.sampleCurrentProcess()
-                            benchmarkFeedback = appState.copyPowerBenchmarkReport()
-                        }
-                        .buttonStyle(DingPinButtonStyle(.subtle, size: .compact, palette: palette))
-                    }
-
-                    if let benchmarkFeedback {
-                        Text(benchmarkFeedback)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.green)
-                    }
-                }
-                .padding(16)
-                .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(palette.homeBorder, lineWidth: 1))
-            }
-            .padding(24)
-        }
-        .onAppear {
-            telemetry = MemoryAndPowerSnapshot.sampleCurrentProcess()
-        }
-    }
-
-    private func usageCard(title: String, value: String, sub: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(palette.homeMuted)
-            Text(value)
-                .font(.system(size: 18, weight: .bold, design: .monospaced))
-                .foregroundStyle(palette.homeInk)
-            Text(sub)
-                .font(.system(size: 10.5))
-                .foregroundStyle(palette.homeMuted)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.homeBorder, lineWidth: 1))
     }
 }
 

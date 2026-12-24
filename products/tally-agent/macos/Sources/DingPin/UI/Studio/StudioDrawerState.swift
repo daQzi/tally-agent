@@ -18,8 +18,6 @@ public final class StudioDrawerState {
     public var activePeekEventID: UUID?
     public var previewSampleEvent: ObservationEvent?
     public var isAlertCardHovered = false
-    public var gazeOffset: CGSize = .zero
-    public var isBlinking = false
     public var hasSeededInitialAlerts = false
     public var seenAlertEventIDs: Set<UUID> = []
     public var containerLayout: CapsuleContainerLayout?

@@ -640,3 +640,7 @@
 "settings.compact.network_permissions_diag" = "네트워크, 권한 및 진단";
 "settings.compact.about" = "정보";
 "settings.compact.bound_hosts" = "%d/%d대 바인딩됨";
+"settings.compact.pause_all_alerts" = "모든 알림 일시 중지";
+"settings.compact.hotkeys_startup" = "단축키 및 시작";
+"capsule.hide" = "캡슐 숨기기";
+"win.agent_hotkeys_hint" = "단축키: Ctrl+Alt+P 작업창 열기 · Ctrl+Alt+H 캡슐 표시/숨기기 · Ctrl+Alt+Shift+P 프라이버시 화면";

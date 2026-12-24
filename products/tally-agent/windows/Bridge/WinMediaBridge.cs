@@ -121,8 +121,6 @@ public static class WinMediaBridge
     [DllImport(NativeDll, EntryPoint = "dp_win_set_topmost", CallingConvention = CallingConvention.Cdecl)]
     public static extern int dp_win_set_topmost(ulong hwndVal, int topmost);
 
-    [DllImport(NativeDll, EntryPoint = "dp_win_resize_window", CallingConvention = CallingConvention.Cdecl)]
-    public static extern int dp_win_resize_window(ulong hwndVal, int width, int height);
 
     [DllImport(NativeDll, EntryPoint = "dp_win_set_keep_awake", CallingConvention = CallingConvention.Cdecl)]
     public static extern int dp_win_set_keep_awake(int enabled);

@@ -72,7 +72,7 @@ struct PowerAndInfraTests {
 
         var state = PersistedAppState()
         state.customAliases["com.tencent.xinWeChat"] = "WeChat Work"
-        state.hasCompletedTour = true
+        state.openHomeOnLaunch = true
 
         store.scheduleSave(state)
         #expect(store.hasPendingWrite)

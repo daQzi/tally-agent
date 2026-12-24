@@ -640,3 +640,7 @@
 "settings.compact.network_permissions_diag" = "Сеть, разрешения и диагностика";
 "settings.compact.about" = "О программе";
 "settings.compact.bound_hosts" = "Привязано компьютеров: %d/%d";
+"settings.compact.pause_all_alerts" = "Приостановить все уведомления";
+"settings.compact.hotkeys_startup" = "Горячие клавиши и запуск";
+"capsule.hide" = "Скрыть капсулу";
+"win.agent_hotkeys_hint" = "Горячие клавиши: Ctrl+Alt+P Открыть панель · Ctrl+Alt+H Показать/скрыть капсулу · Ctrl+Alt+Shift+P Экран приватности";

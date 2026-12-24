@@ -2314,5 +2314,53 @@
     "fr": "%d/%d ordinateurs associés",
     "pt-BR": "%d/%d computadores vinculados",
     "ru": "Привязано компьютеров: %d/%d"
+  },
+  "settings.compact.pause_all_alerts": {
+    "en": "Pause all alerts",
+    "zh-Hans": "暂停全部提醒",
+    "zh-Hant": "暫停全部提醒",
+    "ja": "すべての通知を一時停止",
+    "ko": "모든 알림 일시 중지",
+    "de": "Alle Hinweise pausieren",
+    "es": "Pausar todos los avisos",
+    "fr": "Mettre toutes les alertes en pause",
+    "pt-BR": "Pausar todos os avisos",
+    "ru": "Приостановить все уведомления"
+  },
+  "settings.compact.hotkeys_startup": {
+    "en": "Shortcuts & startup",
+    "zh-Hans": "快捷键与启动",
+    "zh-Hant": "快捷鍵與啟動",
+    "ja": "ショートカットと起動",
+    "ko": "단축키 및 시작",
+    "de": "Kurzbefehle & Start",
+    "es": "Atajos e inicio",
+    "fr": "Raccourcis et démarrage",
+    "pt-BR": "Atalhos e inicialização",
+    "ru": "Горячие клавиши и запуск"
+  },
+  "capsule.hide": {
+    "en": "Hide capsule",
+    "zh-Hans": "隐藏胶囊",
+    "zh-Hant": "隱藏膠囊",
+    "ja": "カプセルを隠す",
+    "ko": "캡슐 숨기기",
+    "de": "Kapsel ausblenden",
+    "es": "Ocultar cápsula",
+    "fr": "Masquer la capsule",
+    "pt-BR": "Ocultar cápsula",
+    "ru": "Скрыть капсулу"
+  },
+  "win.agent_hotkeys_hint": {
+    "en": "Shortcuts: Ctrl+Alt+P Open Companion · Ctrl+Alt+H Toggle Capsule · Ctrl+Alt+Shift+P Privacy Curtain",
+    "zh-Hans": "快捷键：Ctrl+Alt+P 呼出工作台 · Ctrl+Alt+H 显示/隐藏胶囊 · Ctrl+Alt+Shift+P 切换熄屏防窥",
+    "zh-Hant": "快捷鍵：Ctrl+Alt+P 呼出工作台 · Ctrl+Alt+H 顯示/隱藏膠囊 · Ctrl+Alt+Shift+P 切換熄屏防窺",
+    "ja": "ショートカット：Ctrl+Alt+P コンパニオンを開く · Ctrl+Alt+H カプセル切替 · Ctrl+Alt+Shift+P プライバシー幕",
+    "ko": "단축키: Ctrl+Alt+P 작업창 열기 · Ctrl+Alt+H 캡슐 표시/숨기기 · Ctrl+Alt+Shift+P 프라이버시 화면",
+    "de": "Kurzbefehle: Strg+Alt+P Arbeitsbereich · Strg+Alt+H Kapsel umschalten · Strg+Alt+Umschalt+P Sichtschutz",
+    "es": "Atajos: Ctrl+Alt+P Abrir panel · Ctrl+Alt+H Mostrar/ocultar cápsula · Ctrl+Alt+Shift+P Pantalla de privacidad",
+    "fr": "Raccourcis : Ctrl+Alt+P Ouvrir l'espace · Ctrl+Alt+H Afficher/masquer la capsule · Ctrl+Alt+Maj+P Écran privé",
+    "pt-BR": "Atalhos: Ctrl+Alt+P Abrir painel · Ctrl+Alt+H Mostrar/ocultar cápsula · Ctrl+Alt+Shift+P Tela de privacidade",
+    "ru": "Горячие клавиши: Ctrl+Alt+P Открыть панель · Ctrl+Alt+H Показать/скрыть капсулу · Ctrl+Alt+Shift+P Экран приватности"
   }
 }

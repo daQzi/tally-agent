@@ -17,273 +17,236 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*" />
-        </Grid.ColumnDefinitions>
-
-        <Border x:Name="MainNavigation" Grid.RowSpan="2" Visibility="Collapsed" Background="{DynamicResource DpSidebarBrush}"
-                BorderBrush="{DynamicResource DpBorderBrush}" BorderThickness="0,0,1,0">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
-                <StackPanel Margin="14,22,12,18">
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                        <sharedctrl:PrismBrandMark Height="36" Width="36" />
-                        <TextBlock Text="Tally Agent" FontSize="20" FontWeight="Light" Margin="10,0,0,0" VerticalAlignment="Center" />
-                    </StackPanel>
-                    <TextBlock x:Name="SidebarVersionText" FontSize="12" Foreground="{DynamicResource DpMutedBrush}" />
-                    <TextBlock x:Name="SidebarHostStatusText" FontSize="12" Margin="0,3,0,24" TextWrapping="Wrap"
-                               Foreground="{DynamicResource DpMutedBrush}"
-                               Text="{Binding [common.idle], Source={x:Static svc:L10nService.Instance}}" />
-
-                    <Button x:Name="NavAgentBtn" Click="OnNavClicked" Tag="agent" Style="{StaticResource ReelSidebarButtonStyle}"
-                            Content="Agent 伴侣" />
-                    <Button x:Name="NavRemoteBtn" Click="OnNavClicked" Tag="remote"
-                            Style="{StaticResource ReelSidebarButtonStyle}"
-                            Content="{Binding [nav.remote], Source={x:Static svc:L10nService.Instance}}" />
-                    <Button x:Name="NavSettingsBtn" Click="OnNavClicked" Tag="settings"
-                            Style="{StaticResource ReelSidebarButtonStyle}"
-                            Content="{Binding [nav.settings], Source={x:Static svc:L10nService.Instance}}" />
-
-                    <Button x:Name="SidebarAccountCard" Click="OnSidebarAccountClicked" Visibility="Collapsed"
-                            Margin="0,16,0,0" Padding="10" HorizontalContentAlignment="Stretch"
-                            Style="{StaticResource FluidGhostButtonStyle}">
-                        <DockPanel>
-                            <Border DockPanel.Dock="Right" Background="{DynamicResource DpInkBrush}" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
-                                <TextBlock x:Name="SidebarAccountPlanBadge" Text="FREE" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource DpCanvasBrush}" />
-                            </Border>
-                            <TextBlock x:Name="SidebarAccountNameText" Text="Tally Cloud" FontSize="12" FontWeight="SemiBold"
-                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0" />
-                        </DockPanel>
-                    </Button>
+        <Border x:Name="TopNavigationBar" Grid.Row="0" Background="{DynamicResource DpTopbarBrush}"
+                BorderBrush="{DynamicResource DpBorderBrush}" BorderThickness="0,0,0,1">
+            <DockPanel Margin="12,8" LastChildFill="True">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                    <sharedctrl:PrismBrandMark Height="22" Width="22" />
+                    <TextBlock Text="Tally" FontSize="15" FontWeight="SemiBold" Margin="6,0,0,0" VerticalAlignment="Center" />
                 </StackPanel>
-            </ScrollViewer>
+                <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button x:Name="TopNavAgentBtn" Click="OnNavClicked" Tag="agent" Content="Agent"
+                            Style="{StaticResource FluidGhostButtonStyle}" Padding="9,4" Margin="0,0,4,0" />
+                    <Button x:Name="TopNavRemoteBtn" Click="OnNavClicked" Tag="remote"
+                            Content="{Binding [agent.compact.phone_remote], Source={x:Static svc:L10nService.Instance}}"
+                            Style="{StaticResource FluidGhostButtonStyle}" Padding="9,4" Margin="0,0,4,0" />
+                    <Button x:Name="TopNavSettingsBtn" Click="OnNavClicked" Tag="settings"
+                            Content="{Binding [settings.compact.title], Source={x:Static svc:L10nService.Instance}}"
+                            Style="{StaticResource FluidGhostButtonStyle}" Padding="9,4" />
+                </WrapPanel>
+            </DockPanel>
         </Border>
 
-        <Border Grid.Row="0" Background="{DynamicResource DpTopbarBrush}" BorderBrush="{DynamicResource DpBorderBrush}" BorderThickness="0,0,0,1">
-            <StackPanel Orientation="Horizontal" Margin="12,8" VerticalAlignment="Center">
-                <sharedctrl:PrismBrandMark Height="24" Width="24" />
-                <TextBlock Text="Tally Agent" FontSize="15" FontWeight="Medium" Margin="8,0,10,0" VerticalAlignment="Center" />
-                <Button x:Name="TopNavAgentBtn" Click="OnNavClicked" Tag="agent" Content="Agent"
-                        Style="{StaticResource FluidGhostButtonStyle}" Padding="8,4" Margin="0,0,4,0" />
-                <Button x:Name="TopNavRemoteBtn" Click="OnNavClicked" Tag="remote" Content="远控"
-                        Style="{StaticResource FluidGhostButtonStyle}" Padding="8,4" Margin="0,0,4,0" />
-                <Button x:Name="TopNavSettingsBtn" Click="OnNavClicked" Tag="settings" Content="设置"
-                        Style="{StaticResource FluidGhostButtonStyle}" Padding="8,4" />
-            </StackPanel>
-        </Border>
-
-        <Rectangle Grid.Column="0" Grid.Row="1" Fill="{DynamicResource DpSkyBrush}" IsHitTestVisible="False" />
-        <sharedctrl:BrushedGrain Grid.Column="0" Grid.Row="1" IsHitTestVisible="False" />
+        <Rectangle Grid.Row="1" Fill="{DynamicResource DpSkyBrush}" IsHitTestVisible="False" />
 
         <!-- Main Workspace Content -->
-        <Grid x:Name="MainContent" Grid.Row="1" Grid.Column="0" Margin="14">
+        <Grid x:Name="MainContent" Grid.Row="1" Margin="14">
             <!-- 1. Agent Companion Page -->
             <ScrollViewer x:Name="AgentPanel" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
-                    <DockPanel Margin="0,0,0,14">
-                        <Button DockPanel.Dock="Right" Content="自动扫描并接入本机 Agent" Click="OnAutoInstallAgentsClicked"
-                                Style="{StaticResource FluidPrimaryButtonStyle}" Padding="14,7" />
-                        <TextBlock Text="Agent 伴侣" Style="{StaticResource ReelPageTitleStyle}" />
+                    <DockPanel Margin="0,0,0,12">
+                        <Button DockPanel.Dock="Right" Content="自动扫描接入" Click="OnAutoInstallAgentsClicked"
+                                Style="{StaticResource FluidPrimaryButtonStyle}" Padding="12,6" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding [nav.agent_companion], Source={x:Static svc:L10nService.Instance}}"
+                                   Style="{StaticResource ReelPageTitleStyle}" VerticalAlignment="Center" />
                     </DockPanel>
 
                     <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
-                            BorderThickness="1" CornerRadius="14" Padding="16" Margin="0,0,0,14">
+                            BorderThickness="1" CornerRadius="14" Padding="14" Margin="0,0,0,12">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,8">
                                 <TextBlock x:Name="AgentSummaryBadgeText" DockPanel.Dock="Right" FontSize="12"
                                            Foreground="{DynamicResource DpMutedBrush}" VerticalAlignment="Center" />
-                                <TextBlock Text="实时 Coding Agent 动态" FontSize="15" FontWeight="Medium" />
+                                <TextBlock Text="实时 Coding Agent 动态" FontSize="14.5" FontWeight="Medium" />
                             </DockPanel>
                             <TextBlock x:Name="AgentEmptyHint"
                                        Text="已自动监听本机 19+ Coding Agent（Claude Code / Codex / Cursor / Gemini CLI / Antigravity 等）。任务需要确认、完成或异常时会立刻弹出提醒并支持一键跳回原窗口。"
-                                       Foreground="{DynamicResource DpMutedBrush}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,6" />
+                                       Foreground="{DynamicResource DpMutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,4" />
                             <StackPanel x:Name="AgentSessionsPanel" />
                         </StackPanel>
                     </Border>
 
                     <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
-                            BorderThickness="1" CornerRadius="14" Padding="16">
+                            BorderThickness="1" CornerRadius="14" Padding="14">
                         <StackPanel>
-                            <TextBlock Text="快捷入口" FontSize="14" FontWeight="Medium" Margin="0,0,0,6" />
+                            <TextBlock Text="快捷入口" FontSize="13.5" FontWeight="Medium" Margin="0,0,0,6" />
                             <TextBlock Text="离开电脑时可通过手机版 Tally Agent 接收实时通知、查看电脑桌面或直接发送语音回复草稿。"
                                        Foreground="{DynamicResource DpMutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10" />
                             <WrapPanel>
                                 <Button Content="打开手机远控配对" Click="OnJumpToRemoteClicked"
-                                        Style="{StaticResource FluidGhostButtonStyle}" Margin="0,0,8,0" Padding="12,6" />
-                                <Button Content="管理 19+ Agent 集成与推送" Click="OnJumpToAgentSettingsClicked"
-                                        Style="{StaticResource FluidGhostButtonStyle}" Padding="12,6" />
+                                        Style="{StaticResource FluidGhostButtonStyle}" Margin="0,0,8,6" Padding="12,6" />
+                                <Button Content="管理 Agent 集成与推送" Click="OnJumpToAgentSettingsClicked"
+                                        Style="{StaticResource FluidGhostButtonStyle}" Margin="0,0,0,6" Padding="12,6" />
                             </WrapPanel>
                         </StackPanel>
                     </Border>
                 </StackPanel>
             </ScrollViewer>
 
-            <!-- 2. Mobile Remote Page -->
+            <!-- 2. Mobile Remote Page (compact vertical layout for 400px companion width) -->
             <ScrollViewer x:Name="RemotePanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                     <TextBlock Text="{Binding [settings.remote.panel_title], Source={x:Static svc:L10nService.Instance}}"
-                               Style="{StaticResource ReelPageTitleStyle}" Margin="0,0,0,14" />
+                               Style="{StaticResource ReelPageTitleStyle}" Margin="0,0,0,12" />
 
-                    <DockPanel x:Name="AccessPausedPanel" Visibility="Collapsed" Margin="0,0,0,14">
+                    <DockPanel x:Name="AccessPausedPanel" Visibility="Collapsed" Margin="0,0,0,12">
                         <Button DockPanel.Dock="Right" Content="{Binding [remote.access.resume], Source={x:Static svc:L10nService.Instance}}"
-                                Click="OnResumeRemoteAccess" Padding="14,8" Margin="12,0,0,0" />
+                                Click="OnResumeRemoteAccess" Padding="12,6" Margin="10,0,0,0" />
                         <TextBlock Text="{Binding [remote.access.paused], Source={x:Static svc:L10nService.Instance}}"
                                    TextWrapping="Wrap" VerticalAlignment="Center" />
                     </DockPanel>
 
                     <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
-                            BorderThickness="1" CornerRadius="14" Padding="18" Margin="0,0,0,14">
+                            BorderThickness="1" CornerRadius="14" Padding="16" Margin="0,0,0,12">
                         <StackPanel>
-                            <Rectangle Height="7" Margin="-8,-18,-8,15" IsHitTestVisible="False">
+                            <Rectangle Height="6" Margin="-6,-16,-6,14" IsHitTestVisible="False">
                                 <Rectangle.Fill>
-                                    <DrawingBrush Viewport="0,0,56,7" ViewportUnits="Absolute" Viewbox="0,0,56,7" ViewboxUnits="Absolute" TileMode="Tile">
+                                    <DrawingBrush Viewport="0,0,56,6" ViewportUnits="Absolute" Viewbox="0,0,56,6" ViewboxUnits="Absolute" TileMode="Tile">
                                         <DrawingBrush.Drawing>
                                             <DrawingGroup>
-                                                <GeometryDrawing Brush="{DynamicResource DpAccentBrush}" Geometry="M0,7 L7,0 H21 L14,7 Z" />
-                                                <GeometryDrawing Brush="{DynamicResource DpLiveVermilionBrush}" Geometry="M28,7 L35,0 H49 L42,7 Z" />
+                                                <GeometryDrawing Brush="{DynamicResource DpAccentBrush}" Geometry="M0,6 L6,0 H20 L14,6 Z" />
+                                                <GeometryDrawing Brush="{DynamicResource DpLiveVermilionBrush}" Geometry="M28,6 L34,0 H48 L42,6 Z" />
                                             </DrawingGroup>
                                         </DrawingBrush.Drawing>
                                     </DrawingBrush>
                                 </Rectangle.Fill>
                             </Rectangle>
-                            <TextBlock Text="{Binding [connection.pairing], Source={x:Static svc:L10nService.Instance}}"
-                                       FontSize="15" FontWeight="Medium" Margin="0,0,0,12" />
-                            <CheckBox x:Name="DingPinNetworkCheck" Style="{StaticResource FluidToggleSwitchStyle}"
-                                      Content="{Binding [connection.dingpin], Source={x:Static svc:L10nService.Instance}}"
-                                      Checked="OnConnectionModesChanged" Unchecked="OnConnectionModesChanged" />
-                            <TextBlock Text="{Binding [connection.with_code], Source={x:Static svc:L10nService.Instance}}"
-                                       Foreground="{DynamicResource DpMutedBrush}" Margin="0,3,0,12" />
-                            <CheckBox x:Name="TailscaleCheck" Content="Tailscale" Style="{StaticResource FluidToggleSwitchStyle}"
-                                      Checked="OnConnectionModesChanged" Unchecked="OnConnectionModesChanged" />
-                            <TextBlock x:Name="TailscaleAddressText" Foreground="{DynamicResource DpMutedBrush}"
-                                       Margin="0,3,0,0" />
-                        </StackPanel>
-                    </Border>
 
-                    <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
-                            BorderThickness="1" CornerRadius="14" Padding="18" Margin="0,0,0,14">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="150" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-
-                            <StackPanel Grid.Column="0" HorizontalAlignment="Center">
-                                <Border x:Name="PairingQrFrame" Background="White" CornerRadius="10" Padding="8" Width="130" Height="130">
+                            <StackPanel HorizontalAlignment="Center" Margin="0,0,0,12">
+                                <Border x:Name="PairingQrFrame" Background="White" CornerRadius="10" Padding="8" Width="152" Height="152">
                                     <Image x:Name="PairingQrImage" Stretch="Uniform" />
                                 </Border>
                                 <TextBlock x:Name="QrHintLabel" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}"
-                                           TextAlignment="Center" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                           TextAlignment="Center" TextWrapping="Wrap" MaxWidth="310" Margin="0,8,0,0" />
                             </StackPanel>
 
-                            <StackPanel Grid.Column="1" Margin="12,0,0,0">
-                                <TextBlock Text="{Binding [settings.remote.device_code], Source={x:Static svc:L10nService.Instance}}"
-                                           FontSize="12" Foreground="{DynamicResource DpMutedBrush}" />
-                                <StackPanel Orientation="Horizontal" Margin="0,4,0,12">
-                                    <TextBlock x:Name="DeviceCodeText" Text="—" FontSize="18" FontFamily="Consolas"
-                                               FontWeight="Medium" Foreground="{DynamicResource DpInkBrush}" VerticalAlignment="Center" />
-                                    <Button Content="{Binding [settings.remote.copy_pair_code], Source={x:Static svc:L10nService.Instance}}"
-                                            Style="{StaticResource FluidGhostButtonStyle}"
-                                            Click="OnCopyDeviceCodeClicked" Margin="14,0,0,0" Padding="10,4" />
-                                </StackPanel>
+                            <Border Height="1" Background="{DynamicResource DpBorderBrush}" Margin="0,0,0,12" />
 
-                                <TextBlock Text="{Binding [settings.remote.access_pin], Source={x:Static svc:L10nService.Instance}}"
-                                           FontSize="12" Foreground="{DynamicResource DpMutedBrush}" />
-                                <StackPanel Orientation="Horizontal" Margin="0,4,0,14">
-                                    <TextBlock x:Name="AccessPinText" Text="------" FontSize="22" FontFamily="Consolas"
-                                               FontWeight="Medium" Foreground="{DynamicResource DpAccentBrush}" VerticalAlignment="Center" />
-                                    <Button Content="{Binding [settings.remote.rotate_pin], Source={x:Static svc:L10nService.Instance}}"
-                                            Style="{StaticResource FluidGhostButtonStyle}"
-                                            Click="OnRotatePinClicked" Margin="14,0,0,0" Padding="10,4" />
-                                </StackPanel>
+                            <TextBlock Text="{Binding [settings.remote.device_code], Source={x:Static svc:L10nService.Instance}}"
+                                       FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}" />
+                            <DockPanel Margin="0,2,0,10">
+                                <Button DockPanel.Dock="Right"
+                                        Content="{Binding [settings.remote.copy_pair_code], Source={x:Static svc:L10nService.Instance}}"
+                                        Style="{StaticResource FluidGhostButtonStyle}"
+                                        Click="OnCopyDeviceCodeClicked" Padding="10,4" />
+                                <TextBlock x:Name="DeviceCodeText" Text="—" FontSize="18" FontFamily="Consolas"
+                                           FontWeight="Medium" Foreground="{DynamicResource DpInkBrush}" VerticalAlignment="Center" />
+                            </DockPanel>
 
-                                <CheckBox x:Name="AllowRemoteControlCheck"
-                                          Style="{StaticResource FluidToggleSwitchStyle}"
-                                          Content="{Binding [settings.remote.allow_control], Source={x:Static svc:L10nService.Instance}}"
-                                          Margin="0,0,0,8"
-                                          Checked="OnRemoteToggleChanged" Unchecked="OnRemoteToggleChanged" />
-                                <CheckBox x:Name="KeepAwakeCheck"
-                                          Style="{StaticResource FluidToggleSwitchStyle}"
-                                          Content="{Binding [settings.remote.keep_awake], Source={x:Static svc:L10nService.Instance}}"
-                                          Margin="0,0,0,12"
-                                          Checked="OnKeepAwakeChanged" Unchecked="OnKeepAwakeChanged" />
+                            <TextBlock Text="{Binding [settings.remote.access_pin], Source={x:Static svc:L10nService.Instance}}"
+                                       FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}" />
+                            <DockPanel Margin="0,2,0,12">
+                                <Button DockPanel.Dock="Right"
+                                        Content="{Binding [settings.remote.rotate_pin], Source={x:Static svc:L10nService.Instance}}"
+                                        Style="{StaticResource FluidGhostButtonStyle}"
+                                        Click="OnRotatePinClicked" Padding="10,4" />
+                                <TextBlock x:Name="AccessPinText" Text="------" FontSize="20" FontFamily="Consolas"
+                                           FontWeight="Medium" Foreground="{DynamicResource DpAccentBrush}" VerticalAlignment="Center" />
+                            </DockPanel>
 
+                            <TextBlock x:Name="RemoteHostStatusText" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}"
+                                       TextWrapping="Wrap" Margin="0,0,0,12" />
+
+                            <WrapPanel>
                                 <Button x:Name="PrivacyCurtainBtn"
                                         Content="{Binding [settings.remote.privacy_btn], Source={x:Static svc:L10nService.Instance}}"
                                         Style="{StaticResource FluidGhostButtonStyle}"
                                         Click="OnTogglePrivacyClicked"
-                                        Padding="14,8" HorizontalAlignment="Left" />
-                            </StackPanel>
-                        </Grid>
+                                        Padding="12,6" Margin="0,0,8,6" />
+                                <Button Content="{Binding [settings.compact.network_permissions_diag], Source={x:Static svc:L10nService.Instance}}"
+                                        Style="{StaticResource FluidGhostButtonStyle}"
+                                        Click="OnJumpToNetworkSettingsClicked"
+                                        Padding="12,6" Margin="0,0,0,6" />
+                            </WrapPanel>
+                        </StackPanel>
                     </Border>
-
-                    <ctrl:LinkDiagnosticsCard x:Name="LinkDiagnosticsPanel" />
                 </StackPanel>
             </ScrollViewer>
 
-            <!-- 3. Settings Page (4 clean tabs) -->
+            <!-- 3. Settings Page (Unified single-column layout: common outside, secondary inside single-level Expanders) -->
             <ScrollViewer x:Name="SettingsPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
-                    <TextBlock Text="{Binding [settings.title], Source={x:Static svc:L10nService.Instance}}"
-                               Style="{StaticResource ReelPageTitleStyle}" Margin="0,0,0,14" />
+                    <TextBlock Text="{Binding [settings.compact.title], Source={x:Static svc:L10nService.Instance}}"
+                               Style="{StaticResource ReelPageTitleStyle}" Margin="0,0,0,12" />
 
-                    <TabControl x:Name="SettingsTabs" Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}">
-                        <!-- Tab 0: Tally Cloud Account & Pro Redeem -->
-                        <TabItem x:Name="AccountSettingsTab" Header="账号与会员" Visibility="Collapsed">
-                            <StackPanel Margin="16">
-                                <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,14">
-                                    <StackPanel>
-                                        <DockPanel Margin="0,0,0,6">
-                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                                <Button Content="刷新权益" Click="OnRefreshCloudAccountClicked" Style="{StaticResource FluidGhostButtonStyle}" Margin="0,0,6,0" />
-                                                <Button Content="退出登录" Click="OnLogoutCloudAccountClicked" Style="{StaticResource FluidGhostButtonStyle}" />
-                                            </StackPanel>
-                                            <TextBlock x:Name="AccountProfileTitle" Text="Tally Cloud" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                        </DockPanel>
-                                        <TextBlock x:Name="AccountProfileSubtitle" FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,10" />
-                                        <TextBlock x:Name="AccountQuotaSummaryText" FontSize="12.5" LineHeight="20" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                </Border>
+                    <!-- Cloud Account Card (collapsed when cloud disabled) -->
+                    <Border x:Name="AccountSettingsCard" Visibility="Collapsed"
+                            Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
+                            BorderThickness="1" CornerRadius="12" Padding="14" Margin="0,0,0,10">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,4">
+                                <TextBlock x:Name="AccountHostQuotaBadge" DockPanel.Dock="Right" FontSize="11.5"
+                                           Foreground="{DynamicResource DpMutedBrush}" VerticalAlignment="Center" />
+                                <TextBlock x:Name="AccountProfileTitle" Text="Tally Cloud" FontSize="14" FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            </DockPanel>
+                            <TextBlock x:Name="AccountProfileSubtitle" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}"
+                                       TextTrimming="CharacterEllipsis" Margin="0,0,0,8" />
 
-                                <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,14">
-                                    <StackPanel>
-                                        <TextBlock Text="卡密兑换 Pro 会员" FontSize="14" FontWeight="SemiBold" />
-                                        <TextBlock Text="兑换后本机与 iOS / Android 同账号秒级同步 Pro 权益（多台电脑绑定 + 托管高速中继），无需重启。"
-                                                   FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,3,0,10" />
-                                        <DockPanel>
-                                            <Button DockPanel.Dock="Right" Content="立即兑换" Click="OnRedeemCodeClicked"
-                                                    Style="{StaticResource FluidPrimaryButtonStyle}" Margin="8,0,0,0" Padding="14,6" />
-                                            <TextBox x:Name="RedeemCodeBox" Padding="8,6" FontFamily="Consolas" ToolTip="输入卡密，如 TALLY-PRO-XXXX-XXXX-XXXX-XXXX-XXXX" />
-                                        </DockPanel>
-                                        <TextBlock x:Name="RedeemStatusText" FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,6,0,0" TextWrapping="Wrap" />
-                                        <TextBlock x:Name="AccountRedeemHistoryText" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}" Margin="0,6,0,0" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                </Border>
+                            <Expander x:Name="AccountDetailsExpander" Header="账号、会员与已同步设备" IsExpanded="False">
+                                <StackPanel Margin="0,8,0,0">
+                                    <TextBlock x:Name="AccountQuotaSummaryText" FontSize="12" LineHeight="19"
+                                               TextWrapping="Wrap" Margin="0,0,0,10" />
+                                    <WrapPanel Margin="0,0,0,10">
+                                        <Button Content="刷新权益" Click="OnRefreshCloudAccountClicked"
+                                                Style="{StaticResource FluidGhostButtonStyle}" Margin="0,0,8,4" Padding="10,4" />
+                                        <Button Content="退出登录" Click="OnLogoutCloudAccountClicked"
+                                                Style="{StaticResource FluidGhostButtonStyle}" Margin="0,0,0,4" Padding="10,4" />
+                                    </WrapPanel>
 
-                                <TextBlock Text="同账号已同步设备" FontWeight="Medium" Margin="0,4,0,4" />
-                                <TextBlock x:Name="AccountDevicesText" FontSize="12" Foreground="{DynamicResource DpMutedBrush}" TextWrapping="Wrap" />
-                            </StackPanel>
-                        </TabItem>
+                                    <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="8" Padding="10" Margin="0,0,0,10">
+                                        <StackPanel>
+                                            <TextBlock Text="卡密兑换 Pro 会员" FontSize="12.5" FontWeight="SemiBold" />
+                                            <TextBlock Text="兑换后四端同账号秒级同步 Pro 权益，无需重启。"
+                                                       FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}"
+                                                       TextWrapping="Wrap" Margin="0,2,0,8" />
+                                            <DockPanel>
+                                                <Button DockPanel.Dock="Right" Content="立即兑换" Click="OnRedeemCodeClicked"
+                                                        Style="{StaticResource FluidPrimaryButtonStyle}" Margin="8,0,0,0" Padding="10,5" />
+                                                <TextBox x:Name="RedeemCodeBox" Padding="6,5" FontFamily="Consolas"
+                                                         ToolTip="输入卡密，如 TALLY-PRO-XXXX-XXXX-XXXX-XXXX-XXXX" />
+                                            </DockPanel>
+                                            <TextBlock x:Name="RedeemStatusText" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}"
+                                                       Margin="0,6,0,0" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="AccountRedeemHistoryText" FontSize="11" Foreground="{DynamicResource DpMutedBrush}"
+                                                       Margin="0,4,0,0" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </Border>
 
-                        <!-- Tab 1: General -->
-                        <TabItem Header="{Binding [settings.section.general], Source={x:Static svc:L10nService.Instance}}">
-                            <StackPanel Margin="16">
-                                <TextBlock Text="{Binding [theme.title], Source={x:Static svc:L10nService.Instance}}"
-                                           FontWeight="Medium" Foreground="{DynamicResource DpInkBrush}" />
-                                <TextBlock Text="{Binding [theme.subtitle], Source={x:Static svc:L10nService.Instance}}"
-                                           FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,2,0,6" />
-                                <ComboBox x:Name="AppearanceCombo" Width="200" HorizontalAlignment="Left"
-                                          SelectionChanged="OnAppearanceSelectionChanged" Margin="0,0,0,16">
+                                    <TextBlock Text="同账号已同步设备" FontSize="12" FontWeight="Medium" Margin="0,0,0,4" />
+                                    <TextBlock x:Name="AccountDevicesText" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Group 1: Basics (Common outside + Shortcuts & Startup inside Expander) -->
+                    <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
+                            BorderThickness="1" CornerRadius="12" Padding="14" Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="{Binding [settings.compact.basic], Source={x:Static svc:L10nService.Instance}}"
+                                       FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,10" />
+
+                            <CheckBox x:Name="LaunchAtLoginCheck"
+                                      Style="{StaticResource FluidToggleSwitchStyle}"
+                                      Content="{Binding [settings.general.launch_login], Source={x:Static svc:L10nService.Instance}}"
+                                      Margin="0,0,0,10"
+                                      Checked="OnLaunchLoginChanged" Unchecked="OnLaunchLoginChanged" />
+
+                            <DockPanel Margin="0,0,0,10">
+                                <ComboBox x:Name="AppearanceCombo" DockPanel.Dock="Right" Width="136"
+                                          SelectionChanged="OnAppearanceSelectionChanged">
                                     <ComboBoxItem Tag="system" Content="{Binding [theme.system], Source={x:Static svc:L10nService.Instance}}" />
                                     <ComboBoxItem Tag="light" Content="{Binding [theme.light], Source={x:Static svc:L10nService.Instance}}" />
                                     <ComboBoxItem Tag="dark" Content="{Binding [theme.dark], Source={x:Static svc:L10nService.Instance}}" />
                                 </ComboBox>
+                                <TextBlock Text="{Binding [theme.title], Source={x:Static svc:L10nService.Instance}}"
+                                           VerticalAlignment="Center" Margin="0,0,8,0" />
+                            </DockPanel>
 
-                                <TextBlock Text="{Binding [lang.title], Source={x:Static svc:L10nService.Instance}}"
-                                           FontWeight="Medium" Foreground="{DynamicResource DpInkBrush}" />
-                                <TextBlock Text="{Binding [lang.subtitle], Source={x:Static svc:L10nService.Instance}}"
-                                           FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,2,0,6" />
-                                <ComboBox x:Name="LanguageCombo" Width="200" HorizontalAlignment="Left"
-                                          SelectionChanged="OnLanguageSelectionChanged" Margin="0,0,0,16">
+                            <DockPanel Margin="0,0,0,10">
+                                <ComboBox x:Name="LanguageCombo" DockPanel.Dock="Right" Width="136"
+                                          SelectionChanged="OnLanguageSelectionChanged">
                                     <ComboBoxItem Tag="system" Content="{Binding [lang.system], Source={x:Static svc:L10nService.Instance}}" />
                                     <ComboBoxItem Tag="zh-Hans" Content="简体中文" />
                                     <ComboBoxItem Tag="en" Content="English" />
@@ -296,257 +259,347 @@
                                     <ComboBoxItem Tag="pt-BR" Content="Português (Brasil)" />
                                     <ComboBoxItem Tag="ru" Content="Русский" />
                                 </ComboBox>
+                                <TextBlock Text="{Binding [lang.title], Source={x:Static svc:L10nService.Instance}}"
+                                           VerticalAlignment="Center" Margin="0,0,8,0" />
+                            </DockPanel>
 
-                                <CheckBox x:Name="LaunchAtLoginCheck"
-                                          Style="{StaticResource FluidToggleSwitchStyle}"
-                                          Content="{Binding [settings.general.launch_login], Source={x:Static svc:L10nService.Instance}}"
-                                          Margin="0,0,0,10"
-                                          Checked="OnLaunchLoginChanged" Unchecked="OnLaunchLoginChanged" />
+                            <Expander x:Name="ShortcutsStartupExpander"
+                                      Header="{Binding [settings.compact.hotkeys_startup], Source={x:Static svc:L10nService.Instance}}"
+                                      IsExpanded="False">
+                                <StackPanel Margin="0,8,0,0">
+                                    <CheckBox x:Name="OpenHomeOnLaunchCheck"
+                                              Style="{StaticResource FluidToggleSwitchStyle}"
+                                              Content="{Binding [settings.compact.open_home_on_launch], Source={x:Static svc:L10nService.Instance}}"
+                                              Margin="0,0,0,8"
+                                              Checked="OnOpenHomeOnLaunchChanged" Unchecked="OnOpenHomeOnLaunchChanged" />
+                                    <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="8" Padding="10">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding [win.capture_mode], Source={x:Static svc:L10nService.Instance}}"
+                                                       Foreground="{DynamicResource DpInkBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                            <TextBlock Text="{Binding [win.agent_hotkeys_hint], Source={x:Static svc:L10nService.Instance}}"
+                                                       Foreground="{DynamicResource DpMutedBrush}" FontSize="11.5" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </Border>
 
-                                <CheckBox x:Name="AutoStartRemoteHostCheck"
-                                          Style="{StaticResource FluidToggleSwitchStyle}"
-                                          Content="{Binding [settings.general.auto_start_host], Source={x:Static svc:L10nService.Instance}}"
-                                          ToolTip="{Binding [settings.general.auto_start_host_sub], Source={x:Static svc:L10nService.Instance}}"
-                                          Margin="0,0,0,12"
-                                          Checked="OnAutoStartRemoteHostChanged" Unchecked="OnAutoStartRemoteHostChanged" />
+                    <!-- Group 2: Capsule & Alerts (Common outside + Alerts, Tools & External Push inside Expander) -->
+                    <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
+                            BorderThickness="1" CornerRadius="12" Padding="14" Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="{Binding [settings.compact.capsule_alerts], Source={x:Static svc:L10nService.Instance}}"
+                                       FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,10" />
 
-                                <CheckBox x:Name="CapsuleVisibleCheck"
-                                          Style="{StaticResource FluidToggleSwitchStyle}"
-                                          Content="显示桌面胶囊"
-                                          Margin="0,0,0,10"
-                                          Checked="OnCapsuleVisibleChanged" Unchecked="OnCapsuleVisibleChanged" />
+                            <CheckBox x:Name="CapsuleVisibleCheck"
+                                      Style="{StaticResource FluidToggleSwitchStyle}"
+                                      Content="{Binding [settings.compact.show_capsule], Source={x:Static svc:L10nService.Instance}}"
+                                      Margin="0,0,0,10"
+                                      Checked="OnCapsuleVisibleChanged" Unchecked="OnCapsuleVisibleChanged" />
 
-                                <CheckBox x:Name="HideInScreenShareCheck"
-                                          Style="{StaticResource FluidToggleSwitchStyle}"
-                                          Content="共享屏幕时隐身"
-                                          Margin="0,0,0,12"
-                                          Checked="OnHideInScreenShareChanged" Unchecked="OnHideInScreenShareChanged" />
+                            <CheckBox x:Name="HideInScreenShareCheck"
+                                      Style="{StaticResource FluidToggleSwitchStyle}"
+                                      Content="{Binding [settings.general.stealth], Source={x:Static svc:L10nService.Instance}}"
+                                      Margin="0,0,0,10"
+                                      Checked="OnHideInScreenShareChanged" Unchecked="OnHideInScreenShareChanged" />
 
-                                <!-- Windows SYSTEM Background Service Card -->
-                                <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,12">
-                                    <StackPanel>
-                                        <DockPanel LastChildFill="False" Margin="0,0,0,6">
-                                            <TextBlock DockPanel.Dock="Left"
-                                                       Text="{Binding [settings.service.title], Source={x:Static svc:L10nService.Instance}}"
-                                                       FontWeight="Medium" VerticalAlignment="Center" />
-                                            <TextBlock x:Name="ServiceStatusBadgeText"
-                                                       DockPanel.Dock="Right"
-                                                       FontSize="11.5"
-                                                       Foreground="{DynamicResource DpAccentBrush}"
-                                                       VerticalAlignment="Center" />
-                                        </DockPanel>
-                                        <TextBlock Text="{Binding [settings.service.desc], Source={x:Static svc:L10nService.Instance}}"
-                                                   Foreground="{DynamicResource DpMutedBrush}"
-                                                   FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10" />
-                                        <WrapPanel>
-                                            <Button x:Name="InstallServiceBtn"
-                                                    Style="{StaticResource FluidGhostButtonStyle}"
-                                                    Content="{Binding [settings.service.install], Source={x:Static svc:L10nService.Instance}}"
-                                                    Click="OnInstallServiceClicked"
-                                                    Padding="12,5" Margin="0,0,8,4" />
-                                            <Button x:Name="RestartServiceBtn"
-                                                    Style="{StaticResource FluidGhostButtonStyle}"
-                                                    Content="{Binding [settings.service.restart], Source={x:Static svc:L10nService.Instance}}"
-                                                    Click="OnRestartServiceClicked"
-                                                    Padding="12,5" Margin="0,0,8,4" />
-                                            <Button x:Name="UninstallServiceBtn"
-                                                    Style="{StaticResource FluidGhostButtonStyle}"
-                                                    Content="{Binding [settings.service.uninstall], Source={x:Static svc:L10nService.Instance}}"
-                                                    Click="OnUninstallServiceClicked"
-                                                    Padding="12,5" Margin="0,0,8,4" />
-                                        </WrapPanel>
-                                        <TextBlock x:Name="ServiceLogLabel"
-                                                   Foreground="{DynamicResource DpMutedBrush}"
-                                                   FontSize="11.5" TextWrapping="Wrap" Margin="0,6,0,0" />
-                                    </StackPanel>
-                                </Border>
+                            <CheckBox x:Name="CapsuleAutoTuckCheck"
+                                      Style="{StaticResource FluidToggleSwitchStyle}"
+                                      Content="{Binding [settings.compact.auto_tuck], Source={x:Static svc:L10nService.Instance}}"
+                                      Margin="0,0,0,10"
+                                      Checked="OnCapsuleAutoTuckChanged" Unchecked="OnCapsuleAutoTuckChanged" />
 
-                                <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="12">
-                                    <StackPanel>
-                                        <TextBlock Text="{Binding [win.capture_mode], Source={x:Static svc:L10nService.Instance}}"
-                                                   Foreground="{DynamicResource DpInkBrush}" FontSize="12" Margin="0,0,0,4" />
-                                        <TextBlock Text="快捷键：Ctrl+Alt+P 呼出 Tally Agent 工作台 · Ctrl+Alt+Shift+P 切换黑屏隐私幕布"
-                                                   Foreground="{DynamicResource DpMutedBrush}" FontSize="12" />
-                                    </StackPanel>
-                                </Border>
-                            </StackPanel>
-                        </TabItem>
+                            <CheckBox x:Name="PauseAllWatchAlertsCheck"
+                                      Style="{StaticResource FluidToggleSwitchStyle}"
+                                      Content="{Binding [settings.compact.pause_all_alerts], Source={x:Static svc:L10nService.Instance}}"
+                                      Margin="0,0,0,10"
+                                      Checked="OnWatchPrivacySettingsChanged" Unchecked="OnWatchPrivacySettingsChanged" />
 
-                        <!-- Tab 2: Agent Hooks & External Push -->
-                        <TabItem x:Name="AgentSettingsTab" Header="Agent 与推送">
-                            <StackPanel Margin="16">
-                                <CheckBox x:Name="HideNotificationDetailsCheck"
-                                          Style="{StaticResource FluidToggleSwitchStyle}"
-                                          Content="通知隐藏具体内容（隐私模式）"
-                                          Margin="0,0,0,8"
-                                          Checked="OnWatchPrivacySettingsChanged" Unchecked="OnWatchPrivacySettingsChanged" />
+                            <Expander x:Name="AgentHooksExpander"
+                                      Header="{Binding [settings.compact.alerts_tools_push], Source={x:Static svc:L10nService.Instance}}"
+                                      IsExpanded="False"
+                                      Expanded="OnAgentHooksExpanded">
+                                <StackPanel Margin="0,10,0,0">
+                                    <CheckBox x:Name="HideNotificationDetailsCheck"
+                                              Style="{StaticResource FluidToggleSwitchStyle}"
+                                              Content="通知隐藏具体内容（隐私模式）"
+                                              Margin="0,0,0,8"
+                                              Checked="OnWatchPrivacySettingsChanged" Unchecked="OnWatchPrivacySettingsChanged" />
 
-                                <CheckBox x:Name="PauseAllWatchAlertsCheck"
-                                          Style="{StaticResource FluidToggleSwitchStyle}"
-                                          Content="暂停全部 Agent 提醒与推送"
-                                          Margin="0,0,0,16"
-                                          Checked="OnWatchPrivacySettingsChanged" Unchecked="OnWatchPrivacySettingsChanged" />
+                                    <CheckBox x:Name="AgentAutoInstallCheck"
+                                              Style="{StaticResource FluidToggleSwitchStyle}"
+                                              Content="启动时自动接入本机 Agent（跳过手动卸载）"
+                                              Margin="0,0,0,8"
+                                              Checked="OnAgentHookSettingChanged" Unchecked="OnAgentHookSettingChanged" />
 
-                                <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,14">
-                                    <StackPanel>
-                                        <TextBlock Text="Agent 原生集成" FontWeight="SemiBold" Foreground="{DynamicResource DpInkBrush}" />
-                                        <TextBlock Text="已接入的 Coding Agent 在阻塞审批、单轮完成或异常时即自动提醒。"
-                                                   FontSize="12" Foreground="{DynamicResource DpMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,10" />
-                                        <CheckBox x:Name="AgentAutoInstallCheck"
-                                                  Style="{StaticResource FluidToggleSwitchStyle}"
-                                                  Content="启动时自动接入本机 Agent（跳过手动卸载的集成）"
-                                                  Margin="0,0,0,8"
-                                                  Checked="OnAgentHookSettingChanged" Unchecked="OnAgentHookSettingChanged" />
-                                        <CheckBox x:Name="NotifyOnCompletionCheck"
-                                                  Style="{StaticResource FluidToggleSwitchStyle}"
-                                                  Content="单轮任务完成时提醒并推送（Stop / AfterAgent / session.idle）"
-                                                  Margin="0,0,0,10"
-                                                  Checked="OnAgentHookSettingChanged" Unchecked="OnAgentHookSettingChanged" />
-                                        <Expander Header="工具接入详情（19 个工具）" IsExpanded="False" Margin="0,6,0,0">
-                                            <StackPanel>
-                                                <StackPanel x:Name="AgentHookRowsPanel" />
-                                                <WrapPanel Margin="0,8,0,0">
-                                                    <Button Content="复制通用 CLI 命令" Style="{StaticResource FluidGhostButtonStyle}" Click="OnCopyCustomHookCommand" Margin="0,0,8,0" />
-                                                    <TextBlock x:Name="AgentHookStatusLabel" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}" VerticalAlignment="Center" />
+                                    <CheckBox x:Name="NotifyOnCompletionCheck"
+                                              Style="{StaticResource FluidToggleSwitchStyle}"
+                                              Content="单轮任务完成时提醒并推送"
+                                              Margin="0,0,0,12"
+                                              Checked="OnAgentHookSettingChanged" Unchecked="OnAgentHookSettingChanged" />
+
+                                    <!-- 19 Native Coding Agent Integrations -->
+                                    <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="8" Padding="10" Margin="0,0,0,10">
+                                        <StackPanel>
+                                            <TextBlock Text="本机 Coding Agent 集成（19 个工具）" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6" />
+                                            <StackPanel x:Name="AgentHookRowsPanel" />
+                                            <WrapPanel Margin="0,8,0,0">
+                                                <Button Content="复制通用 CLI 命令" Style="{StaticResource FluidGhostButtonStyle}"
+                                                        Click="OnCopyCustomHookCommand" Margin="0,0,8,4" Padding="10,4" />
+                                                <TextBlock x:Name="AgentHookStatusLabel" FontSize="11.5"
+                                                           Foreground="{DynamicResource DpMutedBrush}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- External Push / Webhook (single provider dropdown; selecting a channel enables it) -->
+                                    <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="8" Padding="10">
+                                        <StackPanel>
+                                            <TextBlock Text="在场感知与外部推送 (Webhook)" FontSize="12.5" FontWeight="SemiBold" />
+                                            <TextBlock Text="离开电脑、锁屏或连手机后自动升级推送；选择渠道并填写地址即生效。"
+                                                       FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}"
+                                                       TextWrapping="Wrap" Margin="0,2,0,8" />
+
+                                            <DockPanel Margin="0,0,0,8">
+                                                <ComboBox x:Name="PresenceAwayCombo" DockPanel.Dock="Right" Width="110"
+                                                          SelectionChanged="OnAgentHookSettingChanged">
+                                                    <ComboBoxItem Tag="15" Content="15 秒" />
+                                                    <ComboBoxItem Tag="30" Content="30 秒" />
+                                                    <ComboBoxItem Tag="45" Content="45 秒" />
+                                                    <ComboBoxItem Tag="60" Content="60 秒" />
+                                                    <ComboBoxItem Tag="120" Content="120 秒" />
+                                                </ComboBox>
+                                                <TextBlock Text="离席判定时长" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            </DockPanel>
+
+                                            <DockPanel Margin="0,0,0,8">
+                                                <ComboBox x:Name="WebhookProviderCombo" DockPanel.Dock="Right" Width="156"
+                                                          SelectionChanged="OnWebhookConfigChanged">
+                                                    <ComboBoxItem Tag="disabled" Content="不启用" />
+                                                    <ComboBoxItem Tag="bark" Content="Bark (iOS)" />
+                                                    <ComboBoxItem Tag="feishu" Content="飞书机器人" />
+                                                    <ComboBoxItem Tag="wecom" Content="企业微信机器人" />
+                                                    <ComboBoxItem Tag="telegram" Content="Telegram 机器人" />
+                                                    <ComboBoxItem Tag="ntfy" Content="ntfy 推送" />
+                                                    <ComboBoxItem Tag="generic" Content="通用 JSON Webhook" />
+                                                </ComboBox>
+                                                <TextBlock Text="推送渠道" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            </DockPanel>
+
+                                            <StackPanel x:Name="WebhookDetailsPanel" Visibility="Collapsed">
+                                                <TextBlock Text="URL" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,3" />
+                                                <TextBox x:Name="WebhookUrlBox" Padding="6,5" Margin="0,0,0,8"
+                                                         ToolTip="https://..." TextChanged="OnWebhookTextChanged" />
+
+                                                <StackPanel x:Name="WebhookChatIdRow" Visibility="Collapsed" Margin="0,0,0,8">
+                                                    <TextBlock Text="Telegram Chat ID" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,3" />
+                                                    <TextBox x:Name="WebhookChatIdBox" Padding="6,5"
+                                                             ToolTip="仅 Telegram 需要填写" TextChanged="OnWebhookTextChanged" />
+                                                </StackPanel>
+
+                                                <DockPanel Margin="0,0,0,8">
+                                                    <ComboBox x:Name="ExternalLinkModeCombo" DockPanel.Dock="Right" Width="156"
+                                                              SelectionChanged="OnAgentHookSettingChanged">
+                                                        <ComboBoxItem Tag="appScheme" Content="Tally App 链接" />
+                                                        <ComboBoxItem Tag="disabled" Content="不附带" />
+                                                    </ComboBox>
+                                                    <TextBlock Text="远控链接" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                </DockPanel>
+
+                                                <CheckBox x:Name="AlwaysExternalPushCheck"
+                                                          Style="{StaticResource FluidToggleSwitchStyle}"
+                                                          Content="在电脑前看其他窗口时也发外部推送"
+                                                          Margin="0,0,0,8"
+                                                          Checked="OnAgentHookSettingChanged" Unchecked="OnAgentHookSettingChanged" />
+
+                                                <WrapPanel>
+                                                    <Button Content="发送测试推送" Style="{StaticResource FluidGhostButtonStyle}"
+                                                            Click="OnTestWebhookClicked" Margin="0,0,8,4" Padding="10,4" />
+                                                    <TextBlock x:Name="WebhookTestStatusLabel" FontSize="11.5"
+                                                               Foreground="{DynamicResource DpMutedBrush}" VerticalAlignment="Center" TextWrapping="Wrap" />
                                                 </WrapPanel>
                                             </StackPanel>
-                                        </Expander>
-                                    </StackPanel>
-                                </Border>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </Border>
 
-                                <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="14">
-                                    <StackPanel>
-                                        <TextBlock Text="在场感知与离线推送" FontWeight="SemiBold" Foreground="{DynamicResource DpInkBrush}" />
-                                        <TextBlock Text="在智能体窗口前也会及时提醒；离开电脑、锁屏或连手机后自动升级推送。"
-                                                   FontSize="12" Foreground="{DynamicResource DpMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,10" />
-                                        <WrapPanel Margin="0,0,0,8">
-                                            <TextBlock Text="离席判定时长" VerticalAlignment="Center" Margin="0,0,10,0" Foreground="{DynamicResource DpInkBrush}" />
-                                            <ComboBox x:Name="PresenceAwayCombo" Width="110" SelectionChanged="OnAgentHookSettingChanged">
-                                                <ComboBoxItem Tag="15" Content="15 秒" />
-                                                <ComboBoxItem Tag="30" Content="30 秒" />
-                                                <ComboBoxItem Tag="45" Content="45 秒" />
-                                                <ComboBoxItem Tag="60" Content="60 秒" />
-                                                <ComboBoxItem Tag="120" Content="120 秒" />
-                                            </ComboBox>
-                                        </WrapPanel>
-                                        <CheckBox x:Name="BotExternalPushCheck"
-                                                  Style="{StaticResource FluidToggleSwitchStyle}"
-                                                  Content="开启离线必达推送（Bark / 飞书 / 企微 / Telegram / ntfy）"
-                                                  Margin="0,0,0,8"
-                                                  Checked="OnAgentHookSettingChanged" Unchecked="OnAgentHookSettingChanged" />
-                                        <CheckBox x:Name="AlwaysExternalPushCheck"
-                                                  Style="{StaticResource FluidToggleSwitchStyle}"
-                                                  Content="在电脑前看其他窗口时也始终发外部推送"
-                                                  Margin="0,0,0,10"
-                                                  Checked="OnAgentHookSettingChanged" Unchecked="OnAgentHookSettingChanged" />
-                                        <WrapPanel Margin="0,0,0,8">
-                                            <TextBlock Text="推送渠道" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource DpInkBrush}" />
-                                            <ComboBox x:Name="WebhookProviderCombo" Width="160" SelectionChanged="OnWebhookConfigChanged">
-                                                <ComboBoxItem Tag="disabled" Content="不启用" />
-                                                <ComboBoxItem Tag="bark" Content="Bark (iOS)" />
-                                                <ComboBoxItem Tag="feishu" Content="飞书机器人" />
-                                                <ComboBoxItem Tag="wecom" Content="企业微信机器人" />
-                                                <ComboBoxItem Tag="telegram" Content="Telegram 机器人" />
-                                                <ComboBoxItem Tag="ntfy" Content="ntfy 推送" />
-                                                <ComboBoxItem Tag="generic" Content="通用 JSON Webhook" />
-                                            </ComboBox>
-                                        </WrapPanel>
-                                        <DockPanel Margin="0,0,0,6">
-                                            <TextBlock Text="URL" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource DpInkBrush}" />
-                                            <TextBox x:Name="WebhookUrlBox" ToolTip="https://..." TextChanged="OnWebhookTextChanged" />
-                                        </DockPanel>
-                                        <DockPanel Margin="0,0,0,8">
-                                            <TextBlock Text="TG Chat ID" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource DpInkBrush}" />
-                                            <TextBox x:Name="WebhookChatIdBox" ToolTip="仅 Telegram 需要填写" TextChanged="OnWebhookTextChanged" />
-                                        </DockPanel>
-                                        <WrapPanel Margin="0,0,0,8">
-                                            <TextBlock Text="远控链接" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource DpInkBrush}" />
-                                            <ComboBox x:Name="ExternalLinkModeCombo" Width="160" SelectionChanged="OnAgentHookSettingChanged">
-                                                <ComboBoxItem Tag="appScheme" Content="Tally App 链接（推荐 Bark）" />
-                                                <ComboBoxItem Tag="disabled" Content="不附带" />
-                                            </ComboBox>
-                                        </WrapPanel>
-                                        <WrapPanel>
-                                            <Button Content="发送测试推送" Style="{StaticResource FluidGhostButtonStyle}" Click="OnTestWebhookClicked" Margin="0,0,10,0" />
-                                            <TextBlock x:Name="WebhookTestStatusLabel" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}" VerticalAlignment="Center" />
-                                        </WrapPanel>
-                                    </StackPanel>
-                                </Border>
-                            </StackPanel>
-                        </TabItem>
+                    <!-- Group 3: Phone Remote (Common outside + Network, Service & Diagnostics inside Expander) -->
+                    <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
+                            BorderThickness="1" CornerRadius="12" Padding="14" Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="{Binding [agent.compact.phone_remote], Source={x:Static svc:L10nService.Instance}}"
+                                       FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,10" />
 
-                        <!-- Tab 3: About & Updates -->
-                        <TabItem Header="{Binding [update.about_title], Source={x:Static svc:L10nService.Instance}}">
-                            <StackPanel Margin="16">
-                                <DockPanel Margin="0,0,0,18">
-                                    <sharedctrl:PrismBrandMark Width="72" Height="72" Margin="0,0,16,0" />
-                                    <StackPanel>
-                                        <TextBlock Text="Tally Agent" FontSize="24" FontWeight="Light" />
-                                        <TextBlock Text="{Binding [app.tagline], Source={x:Static svc:L10nService.Instance}}" FontSize="16" />
-                                        <TextBlock Text="{Binding [app.story], Source={x:Static svc:L10nService.Instance}}" Foreground="{DynamicResource DpMutedBrush}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                            <CheckBox x:Name="AutoStartRemoteHostCheck"
+                                      Style="{StaticResource FluidToggleSwitchStyle}"
+                                      Content="{Binding [settings.compact.auto_start_remote], Source={x:Static svc:L10nService.Instance}}"
+                                      ToolTip="{Binding [settings.general.auto_start_host_sub], Source={x:Static svc:L10nService.Instance}}"
+                                      Margin="0,0,0,10"
+                                      Checked="OnAutoStartRemoteHostChanged" Unchecked="OnAutoStartRemoteHostChanged" />
+
+                            <CheckBox x:Name="KeepAwakeCheck"
+                                      Style="{StaticResource FluidToggleSwitchStyle}"
+                                      Content="{Binding [settings.compact.keep_awake], Source={x:Static svc:L10nService.Instance}}"
+                                      Margin="0,0,0,10"
+                                      Checked="OnKeepAwakeChanged" Unchecked="OnKeepAwakeChanged" />
+
+                            <CheckBox x:Name="AllowRemoteControlCheck"
+                                      Style="{StaticResource FluidToggleSwitchStyle}"
+                                      Content="{Binding [settings.remote.allow_control], Source={x:Static svc:L10nService.Instance}}"
+                                      Margin="0,0,0,10"
+                                      Checked="OnRemoteToggleChanged" Unchecked="OnRemoteToggleChanged" />
+
+                            <Expander x:Name="NetworkDiagExpander"
+                                      Header="{Binding [settings.compact.network_permissions_diag], Source={x:Static svc:L10nService.Instance}}"
+                                      IsExpanded="False"
+                                      Expanded="OnNetworkDiagExpanded">
+                                <StackPanel Margin="0,10,0,0">
+                                    <!-- Connection Modes -->
+                                    <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="8" Padding="10" Margin="0,0,0,10">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding [connection.pairing], Source={x:Static svc:L10nService.Instance}}"
+                                                       FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8" />
+                                            <CheckBox x:Name="DingPinNetworkCheck" Style="{StaticResource FluidToggleSwitchStyle}"
+                                                      Content="{Binding [connection.dingpin], Source={x:Static svc:L10nService.Instance}}"
+                                                      Checked="OnConnectionModesChanged" Unchecked="OnConnectionModesChanged" />
+                                            <TextBlock Text="{Binding [connection.with_code], Source={x:Static svc:L10nService.Instance}}"
+                                                       FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}"
+                                                       TextWrapping="Wrap" Margin="0,2,0,10" />
+                                            <CheckBox x:Name="TailscaleCheck" Content="Tailscale" Style="{StaticResource FluidToggleSwitchStyle}"
+                                                      Checked="OnConnectionModesChanged" Unchecked="OnConnectionModesChanged" />
+                                            <TextBlock x:Name="TailscaleAddressText" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}"
+                                                       TextWrapping="Wrap" Margin="0,2,0,0" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Windows SYSTEM Background Service -->
+                                    <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="8" Padding="10" Margin="0,0,0,10">
+                                        <StackPanel>
+                                            <DockPanel LastChildFill="False" Margin="0,0,0,4">
+                                                <TextBlock DockPanel.Dock="Left"
+                                                           Text="{Binding [settings.service.title], Source={x:Static svc:L10nService.Instance}}"
+                                                           FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="ServiceStatusBadgeText"
+                                                           DockPanel.Dock="Right"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource DpAccentBrush}"
+                                                           VerticalAlignment="Center" />
+                                            </DockPanel>
+                                            <TextBlock Text="{Binding [settings.service.desc], Source={x:Static svc:L10nService.Instance}}"
+                                                       Foreground="{DynamicResource DpMutedBrush}"
+                                                       FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                            <WrapPanel>
+                                                <Button x:Name="InstallServiceBtn"
+                                                        Style="{StaticResource FluidGhostButtonStyle}"
+                                                        Content="{Binding [settings.service.install], Source={x:Static svc:L10nService.Instance}}"
+                                                        Click="OnInstallServiceClicked"
+                                                        Padding="10,4" Margin="0,0,6,4" />
+                                                <Button x:Name="RestartServiceBtn"
+                                                        Style="{StaticResource FluidGhostButtonStyle}"
+                                                        Content="{Binding [settings.service.restart], Source={x:Static svc:L10nService.Instance}}"
+                                                        Click="OnRestartServiceClicked"
+                                                        Padding="10,4" Margin="0,0,6,4" />
+                                                <Button x:Name="UninstallServiceBtn"
+                                                        Style="{StaticResource FluidGhostButtonStyle}"
+                                                        Content="{Binding [settings.service.uninstall], Source={x:Static svc:L10nService.Instance}}"
+                                                        Click="OnUninstallServiceClicked"
+                                                        Padding="10,4" Margin="0,0,0,4" />
+                                            </WrapPanel>
+                                            <TextBlock x:Name="ServiceLogLabel"
+                                                       Foreground="{DynamicResource DpMutedBrush}"
+                                                       FontSize="11.5" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <StackPanel x:Name="SelfHostNetworkRow" Margin="0,0,0,6" Visibility="Collapsed">
+                                        <TextBlock Text="{Binding [ops.network.selfhost_desc], Source={x:Static svc:L10nService.Instance}}"
+                                                   Foreground="{DynamicResource DpMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                        <Button Style="{StaticResource FluidGhostButtonStyle}"
+                                                HorizontalAlignment="Left"
+                                                Content="{Binding [ops.network.selfhost_section], Source={x:Static svc:L10nService.Instance}}"
+                                                Click="OnOpenNetworkSettingsClicked"
+                                                Padding="10,5" />
                                     </StackPanel>
-                                </DockPanel>
-                                <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,12">
-                                    <StackPanel>
-                                        <DockPanel Margin="0,0,0,8">
-                                            <TextBlock Text="{Binding [update.section_title], Source={x:Static svc:L10nService.Instance}}"
-                                                       FontWeight="Medium" Foreground="{DynamicResource DpInkBrush}" DockPanel.Dock="Left" />
-                                            <Button HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                    Background="Transparent" BorderThickness="0"
-                                                    Padding="4,2" Click="OnVersionClicked">
-                                                <TextBlock x:Name="CurrentVersionLabel"
-                                                           Foreground="{DynamicResource DpMutedBrush}" FontSize="12" />
-                                            </Button>
-                                        </DockPanel>
-                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                            <TextBlock Text="{Binding [update.channel_title], Source={x:Static svc:L10nService.Instance}}"
-                                                       Foreground="{DynamicResource DpInkBrush}" FontSize="12"
-                                                       VerticalAlignment="Center" Margin="0,0,10,0" />
-                                <ComboBox x:Name="UpdateChannelCombo" Width="160"
-                                                      SelectionChanged="OnUpdateChannelChanged">
-                                                <ComboBoxItem Tag="stable" Content="{Binding [update.channel_stable], Source={x:Static svc:L10nService.Instance}}" />
-                                                <ComboBoxItem Tag="beta" Content="{Binding [update.channel_beta], Source={x:Static svc:L10nService.Instance}}" />
-                                            </ComboBox>
+
+                                    <ctrl:LinkDiagnosticsCard x:Name="LinkDiagnosticsPanel" />
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Group 4: About & Updates -->
+                    <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
+                            BorderThickness="1" CornerRadius="12" Padding="14" Margin="0,0,0,10">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <Button DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                        Background="Transparent" BorderThickness="0" Padding="4,2" Click="OnVersionClicked">
+                                    <TextBlock x:Name="CurrentVersionLabel" Foreground="{DynamicResource DpMutedBrush}" FontSize="11.5" />
+                                </Button>
+                                <TextBlock Text="{Binding [settings.compact.about], Source={x:Static svc:L10nService.Instance}}"
+                                           FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource DpMutedBrush}" VerticalAlignment="Center" />
+                            </DockPanel>
+
+                            <Expander x:Name="AboutExpander"
+                                      Header="{Binding [update.about_title], Source={x:Static svc:L10nService.Instance}}"
+                                      IsExpanded="False">
+                                <StackPanel Margin="0,10,0,0">
+                                    <DockPanel Margin="0,0,0,12">
+                                        <sharedctrl:PrismBrandMark Width="48" Height="48" Margin="0,0,12,0" VerticalAlignment="Top" />
+                                        <StackPanel>
+                                            <TextBlock Text="Tally Agent" FontSize="18" FontWeight="Medium" />
+                                            <TextBlock Text="{Binding [app.tagline], Source={x:Static svc:L10nService.Instance}}"
+                                                       FontSize="12.5" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding [app.story], Source={x:Static svc:L10nService.Instance}}"
+                                                       Foreground="{DynamicResource DpMutedBrush}" FontSize="11.5"
+                                                       TextWrapping="Wrap" Margin="0,4,0,0" />
                                         </StackPanel>
-                                        <StackPanel Orientation="Horizontal">
-                                            <Button x:Name="CheckUpdatesBtn"
-                                                    Style="{StaticResource FluidGhostButtonStyle}"
-                                                    Content="{Binding [update.check_button], Source={x:Static svc:L10nService.Instance}}"
-                                                    Click="OnCheckUpdatesClicked"
-                                                    Padding="12,5" Margin="0,0,8,0" />
-                                            <Button x:Name="DownloadInstallBtn"
-                                                    Style="{StaticResource FluidPrimaryButtonStyle}"
-                                                    Content="{Binding [update.download_install], Source={x:Static svc:L10nService.Instance}}"
-                                                    Click="OnDownloadInstallUpdateClicked"
-                                                    Visibility="Collapsed"
-                                                    Padding="12,5" Margin="0,0,8,0" />
-                                            <Button Content="{Binding [update.open_releases], Source={x:Static svc:L10nService.Instance}}"
-                                                    Style="{StaticResource FluidGhostButtonStyle}"
-                                                    Click="OnOpenReleasesClicked"
-                                                    Padding="12,5" />
-                                        </StackPanel>
-                                        <StackPanel x:Name="SelfHostNetworkRow" Margin="0,12,0,0" Visibility="Collapsed">
-                                            <TextBlock Text="{Binding [ops.network.selfhost_desc], Source={x:Static svc:L10nService.Instance}}"
-                                                       Foreground="{DynamicResource DpMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" />
-                                            <Button Style="{StaticResource FluidGhostButtonStyle}"
-                                                    HorizontalAlignment="Left"
-                                                    Content="{Binding [ops.network.selfhost_section], Source={x:Static svc:L10nService.Instance}}"
-                                                    Click="OnOpenNetworkSettingsClicked"
-                                                    Padding="12,5" />
-                                        </StackPanel>
-                                        <TextBlock x:Name="UpdateStatusLabel"
-                                                   Foreground="{DynamicResource DpMutedBrush}"
-                                                   FontSize="12" TextWrapping="Wrap" Margin="0,8,0,0" />
-                                    </StackPanel>
-                                </Border>
-                            </StackPanel>
-                        </TabItem>
-                    </TabControl>
+                                    </DockPanel>
+
+                                    <DockPanel Margin="0,0,0,10">
+                                        <ComboBox x:Name="UpdateChannelCombo" DockPanel.Dock="Right" Width="140"
+                                                  SelectionChanged="OnUpdateChannelChanged">
+                                            <ComboBoxItem Tag="stable" Content="{Binding [update.channel_stable], Source={x:Static svc:L10nService.Instance}}" />
+                                            <ComboBoxItem Tag="beta" Content="{Binding [update.channel_beta], Source={x:Static svc:L10nService.Instance}}" />
+                                        </ComboBox>
+                                        <TextBlock Text="{Binding [update.channel_title], Source={x:Static svc:L10nService.Instance}}"
+                                                   Foreground="{DynamicResource DpInkBrush}" FontSize="12" VerticalAlignment="Center" />
+                                    </DockPanel>
+
+                                    <WrapPanel>
+                                        <Button x:Name="CheckUpdatesBtn"
+                                                Style="{StaticResource FluidGhostButtonStyle}"
+                                                Content="{Binding [update.check_button], Source={x:Static svc:L10nService.Instance}}"
+                                                Click="OnCheckUpdatesClicked"
+                                                Padding="10,5" Margin="0,0,6,6" />
+                                        <Button x:Name="DownloadInstallBtn"
+                                                Style="{StaticResource FluidPrimaryButtonStyle}"
+                                                Content="{Binding [update.download_install], Source={x:Static svc:L10nService.Instance}}"
+                                                Click="OnDownloadInstallUpdateClicked"
+                                                Visibility="Collapsed"
+                                                Padding="10,5" Margin="0,0,6,6" />
+                                        <Button Content="{Binding [update.open_releases], Source={x:Static svc:L10nService.Instance}}"
+                                                Style="{StaticResource FluidGhostButtonStyle}"
+                                                Click="OnOpenReleasesClicked"
+                                                Padding="10,5" Margin="0,0,0,6" />
+                                    </WrapPanel>
+
+                                    <TextBlock x:Name="UpdateStatusLabel"
+                                               Foreground="{DynamicResource DpMutedBrush}"
+                                               FontSize="11.5" TextWrapping="Wrap" Margin="0,6,0,0" />
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </ScrollViewer>
         </Grid>
 
-        <Grid x:Name="UpdateGate" Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{DynamicResource DpCanvasBrush}"
+        <Grid x:Name="UpdateGate" Grid.RowSpan="2" Background="{DynamicResource DpCanvasBrush}"
               KeyboardNavigation.TabNavigation="Cycle">
             <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="340"
                     Background="{DynamicResource DpElevatedBrush}" BorderBrush="{DynamicResource DpHomeCapsuleBorderBrush}"
@@ -576,7 +629,7 @@
         </Grid>
 
         <!-- Native Full-Window Login-First Gate -->
-        <Grid x:Name="CloudLoginGate" Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{DynamicResource DpCanvasBrush}"
+        <Grid x:Name="CloudLoginGate" Grid.RowSpan="2" Background="{DynamicResource DpCanvasBrush}"
               Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
             <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="340"
                     Background="{DynamicResource DpElevatedBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
@@ -608,6 +661,6 @@
         </Grid>
 
         <!-- Launch animation fills the app content area. -->
-        <sharedctrl:LaunchIntroOverlay x:Name="LaunchIntro" Grid.RowSpan="2" Grid.ColumnSpan="2" />
+        <sharedctrl:LaunchIntroOverlay x:Name="LaunchIntro" Grid.RowSpan="2" />
     </Grid>
 </Window>

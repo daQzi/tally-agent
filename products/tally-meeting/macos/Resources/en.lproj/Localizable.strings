@@ -640,3 +640,7 @@
 "settings.compact.network_permissions_diag" = "Network, permissions & diagnostics";
 "settings.compact.about" = "About";
 "settings.compact.bound_hosts" = "%d/%d computers bound";
+"settings.compact.pause_all_alerts" = "Pause all alerts";
+"settings.compact.hotkeys_startup" = "Shortcuts & startup";
+"capsule.hide" = "Hide capsule";
+"win.agent_hotkeys_hint" = "Shortcuts: Ctrl+Alt+P Open Companion · Ctrl+Alt+H Toggle Capsule · Ctrl+Alt+Shift+P Privacy Curtain";

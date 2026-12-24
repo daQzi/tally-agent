@@ -7,7 +7,6 @@ import app.dingpin.remote.core.gesture.InertialScrollEngine
 import app.dingpin.remote.core.protocol.RemoteControlFrameCodec
 import app.dingpin.remote.core.search.PinyinMatcher
 import app.dingpin.remote.core.viewport.SnugDensityPreset
-import app.dingpin.remote.core.viewport.SnugDisconnectGrace
 import app.dingpin.remote.core.viewport.SnugViewportSpec
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -127,23 +126,25 @@ class RemoteFeaturesUnitTest {
             canvasWidthDp = 390f,
             canvasHeightDp = 844f,
             isTablet = false,
-            densityPreset = SnugDensityPreset.COMPACT,
-            disconnectGrace = SnugDisconnectGrace.SEC_15,
-            fontZoomSteps = 3
+            densityPreset = SnugDensityPreset.COMPACT
         )
         assertEquals("phone", phoneSpec.deviceKind)
         assertEquals(375, phoneSpec.preferredBaseWidth)
-        assertEquals(130, phoneSpec.fontZoomPercent)
+        assertEquals(100, phoneSpec.fontZoomPercent)
+
+        val largeSpec = phoneSpec.copy(densityPreset = SnugDensityPreset.LARGE)
+        assertEquals(500, largeSpec.preferredBaseWidth)
+        assertEquals(130, largeSpec.fontZoomPercent)
 
         val tabletSpec = SnugViewportSpec(
             enabled = true,
             canvasWidthDp = 800f,
             canvasHeightDp = 1280f,
             isTablet = true,
-            fontZoomSteps = -1
+            densityPreset = SnugDensityPreset.STANDARD
         )
         assertEquals("tablet", tabletSpec.deviceKind)
-        assertEquals(90, tabletSpec.fontZoomPercent)
+        assertEquals(120, tabletSpec.fontZoomPercent)
         assertTrue(tabletSpec.preferredBaseWidth in 520..1440)
     }
 
@@ -281,11 +282,8 @@ class RemoteFeaturesUnitTest {
               "pinId": "pin-wechat",
               "bundleId": "com.tencent.xinWeChat",
               "profile": "chat_split",
-              "useVirtualDisplay": false,
               "splitPaneRatio": 0.30,
               "recommendedGesturePreset": "direct_touch",
-              "mobileStageFitActive": true,
-              "supportsMobileStageFit": true,
               "adaptStatus": "min_width_clamped",
               "zoomSupported": true,
               "recommendedSplitFocus": "right_chat",
@@ -308,32 +306,29 @@ class RemoteFeaturesUnitTest {
         assertEquals(430, phone.preferredBaseWidth)
         val rotated = phone.copy(canvasWidthDp = 852f, canvasHeightDp = 292f)
         assertEquals(1194, rotated.preferredBaseWidth)
-        assertEquals(rotated.copy(densityPercent = 100).preferredBaseWidth, rotated.preferredBaseWidth)
     }
 
     @Test
-    fun snugFineDensityRotationAndBundleExclusionsWork() {
+    fun snugDensityPresetsAndRotationFlagWork() {
         val compact = SnugViewportSpec(
             enabled = true,
             canvasWidthDp = 412f,
             canvasHeightDp = 915f,
             isTablet = false,
-            densityPercent = 75,
-            followRotation = false,
-            excludedBundleIds = setOf("com.tencent.xinWeChat")
+            densityPreset = SnugDensityPreset.COMPACT,
+            followRotation = false
         )
-        assertEquals(75, compact.effectiveDensityPercent)
-        assertEquals(573, compact.preferredBaseWidth)
+        assertEquals(85, compact.effectiveDensityPercent)
+        assertEquals(375, compact.preferredBaseWidth)
         assertFalse(compact.followRotation)
-        assertTrue("com.tencent.xinWeChat" in compact.excludedBundleIds)
 
-        val standard = compact.copy(densityPercent = 100)
+        val standard = compact.copy(densityPreset = SnugDensityPreset.STANDARD)
         assertEquals(100, standard.effectiveDensityPercent)
         assertEquals(430, standard.preferredBaseWidth)
 
-        val large = compact.copy(densityPercent = 150)
-        assertEquals(150, large.effectiveDensityPercent)
-        assertEquals(300, large.preferredBaseWidth)
+        val large = compact.copy(densityPreset = SnugDensityPreset.LARGE)
+        assertEquals(125, large.effectiveDensityPercent)
+        assertEquals(500, large.preferredBaseWidth)
     }
 
     @Test

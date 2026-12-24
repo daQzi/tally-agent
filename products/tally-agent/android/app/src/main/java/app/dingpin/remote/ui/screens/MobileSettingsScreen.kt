@@ -32,20 +32,15 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.DesktopMac
-import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -94,10 +89,7 @@ import ren.onekb.openuu.ConnectionMode
 import ren.onekb.openuu.L10n
 import ren.onekb.openuu.NetworkOperationsSettings
 import ren.onekb.openuu.OpenUUViewModel
-import ren.onekb.openuu.RemoteBezelMode
 import ren.onekb.openuu.StreamQualityPreset
-import ren.onekb.openuu.TouchMode
-import ren.onekb.openuu.VideoFitMode
 import ren.onekb.openuu.tr
 
 private enum class SettingsRoute {
@@ -196,7 +188,6 @@ fun MobileSettingsScreen(
     val appLanguage by viewModel.appLanguage.collectAsState()
     val updateChannel by viewModel.updateChannel.collectAsState()
     val updateUiState by viewModel.updateUiState.collectAsState()
-    val directOnlyNoRelay by viewModel.directOnlyNoRelay.collectAsState()
     val deviceBook by viewModel.deviceBook.collectAsState()
     val diagnosticDevice = deviceBook.maxByOrNull { it.lastConnectedMs }
     val diagIsRunning by viewModel.diagIsRunning.collectAsState()
@@ -207,25 +198,6 @@ fun MobileSettingsScreen(
     var route by rememberSaveable { mutableStateOf(SettingsRoute.ROOT) }
     var showDiagSheet by rememberSaveable { mutableStateOf(false) }
     var showOperations by remember { mutableStateOf(false) }
-    var showQualityTiers by remember { mutableStateOf(false) }
-
-    if (showQualityTiers) {
-        AlertDialog(
-            onDismissRequest = { showQualityTiers = false },
-            title = { Text(tr("ws.quality_header")) },
-            text = {
-                Column {
-                    StreamQualityPreset.compactCases.forEach { preset ->
-                        TextButton(onClick = {
-                            viewModel.selectQuality(preset)
-                            showQualityTiers = false
-                        }) { Text(preset.compactLabel) }
-                    }
-                }
-            },
-            confirmButton = {}
-        )
-    }
 
     val themeLabel = when (themeMode) {
         DingPinThemeMode.AUTO -> tr("theme.system")
@@ -245,56 +217,34 @@ fun MobileSettingsScreen(
                 WorkbenchTitle(tr("mobile.tab.mine"), colors)
                 MobileAccountPlate(viewModel = viewModel)
 
-                SettingsSectionGroup(
-                    title = tr("connection.device_group"),
-                    colors = colors
-                ) {
-                    SettingsActionRow(
-                        icon = Icons.Rounded.Speed,
-                        iconTint = colors.ink,
-                        iconBg = Color.Transparent,
-                        title = tr("tab.link_diagnostics"),
-                        colors = colors,
-                        onClick = { showDiagSheet = true }
-                    )
-                    SettingsRowDivider(colors)
-                    SettingsToggleRow(
-                        icon = Icons.Rounded.Bolt,
-                        iconTint = colors.ink,
-                        iconBg = Color.Transparent,
-                        title = tr("pair.auto_reconnect"),
-                        subtitle = tr("connection.reconnect_method"),
-                        checked = autoReconnect,
-                        colors = colors,
-                        onCheckedChange = { viewModel.setAutoReconnectLastMac(it) }
-                    )
-                }
-
-                // Group 1: Default quality only; session controls live inside the session.
-                SettingsSectionGroup(
-                    title = tr("ws.quality_header"),
-                    colors = colors
-                ) {
-                    SettingsNavigationRow(
-                        icon = Icons.Rounded.Tune,
-                        iconTint = colors.ink,
-                        iconBg = Color.Transparent,
-                        title = tr("ws.quality_header"),
-                        value = quality.compactLabel,
-                        colors = colors,
-                        onClick = { showQualityTiers = true }
-                    )
-                }
-
-                // Group 2: General
+                // Group 1: General (high-frequency defaults outside, aligned 1:1 with iOS)
                 SettingsSectionGroup(
                     title = tr("settings.group_general"),
                     colors = colors
                 ) {
+                    SettingsToggleRow(
+                        icon = Icons.Rounded.Bolt,
+                        iconTint = colors.ink,
+                        title = tr("pair.auto_reconnect"),
+                        subtitle = null,
+                        checked = autoReconnect,
+                        colors = colors,
+                        onCheckedChange = { viewModel.setAutoReconnectLastMac(it) }
+                    )
+                    SettingsRowDivider(colors)
+                    SettingsInlineQualityRow(
+                        currentPreset = quality,
+                        colors = colors,
+                        onSelectPreset = { preset ->
+                            if (quality != preset) {
+                                viewModel.selectQuality(preset)
+                            }
+                        }
+                    )
+                    SettingsRowDivider(colors)
                     SettingsNavigationRow(
                         icon = Icons.Rounded.Palette,
                         iconTint = colors.ink,
-                        iconBg = Color.Transparent,
                         title = tr("theme.title"),
                         value = themeLabel,
                         colors = colors,
@@ -304,17 +254,30 @@ fun MobileSettingsScreen(
                     SettingsNavigationRow(
                         icon = Icons.Rounded.Language,
                         iconTint = colors.ink,
-                        iconBg = Color.Transparent,
                         title = tr("lang.title"),
                         value = L10n.displayLabel(appLanguage),
                         colors = colors,
                         onClick = { route = SettingsRoute.LANGUAGE }
                     )
+                }
+
+                // Group 2: About & Diagnostics
+                SettingsSectionGroup(
+                    title = tr("settings.group_about"),
+                    colors = colors
+                ) {
+                    SettingsNavigationRow(
+                        icon = Icons.Rounded.Speed,
+                        iconTint = colors.ink,
+                        title = tr("tab.link_diagnostics"),
+                        value = "",
+                        colors = colors,
+                        onClick = { showDiagSheet = true }
+                    )
                     SettingsRowDivider(colors)
                     SettingsNavigationRow(
                         icon = Icons.Rounded.Info,
                         iconTint = colors.ink,
-                        iconBg = Color.Transparent,
                         title = tr("update.about_title"),
                         value = "v${AppUpdater.currentVersion()}",
                         colors = colors,
@@ -720,8 +683,7 @@ private fun SettingsRowDivider(colors: DingPinColors) {
 @Composable
 private fun SettingsIconBadge(
     icon: ImageVector,
-    tint: Color,
-    bg: Color
+    tint: Color
 ) {
     Box(
         modifier = Modifier.size(24.dp),
@@ -732,10 +694,79 @@ private fun SettingsIconBadge(
 }
 
 @Composable
+private fun SettingsInlineQualityRow(
+    currentPreset: StreamQualityPreset,
+    colors: DingPinColors,
+    onSelectPreset: (StreamQualityPreset) -> Unit
+) {
+    val activeTier = currentPreset.compactTier
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            SettingsIconBadge(icon = Icons.Rounded.Tune, tint = colors.ink)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = tr("ws.default_quality"),
+                    color = colors.ink,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = tr("ws.default_quality_hint"),
+                    color = colors.muted,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(CircleShape)
+                .background(colors.recessed)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            StreamQualityPreset.compactCases.forEach { preset ->
+                val selected = activeTier == preset
+                Surface(
+                    onClick = { onSelectPreset(preset) },
+                    color = if (selected) colors.surface else Color.Transparent,
+                    shape = CircleShape,
+                    border = if (selected) BorderStroke(0.6.dp, colors.border) else null,
+                    shadowElevation = if (selected && !colors.isDark) 1.dp else 0.dp,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = preset.compactLabel,
+                            color = if (selected) colors.ink else colors.muted,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsNavigationRow(
     icon: ImageVector,
     iconTint: Color,
-    iconBg: Color,
     title: String,
     value: String,
     colors: DingPinColors,
@@ -750,7 +781,7 @@ private fun SettingsNavigationRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SettingsIconBadge(icon = icon, tint = iconTint, bg = iconBg)
+        SettingsIconBadge(icon = icon, tint = iconTint)
         Text(
             text = title,
             color = colors.ink,
@@ -780,7 +811,6 @@ private fun SettingsNavigationRow(
 private fun SettingsToggleRow(
     icon: ImageVector,
     iconTint: Color,
-    iconBg: Color,
     title: String,
     subtitle: String?,
     checked: Boolean,
@@ -795,7 +825,7 @@ private fun SettingsToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SettingsIconBadge(icon = icon, tint = iconTint, bg = iconBg)
+        SettingsIconBadge(icon = icon, tint = iconTint)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(text = title, color = colors.ink, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
             if (!subtitle.isNullOrBlank()) {
@@ -806,35 +836,6 @@ private fun SettingsToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(checkedTrackColor = colors.vermilion)
-        )
-    }
-}
-
-@Composable
-private fun SettingsActionRow(
-    icon: ImageVector,
-    iconTint: Color,
-    iconBg: Color,
-    title: String,
-    colors: DingPinColors,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        SettingsIconBadge(icon = icon, tint = iconTint, bg = iconBg)
-        Text(
-            text = title,
-            color = colors.ink,
-            fontSize = 14.5.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f)
         )
     }
 }

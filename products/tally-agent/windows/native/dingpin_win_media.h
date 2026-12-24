@@ -93,7 +93,6 @@ DP_WIN_API int32_t dp_win_audio_start_loopback(dp_win_audio_callback_t cb, void*
 DP_WIN_API void dp_win_audio_stop(void);
 
 DP_WIN_API int32_t dp_win_set_topmost(uint64_t hwnd_val, int32_t topmost);
-DP_WIN_API int32_t dp_win_resize_window(uint64_t hwnd_val, int32_t width, int32_t height);
 DP_WIN_API int32_t dp_win_set_keep_awake(int32_t enabled);
 DP_WIN_API int32_t dp_win_lock_workstation(void);
 

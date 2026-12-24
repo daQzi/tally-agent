@@ -124,7 +124,6 @@ public struct DingPinMobileApp: App {
             }
             .animation(navigationAnimation, value: viewModel.canUseApp)
             .animation(navigationAnimation, value: viewModel.route)
-            .animation(navigationAnimation, value: viewModel.activePinDetail?.id)
             .preferredColorScheme(viewModel.appearanceMode.colorScheme)
             .statusBarHidden(hideSystemOverlays)
             .persistentSystemOverlays(hideSystemOverlays ? .hidden : .automatic)

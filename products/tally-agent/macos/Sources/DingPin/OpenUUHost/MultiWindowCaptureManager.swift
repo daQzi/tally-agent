@@ -141,6 +141,22 @@ final class MultiWindowCaptureManager {
         engines.count
     }
 
+    func confirmLayoutStream(_ id: UInt32) async -> Bool {
+        guard let engine = engines[id], acceptsMobileViewport(windowID: id) else { return false }
+        let previous = engine.layoutFrame.sequence
+        engine.checkWindowSizeNow()
+        engine.requestKeyframe()
+        for _ in 0..<80 {
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return false }
+            guard engines[id] === engine, acceptsMobileViewport(windowID: id),
+                  let target = lastTopology.first(where: { $0.window_id == id }) else { return false }
+            let frame = engine.layoutFrame
+            if frame.sequence > previous, abs(frame.size.width - CGFloat(target.width)) <= 4,
+               abs(frame.size.height - CGFloat(target.height)) <= 4 { return true }
+        }
+        return false
+    }
+
     func acceptsMobileViewport(windowID: UInt32) -> Bool {
         (mobileFocusWindowID == nil || mobileFocusWindowID == windowID) &&
             lastTopology.contains { $0.window_id == windowID && $0.kind != 2 }
@@ -437,12 +453,48 @@ final class MultiWindowCaptureManager {
         desktopGeneration &+= 1
         let generation = desktopGeneration
         if mobileFocusWindowID != nil { setMobileFocusWindow(Self.fullDesktopWindowID) }
+        if displaySleeping && CGDisplayIsAsleep(CGMainDisplayID()) == 0 {
+            displaySleeping = false
+        }
+        if displaySleeping {
+            for _ in 0..<6 {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled, generation == desktopGeneration else { return }
+                if CGDisplayIsAsleep(CGMainDisplayID()) == 0 {
+                    displaySleeping = false
+                    break
+                }
+            }
+        }
+        guard !Task.isCancelled, generation == desktopGeneration else { return }
+        if displaySleeping {
+            OpenUULogger.shared.warn("CAPTURE", "startFullDesktopSharing deferred: display still asleep")
+            onCaptureState?(Self.fullDesktopWindowID, "recovering")
+            return
+        }
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            var content: SCShareableContent?
+            var lastError: Error?
+            for attempt in 0..<2 {
+                do {
+                    content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                    break
+                } catch {
+                    lastError = error
+                    if attempt == 0 {
+                        try? await Task.sleep(for: .milliseconds(300))
+                        guard !Task.isCancelled, generation == desktopGeneration else { return }
+                    }
+                }
+            }
+            guard let content else {
+                throw lastError ?? NSError(domain: "MultiWindowCaptureManager", code: -1, userInfo: [NSLocalizedDescriptionKey: "Failed to query shareable displays"])
+            }
             guard !Task.isCancelled, generation == desktopGeneration, !displaySleeping else { return }
             let mainID = CGMainDisplayID()
             guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
                 onStatus?(OpenUUL10n.t("log.host_no_main_display"))
+                onCaptureState?(Self.fullDesktopWindowID, "failed")
                 return
             }
             if let existing = removeEngine(Self.fullDesktopWindowID) {
@@ -499,7 +551,13 @@ final class MultiWindowCaptureManager {
     }
 
     func syncNow() async {
+        let generation = syncGeneration
         await syncAppWindows(forcePublish: true)
+        // A poll already in flight coalesces this request. Wait for its forced pass.
+        for _ in 0..<150 {
+            guard syncingGeneration == generation, !Task.isCancelled else { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     func restartNormalEnginesForDisplayMove() async {
@@ -710,12 +768,18 @@ final class MultiWindowCaptureManager {
         }
         if !lastTopology.isEmpty {
             onTopologyChanged?(lastTopology)
+        } else if isSharingFullDesktop {
+            publishTopology(from: lastAppWindows, force: true)
         }
     }
 
     func requestKeyframe(windowID: UInt32) {
         if windowID == 0, let focus = mobileFocusWindowID, let engine = engines[focus] {
-            if !lastTopology.isEmpty { onTopologyChanged?(lastTopology) }
+            if !lastTopology.isEmpty {
+                onTopologyChanged?(lastTopology)
+            } else if isSharingFullDesktop {
+                publishTopology(from: lastAppWindows, force: true)
+            }
             engine.requestKeyframe()
         } else if windowID != 0, let engine = engines[windowID] {
             engine.requestKeyframe()
@@ -1652,13 +1716,12 @@ final class MultiWindowCaptureManager {
         let cgsPreSnap = probe.cgsPreSnap
         let axPreSnap = probe.axPreSnap
 
-        // In Main Screen mode (or when Virtual Display relocation is paused via 「一键移回主屏」), immediately rescue
-        // any genuinely open normal window that spawned off-screen (e.g. at stale Virtual Display coordinates saved
-        // by WeChat / WeChatAppEx) AND surface newly spawned windows stranded on an inactive Space (e.g. Desktop 1
-        // while WeChat's main window is in Full Screen on the Host).
+        // During a layout switch the VD is still live. Its restore pass owns those
+        // windows until teardown; off-screen rescue would race it with a different target.
         let activelyIsolatingOnVD = useVirtualDisplayMode && !isRelocationPaused
         var rescuedOrSurfacedAny = axPreSnap.unminimizedAny
-        if !activelyIsolatingOnVD && (!axPreSnap.items.isEmpty || !cgsPreSnap.offScreenActiveSpaceCandidates.isEmpty || !cgsPreSnap.offSpaceCandidates.isEmpty) {
+        if !activelyIsolatingOnVD, virtualDisplayManager?.isActive != true,
+           (!axPreSnap.items.isEmpty || !cgsPreSnap.offScreenActiveSpaceCandidates.isEmpty || !cgsPreSnap.offSpaceCandidates.isEmpty) {
             let physicalBounds = VirtualDisplayManager.physicalDisplayBounds(excluding: virtualDisplayManager?.displayID ?? 0)
             let mainBounds = CGDisplayBounds(CGMainDisplayID())
             let suppressedIDs = Set(suppressedWindows.keys).union(axPreSnap.backdropIDs)
@@ -1737,7 +1800,7 @@ final class MultiWindowCaptureManager {
         // windows onto an invisible virtual display would hide newly opened images/links/videos from the Host user).
         if activelyIsolatingOnVD,
            let vdm = virtualDisplayManager,
-           await vdm.ensureVirtualDisplayReady() {
+           vdm.isActive, useVirtualDisplayMode, !isRelocationPaused {
             guard gen == syncGeneration, !Task.isCancelled else { return }
             var movedAny = false
             let candidateNormalWins = content.windows.filter { win in

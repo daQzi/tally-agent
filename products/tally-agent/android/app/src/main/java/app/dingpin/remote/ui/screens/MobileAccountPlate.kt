@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -67,7 +68,7 @@ fun MobileAccountPlate(viewModel: OpenUUViewModel) {
     ) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
             val scanned = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_RESULT).orEmpty().trim()
-            if (scanned.isNotEmpty() && !viewModel.handleCloudLoginQrIfNeeded(scanned)) {
+            if (scanned.isNotEmpty()) {
                 viewModel.connectWithScannedQr(scanned, fromScanner = true)
             }
         }
@@ -128,7 +129,7 @@ fun MobileAccountPlate(viewModel: OpenUUViewModel) {
                     shape = CircleShape,
                     modifier = Modifier.size(40.dp)
                 ) {
-                    IconButton(onClick = { viewModel.cloudAccount.refreshAllAsync() }) {
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.Rounded.Refresh, contentDescription = tr("btn.refresh"), tint = colors.ink, modifier = Modifier.size(18.dp))
                     }
                 }

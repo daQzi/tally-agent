@@ -640,3 +640,7 @@
 "settings.compact.network_permissions_diag" = "Red, permisos y diagnóstico";
 "settings.compact.about" = "Acerca de";
 "settings.compact.bound_hosts" = "%d/%d equipos vinculados";
+"settings.compact.pause_all_alerts" = "Pausar todos los avisos";
+"settings.compact.hotkeys_startup" = "Atajos e inicio";
+"capsule.hide" = "Ocultar cápsula";
+"win.agent_hotkeys_hint" = "Atajos: Ctrl+Alt+P Abrir panel · Ctrl+Alt+H Mostrar/ocultar cápsula · Ctrl+Alt+Shift+P Pantalla de privacidad";

@@ -10,9 +10,6 @@ public struct MobileSettingsView: View {
     private let l10n = L10nStore.shared
 
     @State private var showDiagSheet = false
-    @State private var showConnectionMode = false
-    @State private var showDesktopLoginScanner = false
-    @State private var tailscaleAddress = ""
 
     public init(viewModel: MobileSessionViewModel, isConnected: Bool) {
         self.viewModel = viewModel
@@ -29,135 +26,133 @@ public struct MobileSettingsView: View {
                     if viewModel.cloudAccount.isCloudEnabled {
                         cloudAccountPlate(palette: palette)
                     }
-                ReelSettingsSection {
-                    Button {
-                        showDiagSheet = true
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "speedometer")
-                                .font(.system(size: 16, weight: .regular))
-                                .foregroundStyle(palette.ink)
-                                .frame(width: 22)
-                            Text(l10n.t("tab.link_diagnostics"))
-                                .foregroundStyle(palette.ink)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    Toggle(
-                        isOn: Binding(
-                            get: { viewModel.autoReconnectLastHost },
-                            set: { viewModel.setAutoReconnectLastHost($0) }
-                        )
-                    ) {
-                        HStack(spacing: 12) {
-                            Image(systemName: "bolt")
-                                .font(.system(size: 16, weight: .regular))
-                                .foregroundStyle(palette.ink)
-                                .frame(width: 22)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(l10n.t("pair.auto_reconnect", default: "启动自动重连"))
-                                    .foregroundStyle(palette.ink)
-                                Text(l10n.t("connection.reconnect_method"))
-                                    .font(.caption)
-                                    .foregroundStyle(palette.muted)
-                            }
-                        }
-                    }
-                    .tint(palette.vermilion)
-                } header: {
-                    Text(l10n.t("connection.device_group"))
-                }
 
-                // 1. Remote Control Experience: one default-quality row, session controls live in the session.
-                ReelSettingsSection {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(l10n.t("ws.default_quality"))
-                            .font(.subheadline)
-                            .foregroundStyle(palette.ink)
-                        Picker(l10n.t("ws.default_quality"), selection: Binding(
-                            get: { viewModel.streamQualityPreset.compactTier },
-                            set: { tier in
-                                if tier != viewModel.streamQualityPreset {
-                                    viewModel.selectStreamQuality(tier)
+                    // Common preferences surfaced directly
+                    ReelSettingsSection {
+                        Toggle(
+                            isOn: Binding(
+                                get: { viewModel.autoReconnectLastHost },
+                                set: { viewModel.setAutoReconnectLastHost($0) }
+                            )
+                        ) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "bolt")
+                                    .font(.system(size: 16, weight: .regular))
+                                    .foregroundStyle(palette.ink)
+                                    .frame(width: 22)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(l10n.t("pair.auto_reconnect", default: "启动自动重连"))
+                                        .foregroundStyle(palette.ink)
+                                    Text(l10n.t("connection.reconnect_method"))
+                                        .font(.caption)
+                                        .foregroundStyle(palette.muted)
                                 }
                             }
-                        )) {
-                            ForEach(StreamQualityPreset.compactCases) { preset in
-                                Text(preset.compactLabel).tag(preset)
+                        }
+                        .tint(palette.vermilion)
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(l10n.t("ws.default_quality"))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(palette.ink)
+                            compactQualitySegmentBar(palette: palette)
+                            Text(l10n.t("ws.default_quality_hint"))
+                                .font(.caption)
+                                .foregroundStyle(palette.muted)
+                        }
+
+                        Divider()
+
+                        NavigationLink {
+                            AppearanceModePickerSubView(viewModel: viewModel, palette: palette)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "circle.lefthalf.filled")
+                                    .font(.system(size: 16, weight: .regular))
+                                    .foregroundStyle(palette.ink)
+                                    .frame(width: 22)
+                                Text(l10n.t("theme.title", default: "外观主题"))
+                                    .foregroundStyle(palette.ink)
+                                Spacer()
+                                Text(l10n.t(viewModel.appearanceMode.labelKey))
+                                    .font(.subheadline)
+                                    .foregroundStyle(palette.muted)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
                             }
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        Text(l10n.t("ws.default_quality_hint"))
-                            .font(.caption)
-                            .foregroundStyle(palette.muted)
-                    }
-                } header: {
-                    Text(l10n.t("ws.quality_header"))
-                }
 
-                // 2. General Preferences
-                ReelSettingsSection {
-                    NavigationLink {
-                        AppearanceModePickerSubView(viewModel: viewModel, palette: palette)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "circle.lefthalf.filled")
-                                .font(.system(size: 16, weight: .regular))
-                                .foregroundStyle(palette.ink)
-                                .frame(width: 22)
-                            Text(l10n.t("theme.title", default: "外观主题"))
-                                .foregroundStyle(palette.ink)
-                            Spacer()
-                            Text(l10n.t(viewModel.appearanceMode.labelKey))
-                                .font(.subheadline)
-                                .foregroundStyle(palette.muted)
+                        NavigationLink {
+                            LanguagePickerSubView(palette: palette)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "globe")
+                                    .font(.system(size: 16, weight: .regular))
+                                    .foregroundStyle(palette.ink)
+                                    .frame(width: 22)
+                                Text(l10n.t("lang.title", default: "界面语言"))
+                                    .foregroundStyle(palette.ink)
+                                Spacer()
+                                Text(l10n.language.fixedDisplayName)
+                                    .font(.subheadline)
+                                    .foregroundStyle(palette.muted)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
+                    } header: {
+                        Text(l10n.t("settings.group_general", default: "通用"))
                     }
 
-                    NavigationLink {
-                        LanguagePickerSubView(palette: palette)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "globe")
-                                .font(.system(size: 16, weight: .regular))
-                                .foregroundStyle(palette.ink)
-                                .frame(width: 22)
-                            Text(l10n.t("lang.title", default: "界面语言"))
-                                .foregroundStyle(palette.ink)
-                            Spacer()
-                            Text(l10n.language.fixedDisplayName)
-                                .font(.subheadline)
-                                .foregroundStyle(palette.muted)
+                    // More tools & About
+                    ReelSettingsSection {
+                        Button {
+                            showDiagSheet = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "speedometer")
+                                    .font(.system(size: 16, weight: .regular))
+                                    .foregroundStyle(palette.ink)
+                                    .frame(width: 22)
+                                Text(l10n.t("tab.link_diagnostics"))
+                                    .foregroundStyle(palette.ink)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
-                    }
 
-                    NavigationLink {
-                        AboutDingPinSubView(
-                            viewModel: viewModel,
-                            palette: palette,
-                            onOpenDiagnostics: { showDiagSheet = true }
-                        )
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "info.circle")
-                                .font(.system(size: 16, weight: .regular))
-                                .foregroundStyle(palette.ink)
-                                .frame(width: 22)
-                            Text(l10n.t("update.about_title", default: "About & Updates"))
-                                .foregroundStyle(palette.ink)
-                            Spacer()
-                            Text("v\(AppUpdateService.currentVersion)")
-                                .font(.subheadline.monospacedDigit())
-                                .foregroundStyle(palette.muted)
+                        NavigationLink {
+                            AboutDingPinSubView(
+                                viewModel: viewModel,
+                                palette: palette,
+                                onOpenDiagnostics: { showDiagSheet = true }
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "info.circle")
+                                    .font(.system(size: 16, weight: .regular))
+                                    .foregroundStyle(palette.ink)
+                                    .frame(width: 22)
+                                Text(l10n.t("update.about_title", default: "About & Updates"))
+                                    .foregroundStyle(palette.ink)
+                                Spacer()
+                                Text("v\(AppUpdateService.currentVersion)")
+                                    .font(.subheadline.monospacedDigit())
+                                    .foregroundStyle(palette.muted)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
+                    } header: {
+                        Text(l10n.t("settings.group_about", default: "关于"))
                     }
-                } header: {
-                    Text(l10n.t("settings.group_general", default: "通用偏好"))
-                }
                 }
                 .padding(.horizontal, BrushedReelTokens.pageMargin)
                 .padding(.bottom, BrushedReelTokens.pageMargin)
@@ -166,37 +161,6 @@ public struct MobileSettingsView: View {
             }
             .background(BrushedReelBackdrop(isDark: palette.isDark).ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
-            .sheet(isPresented: $showConnectionMode) {
-                NavigationStack {
-                    if let device = viewModel.preferredDiagnosticDevice {
-                        Form {
-                            Picker(l10n.t("connection.mode"), selection: Binding(
-                                get: { device.connectionMode },
-                                set: { viewModel.changeConnectionMode(device, mode: $0) }
-                            )) {
-                                ForEach(ConnectionMode.allCases) { Text($0.label).tag($0) }
-                            }
-                            .pickerStyle(.segmented)
-                            if device.connectionMode == .tailscale {
-                                TextField(l10n.t("connection.tailscale_address"), text: $tailscaleAddress)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                Button(l10n.t("btn.save")) {
-                                    viewModel.changeConnectionMode(device, mode: .tailscale, tailscale: tailscaleAddress)
-                                }
-                                .disabled(tailscaleAddress == device.tailscaleAddress)
-                            }
-                        }
-                        .navigationTitle(device.displayAlias)
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button(l10n.t("btn.back")) { showConnectionMode = false }
-                            }
-                        }
-                    }
-                }
-            }
             .sheet(isPresented: $showDiagSheet) {
                 LinkDiagnosticsSheetView(
                     store: viewModel.diagStore,
@@ -213,14 +177,31 @@ public struct MobileSettingsView: View {
                     onDismiss: { showDiagSheet = false }
                 )
             }
-            .fullScreenCover(isPresented: $showDesktopLoginScanner) {
-                QRScannerSheet(palette: palette) { scanned in
-                    if !viewModel.handleCloudLoginQRIfNeeded(scanned) {
-                        viewModel.connectFromScannedQR(scanned, fromScanner: true)
+        }
+    }
+
+    private func compactQualitySegmentBar(palette: DingPinMobilePalette) -> some View {
+        HStack(spacing: 4) {
+            ForEach(StreamQualityPreset.compactCases) { tier in
+                let selected = viewModel.streamQualityPreset.compactTier == tier
+                Button {
+                    if viewModel.streamQualityPreset != tier {
+                        viewModel.selectStreamQuality(tier)
                     }
+                } label: {
+                    Text(tier.compactLabel)
+                        .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? palette.ctaInk : palette.ink)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 34)
+                        .background(selected ? palette.ctaStart : Color.clear, in: Capsule())
+                        .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
             }
         }
+        .padding(3)
+        .background(palette.recessed, in: Capsule())
     }
 
     /// iOS App Store compliant read-only cloud account & membership plate in Porcelain Deck craft.
@@ -265,42 +246,27 @@ public struct MobileSettingsView: View {
             HStack(spacing: 10) {
                 quotaChip(label: "绑定上限", value: "\(ent.limits.maxSyncedHosts) 台", palette: palette)
                 quotaChip(label: "托管中继", value: ent.features.proRelay ? "Pro 已开" : "自动直连", palette: palette)
-                quotaChip(label: "AI 额度", value: "\(ent.usage.aiCreditsUsed)/\(ent.usage.aiCreditsTotal)", palette: palette)
             }
 
             Text(l10n.t("cloud.ios.synced_readonly_note", default: "会员与配额状态已通过云端账号自动同步。"))
                 .font(.caption)
                 .foregroundStyle(palette.muted)
 
-            HStack(spacing: 10) {
-                Button {
-                    showDesktopLoginScanner = true
-                } label: {
-                    Text("扫码登录电脑")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(palette.ctaInk)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 44)
-                        .background(palette.ctaStart, in: Capsule())
+            Button {
+                Task {
+                    viewModel.disconnect()
+                    await account.logout()
                 }
-                .buttonStyle(.plain)
-
-                Button {
-                    Task {
-                        viewModel.disconnect()
-                        await account.logout()
-                    }
-                } label: {
-                    Text(l10n.t("cloud.account.logout", default: "退出登录"))
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(palette.ink)
-                        .padding(.horizontal, 18)
-                        .frame(minHeight: 44)
-                        .background(palette.surface, in: Capsule())
-                        .overlay(Capsule().strokeBorder(palette.borderStrong, lineWidth: 0.7))
-                }
-                .buttonStyle(.plain)
+            } label: {
+                Text(l10n.t("cloud.account.logout", default: "退出登录"))
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(palette.ink)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 42)
+                    .background(palette.recessed, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.borderStrong, lineWidth: 0.7))
             }
+            .buttonStyle(.plain)
         }
         .padding(20)
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -343,19 +309,6 @@ private struct ReelSettingsSection<Content: View, Header: View>: View {
                 .font(.system(size: 15, weight: .regular))
                 .background(ReelPlate())
         }
-    }
-}
-
-private struct SettingsBadgeIcon: View {
-    let systemName: String
-    let color: Color
-
-    var body: some View {
-        Image(systemName: systemName)
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(color)
-            .frame(width: 30, height: 30)
-            .background(ReelKnob())
     }
 }
 

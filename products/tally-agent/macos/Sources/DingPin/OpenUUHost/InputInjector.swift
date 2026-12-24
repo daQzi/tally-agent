@@ -586,17 +586,6 @@ final class InputInjector: @unchecked Sendable {
             )
             injectUnicodeText(text)
 
-        case "resize_window":
-            guard let w = msg.width, let h = msg.height, w >= 80, h >= 80 else { return }
-            resizeRemoteWindow(
-                windowID: effectiveWinID,
-                pid: resolved.pid,
-                rawFrame: resolved.frame,
-                windowLayer: resolved.layer,
-                targetWidth: CGFloat(w),
-                targetHeight: CGFloat(h)
-            )
-
         default:
             break
         }
@@ -765,61 +754,6 @@ final class InputInjector: @unchecked Sendable {
 
         default:
             break
-        }
-    }
-
-    private func resizeRemoteWindow(
-        windowID: CGWindowID,
-        pid: pid_t,
-        rawFrame: CGRect,
-        windowLayer: Int,
-        targetWidth: CGFloat,
-        targetHeight: CGFloat
-    ) {
-        guard windowLayer <= 25,
-              let matched = AXWindowLookup.find(pid: pid, windowID: windowID, frame: rawFrame) else {
-            return
-        }
-        var isSettable: DarwinBoolean = false
-        if AXUIElementIsAttributeSettable(matched, kAXSizeAttribute as CFString, &isSettable) == .success,
-           !isSettable.boolValue {
-            return
-        }
-
-        let displayBounds = containingDisplayBounds(for: rawFrame)
-        let maxW = max(200, displayBounds.width - 12)
-        let maxH = max(160, displayBounds.height - 28)
-        var desiredSize = CGSize(
-            width: max(160, min(targetWidth, maxW)),
-            height: max(120, min(targetHeight, maxH))
-        )
-        if abs(desiredSize.width - rawFrame.width) < 4 && abs(desiredSize.height - rawFrame.height) < 4 {
-            return
-        }
-
-        // If growing would push the right/bottom edge outside the containing display (e.g. off Virtual Display
-        // onto the main display), pull the window origin inside the display first.
-        var desiredOrigin = rawFrame.origin
-        var needsMove = false
-        if desiredOrigin.x + desiredSize.width > displayBounds.maxX - 4 {
-            desiredOrigin.x = max(displayBounds.minX + 4, displayBounds.maxX - desiredSize.width - 4)
-            needsMove = true
-        }
-        if desiredOrigin.y + desiredSize.height > displayBounds.maxY - 4 {
-            desiredOrigin.y = max(displayBounds.minY + 24, displayBounds.maxY - desiredSize.height - 4)
-            needsMove = true
-        }
-        if needsMove, let posVal = AXValueCreate(.cgPoint, &desiredOrigin) {
-            AXUIElementSetAttributeValue(matched, kAXPositionAttribute as CFString, posVal)
-        }
-
-        if let sizeVal = AXValueCreate(.cgSize, &desiredSize) {
-            scrollTargetCache = nil
-            AXUIElementSetAttributeValue(matched, kAXSizeAttribute as CFString, sizeVal)
-            onWindowResized?(windowID)
-            injectQueue.asyncAfter(deadline: .now() + .milliseconds(45)) { [weak self] in
-                self?.onWindowResized?(windowID)
-            }
         }
     }
 

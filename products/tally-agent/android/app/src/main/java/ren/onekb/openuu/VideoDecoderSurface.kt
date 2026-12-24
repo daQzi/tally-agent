@@ -60,7 +60,8 @@ class VideoDecoderSurface(
     )
 
     private val handlerThread = HandlerThread(
-        if (isPopover) "DingPinPopoverDecoder" else "DingPinVideoDecoder"
+        if (isPopover) "DingPinPopoverDecoder" else "DingPinVideoDecoder",
+        if (isPopover) android.os.Process.THREAD_PRIORITY_DEFAULT else android.os.Process.THREAD_PRIORITY_DISPLAY
     ).apply { start() }
     private val handler = Handler(handlerThread.looper)
     private val released = AtomicBoolean(false)
@@ -209,7 +210,8 @@ class VideoDecoderSurface(
 
     private fun applyFrameRateHint(target: Surface) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !target.isValid) return
-        val compat = if (targetFrameRate >= 60f) {
+        // Only lock FIXED_SOURCE above 60fps; locking 60fps on 120Hz LTPO displays forces the whole UI to 60Hz.
+        val compat = if (targetFrameRate > 60f) {
             Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
         } else {
             Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
@@ -409,7 +411,11 @@ class VideoDecoderSurface(
             if (submittedAt.size >= 32) submittedAt.remove(submittedAt.keys.first())
             submittedAt[safePts] = SystemClock.elapsedRealtime()
             lastQueuedPtsUs = safePts
-            if (!slice.duplicate) outputDrain.queued(safePts, if (slice.isIdr) slice.data else null)
+            // MediaCodec runs in async Callback mode; only arm the IDR nudge before the very first frame renders,
+            // avoiding 60-120/s handler wakeups and mid-stream duplicate IDR storms on >6ms hardware frames.
+            if (!slice.duplicate && slice.isIdr && !firstFrameNotified) {
+                outputDrain.queued(safePts, slice.data)
+            }
         }
         return true
     }

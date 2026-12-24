@@ -198,14 +198,6 @@ object OpenUUNativeBridge {
     ): Int
 
     @JvmStatic
-    external fun nativeSendResizeWindow(
-        handle: Long,
-        windowId: Int,
-        width: Float,
-        height: Float
-    ): Int
-
-    @JvmStatic
     external fun nativeSendClipboardText(
         handle: Long,
         contentHash: String,
@@ -253,26 +245,6 @@ object OpenUUNativeBridge {
         modifiers: Int,
         scrollPhase: Int,
         momentumPhase: Int
-    ): Int
-
-    @JvmStatic
-    external fun nativeSendMobileViewport(
-        handle: Long,
-        enabled: Boolean,
-        canvasWidthPt: Float,
-        canvasHeightPt: Float,
-        devicePixelRatio: Float,
-        preferredBaseWidth: Int,
-        deviceKind: String,
-        targetWindowId: Int,
-        fontZoomDelta: Int,
-        hasDefaultZoomOverride: Boolean,
-        defaultZoomSteps: Int,
-        heightOverflowPolicy: Int,
-        deferRestoreUntilDisconnect: Boolean,
-        hasDisconnectGraceOverride: Boolean,
-        disconnectGraceSecs: Int,
-        forceRestoreAll: Boolean
     ): Int
 
     @JvmStatic

@@ -35,6 +35,8 @@ pub(crate) struct VideoPacer {
 }
 
 impl VideoPacer {
+    const LAN_MIN_FLOOR_KBPS: u64 = 4_000;
+
     pub fn enqueued(&mut self, now: Instant) {
         self.queued_since.get_or_insert(now);
     }
@@ -151,7 +153,11 @@ impl VideoPacer {
                 Some(est) => measured_kbps.min(est),
                 None => measured_kbps,
             };
-            let min_floor = if cur.is_relay && !severe_loss && estimate_kbps.is_none_or(|e| e >= 1_050) {
+            let min_floor = if cur.lan && !severe_loss {
+                // Wi-Fi RTT jitter or a quiet screen must never collapse a LAN stream to a
+                // few hundred kbps: sent bytes measure screen activity, not link capacity.
+                Self::LAN_MIN_FLOOR_KBPS
+            } else if cur.is_relay && !severe_loss && estimate_kbps.is_none_or(|e| e >= 1_050) {
                 900
             } else {
                 600
@@ -287,6 +293,20 @@ mod tests {
         }
         for i in 17..=18 { p.sample(t + Duration::from_millis(250 * i), sample(i, 10)); }
         assert!(p.cap_kbps > 5440);
+    }
+
+    #[test]
+    fn lan_quiet_screen_rtt_jitter_never_collapses_below_floor() {
+        let mut p = VideoPacer::default();
+        let t = Instant::now();
+        let sample = |ms, sent: u64| PathSample {
+            rtt: Duration::from_millis(ms), lan: true, ..path(sent, 0)
+        };
+        p.sample(t, sample(8, 0));
+        // ~35 KB per 250 ms (quiet screen) with sustained Wi-Fi RTT inflation.
+        p.sample(t + Duration::from_millis(250), sample(90, 40_000));
+        p.sample(t + Duration::from_millis(500), sample(95, 80_000));
+        assert!(p.cap_kbps >= 4_000, "cap collapsed to {}", p.cap_kbps);
     }
 
     #[test]

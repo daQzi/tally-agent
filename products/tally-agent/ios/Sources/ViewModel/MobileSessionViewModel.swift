@@ -11,20 +11,13 @@ public enum MobileMainRoute: Equatable, Sendable {
     case remote
 }
 
-public enum MobileDetailTab: String, CaseIterable, Sendable {
-    case watch
-    case listen
-}
-
 @MainActor
 @Observable
 public final class MobileSessionViewModel {
     // Navigation & Intro
     public var route: MobileMainRoute = .pairing
-    public var selectedPinDetailID: String?
     var workspaceDrafts: [String: String] = [:]
     var workspaceSkills: [String: String] = [:]
-    public var detailTab: MobileDetailTab = .watch
 
     // Connection & Discovery
     public var connectionPhase: ConnectionPhase = .idle {
@@ -54,7 +47,6 @@ public final class MobileSessionViewModel {
     public var savedDevices: [DeviceBookEntry] = []
     private(set) var otherUnread: [String: Int] = [:]
     public var probeResults: [String: DeviceProbeResultModel] = [:]
-    public private(set) var directOnlyNoRelay = false
     public var autoReconnectLastHost: Bool = false
     public var appearanceMode: AppAppearanceMode = .system
     public var updateChannel: UpdateChannel = .stable
@@ -98,12 +90,15 @@ public final class MobileSessionViewModel {
                 sendExt("mobile_focus_window", payload: ["windowId": activeWindowId])
                 syncTouchMode()
             }
+            bindLayout()
         }
     }
     public var newWindowBanner: NewWindowFollowBanner? = nil
     public private(set) var pendingRemoteTitle: String?
     private(set) var videoStage: RemoteVideoStage = .waiting
     public var videoTelemetry = VideoTelemetry()
+    /// Separated from 1Hz `videoTelemetry` so layout/projection only invalidates when dimensions actually change.
+    public var videoDimensions: CGSize = .zero
     public var touchFeedback: DingPinTouchFeedback?
     public var cursorPos: CGPoint = CGPoint(x: 0.5, y: 0.5)
     @ObservationIgnored private var heldPointer: (windowID: UInt32, x: Float, y: Float, button: UInt32, clicks: UInt32)?
@@ -112,7 +107,6 @@ public final class MobileSessionViewModel {
     public var videoFitMode: VideoFitMode = .fit
     public var remoteBezelMode: RemoteBezelMode = .frameless
     public var fullDesktopViewMode: FullDesktopViewMode = .autoLandscape
-    public var virtualDisplayEnabled: Bool = true
     public var streamQualityPreset: StreamQualityPreset = .stable
     public var highRefreshEnabled: Bool = false
     public var stickyModifiers: UInt32 = 0
@@ -178,7 +172,6 @@ public final class MobileSessionViewModel {
         sendExt("exit_fullscreen_for_snug", payload: payload)
     }
 
-    private static let directOnlyPrefKey = "dingpin.wan.direct_only"
     private static let qualityPrefKey = "dingpin.stream.quality"
     private static let highRefreshPrefKey = "dingpin.stream.high_refresh"
     private static func touchModePrefKey(for windowID: UInt32) -> String {
@@ -191,7 +184,6 @@ public final class MobileSessionViewModel {
     }
     private static let bezelModePrefKey = "dingpin.remote.bezel_mode"
     private static let fullDesktopViewModePrefKey = "dingpin.remote.full_desktop_view_mode"
-    private(set) var supportsVirtualDisplay = true
     private(set) var lastWatchSync: Date?
     private var notifiedEvents: [String] = []
     private var seenNotificationKeys: [String] = []
@@ -213,22 +205,150 @@ public final class MobileSessionViewModel {
         awaitingAlerts.removeAll()
     }
 
-    private var displayPreferenceKey: String {
-        let id = bookStore.lastDeviceID
-        return Self.virtualDisplayPrefKey + (id.isEmpty ? "" : "." + id)
-    }
-    var displayMode: String {
-        if !snugController.spec.enabled { return "original" }
-        return supportsVirtualDisplay && virtualDisplayEnabled ? "dedicated" : "fit"
-    }
-    func setDisplayMode(_ mode: String) {
-        guard allowControl, connectionPhase.isConnected else { return }
-        if snugController.spec.enabled != (mode != "original") { snugController.toggleEnabled() }
-        toggleVirtualDisplayAdapt(mode == "dedicated")
-        if route == .remote { syncSnugViewport(forceRestoreAll: mode == "original") }
+    private var layoutCapabilities: LayoutCapabilities?
+    private(set) var layoutMessage = ""
+    private(set) var maximizeWindow = false
+    private var binding: LayoutReport?
+    private var layoutRevision = 0
+    private var queryID: String?
+    private var pendingID: String?
+    private var pendingChoice: LayoutChoice?
+    private var nextChoice: LayoutChoice?
+    private var preferenceKey: String?
+    @ObservationIgnored private var layoutTimeout: Task<Void, Never>?
+
+    var supportsVirtualDisplay: Bool { layoutCapabilities?.supportsDedicatedDisplay == true }
+    var supportsMaximize: Bool { layoutCapabilities?.supportsMaximize == true }
+    var canRestoreLayout: Bool { allowControl && binding?.allowControl == true }
+    var layoutReady: Bool { canRestoreLayout && binding?.adjustable == true && binding?.restorePending == false }
+    var displayMode: String { snugController.spec.enabled ? "dedicated" : "original" }
+
+    private func bindLayout() {
+        layoutTimeout?.cancel()
+        binding = nil
+        preferenceKey = nil
+        pendingChoice = nil
+        pendingID = nil
+        nextChoice = nil
+        queryID = nil
+        maximizeWindow = false
+        snugController.spec.enabled = false
+        layoutMessage = ""
+        guard connectionPhase.isConnected, allowControl, activeWindowId != 0,
+              activeWindowId != DingPinLinkConstants.fullDesktopWindowID else { return }
+        guard layoutCapabilities?.protocolVersion == 1 else { layoutMessage = "layout.update"; return }
+        queryLayout()
+        waitForLayout()
     }
 
-    private static let virtualDisplayPrefKey = "dingpin.remote.use_virtual_display_v2"
+    func refreshLayoutIfNeeded() {
+        guard connectionPhase.isConnected, allowControl, layoutCapabilities?.protocolVersion == 1,
+              activeWindowId != 0, activeWindowId != DingPinLinkConstants.fullDesktopWindowID,
+              layoutMessage == "layout.wait" || (binding != nil && !layoutReady) else { return }
+        queryLayout()
+    }
+
+    private func queryLayout() {
+        let id = UUID().uuidString
+        queryID = id
+        sendExt("window_layout", payload: ["action": "query", "windowId": activeWindowId, "protocolVersion": 1, "requestId": id])
+    }
+
+    private func waitForLayout() {
+        layoutTimeout?.cancel()
+        layoutMessage = "layout.pending"
+        layoutTimeout = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(5))
+                self?.layoutMessage = "layout.wait"
+                try await Task.sleep(for: .seconds(7))
+                self?.queryLayout()
+            } catch { return }
+        }
+    }
+
+    func setDisplayMode(_ mode: String) { chooseLayout(mode == "dedicated" ? .dedicated : .original) }
+    func setMaximizeWindow(_ value: Bool) { chooseLayout(value ? .maximize : .original) }
+    func requestRestoreAllHostWindows() { chooseLayout(.restore) }
+
+    private func chooseLayout(_ choice: LayoutChoice) {
+        guard canRestoreLayout, layoutReady || choice == .restore,
+              choice != .dedicated || supportsVirtualDisplay, choice != .maximize || supportsMaximize else { return }
+        nextChoice = choice
+        submitLayout()
+    }
+
+    private func submitLayout() {
+        guard let state = binding, let choice = nextChoice, pendingID == nil, connectionPhase.isConnected,
+              state.windowId == activeWindowId, allowControl else { return }
+        let id = UUID().uuidString
+        var payload: [String: Any] = ["requestId": id, "protocolVersion": 1, "windowId": activeWindowId,
+            "layoutSessionId": state.layoutSessionId, "targetEpoch": state.targetEpoch,
+            "action": choice == .restore ? "restore" : "set"]
+        if choice == .restore {
+            payload["scope"] = "session"
+        } else {
+            payload["mode"] = choice == .dedicated ? "dedicated" : "original"
+            payload["maximize"] = choice == .maximize
+            if choice == .dedicated {
+                var spec = snugController.spec
+                guard spec.canvasWidthPt >= 180, spec.canvasHeightPt >= 180 else { return }
+                if !spec.followRotation && !spec.isTablet && spec.canvasWidthPt > spec.canvasHeightPt {
+                    (spec.canvasWidthPt, spec.canvasHeightPt) = (spec.canvasHeightPt, spec.canvasWidthPt)
+                }
+                payload["viewport"] = ["canvasWidthPt": spec.canvasWidthPt, "canvasHeightPt": spec.canvasHeightPt,
+                    "devicePixelRatio": spec.densityScale, "deviceKind": spec.deviceKind,
+                    "preferredBaseWidth": spec.preferredBaseWidth, "fontZoomSteps": spec.fontZoomSteps] as [String: Any]
+            }
+        }
+        layoutRevision += 1
+        payload["clientRevision"] = layoutRevision
+        queryID = nil
+        pendingID = id
+        pendingChoice = choice
+        nextChoice = nil
+        waitForLayout()
+        sendExt("window_layout", payload: payload)
+    }
+
+    private func receiveLayout(_ state: LayoutReport) {
+        guard allowControl, state.windowId == activeWindowId, state.protocolVersion == 1 else { return }
+        let queried = queryID == state.requestId
+        let overridden = state.phase == "user_overridden"
+        guard queried || pendingID == state.requestId || (overridden && binding != nil && pendingID == nil) else { return }
+        let first = binding == nil
+        if let previous = binding {
+            guard state.isNewer(than: previous) else { return }
+        }
+        if state.reason == "stale_target" || state.bundleId.isEmpty {
+            layoutMessage = "layout.wait"
+            return
+        }
+        guard !state.layoutSessionId.isEmpty, state.targetEpoch > 0 else { return }
+        binding = state
+        guard state.result != "pending" else { return }
+        layoutTimeout?.cancel()
+        let choice = pendingChoice
+        pendingChoice = nil
+        pendingID = nil
+        queryID = nil
+        let host = bookStore.lastDeviceID
+        if first && !host.isEmpty { preferenceKey = "remote.windowLayout.v1.\(host).\(state.bundleId)" }
+        snugController.spec.enabled = state.effectiveMode == "dedicated"
+        maximizeWindow = state.maximizeActive
+        layoutMessage = state.message
+        if !layoutMessage.isEmpty { showToast(L10nStore.shared.t(layoutMessage)) }
+        if !layoutReady || overridden { nextChoice = nil; return }
+        guard state.success else { submitLayout(); return }
+        if let key = preferenceKey {
+            if first, queried, let raw = UserDefaults.standard.string(forKey: key), let saved = LayoutChoice(rawValue: raw),
+               saved != .restore, !state.matches(saved) { chooseLayout(saved); return }
+            if let choice, state.matches(choice), state.clientRevision == layoutRevision {
+                UserDefaults.standard.set(choice == .restore ? nil : choice.rawValue, forKey: key)
+            }
+        }
+        submitLayout()
+    }
     private static let updateChannelPrefKey = "dingpin.update.channel"
     private static let requiredUpdatePrefKey = "dingpin.update.required"
 
@@ -270,19 +390,10 @@ public final class MobileSessionViewModel {
         self.fullDesktopViewMode = FullDesktopViewMode(
             rawValue: UserDefaults.standard.string(forKey: Self.fullDesktopViewModePrefKey) ?? ""
         ) ?? .autoLandscape
-        let initialVD = UserDefaults.standard.object(forKey: Self.virtualDisplayPrefKey) as? Bool ?? true
-        self.virtualDisplayEnabled = initialVD
-        self.activeAdaptState.useVirtualDisplay = initialVD
-        self.directOnlyNoRelay = UserDefaults.standard.bool(forKey: Self.directOnlyPrefKey)
-        for key in ["coord", "relay", "token", "fallback", "insecure"] {
+        for key in ["coord", "relay", "token", "fallback", "insecure", "direct_only"] {
             UserDefaults.standard.removeObject(forKey: "dingpin.wan.\(key)")
         }
-
-    }
-
-    public var activePinDetail: CompanionPinSummary? {
-        guard let id = selectedPinDetailID else { return nil }
-        return watchedPins.first(where: { $0.id == id })
+        UserDefaults.standard.removeObject(forKey: "dingpin.ios.full_bleed_canvas")
     }
 
     // MARK: - Lifecycle & Discovery
@@ -659,12 +770,6 @@ public final class MobileSessionViewModel {
         UserDefaults.standard.removeObject(forKey: Self.requiredUpdatePrefKey)
     }
 
-    public func setDirectOnlyNoRelay(_ enabled: Bool) {
-        directOnlyNoRelay = enabled
-        UserDefaults.standard.set(enabled, forKey: Self.directOnlyPrefKey)
-        _ = bridge?.setDirectOnly(enabled)
-    }
-
     // MARK: - Pairing & Connect
 
     public func handleIncomingURL(_ url: URL) {
@@ -731,9 +836,6 @@ public final class MobileSessionViewModel {
 
     public func connectFromScannedQR(_ raw: String, fromScanner: Bool = false) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if handleCloudLoginQRIfNeeded(trimmed) {
-            return
-        }
         let bindingCode = URLComponents(string: trimmed)?
             .queryItems?
             .first(where: { $0.name == "bc" })?
@@ -959,7 +1061,7 @@ public final class MobileSessionViewModel {
         finishNearbyDiscovery()
         let shouldUseCloudSession = cloudAccount.isLoggedIn && (entry.connectionMode == .dingpin || entry.savedPin.isEmpty)
         if shouldUseCloudSession {
-            let allowRelay = (entry.connectionMode == .dingpin && !directOnlyNoRelay)
+            let allowRelay = (entry.connectionMode == .dingpin)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let cloudAuth = await self.cloudAccount.prepareCloudSessionForConnect(
@@ -1060,7 +1162,6 @@ public final class MobileSessionViewModel {
         connectionPhase = .idle
         if wasConnected { connectionSource = "" }
         route = .pairing
-        selectedPinDetailID = nil
         hostName = ""
         linkQuality = LinkQualityState()
         allowControl = true
@@ -1092,12 +1193,9 @@ public final class MobileSessionViewModel {
         privacyCurtainEnabled = false
         privacyLockOnExit = true
         privacyStatusMessage = ""
-        var resetAdapt = DingPinAdaptState.empty
-        resetAdapt.useVirtualDisplay = virtualDisplayEnabled
-        activeAdaptState = resetAdapt
+        activeAdaptState = .empty
         inAppWatchAlert = nil
         pendingWatchTarget = nil
-        selectedEntryID = nil
         if wasConnected && !retrying {
             showToast(L10nStore.shared.t("vm.disconnected"))
             refreshDiscovery()
@@ -1164,57 +1262,20 @@ public final class MobileSessionViewModel {
         guard let target = pendingWatchTarget, connectionPhase.isConnected else { return }
         pendingWatchTarget = nil
         guard target.deviceID == bookStore.lastDeviceID,
-              watchedPins.contains(where: { $0.id == target.pinID }),
+              let pin = watchedPins.first(where: { $0.id == target.pinID }),
               let item = watchRules[target.pinID]?.timelineItems.first(where: {
                   $0.id == target.alertID || $0.id == "wa-" + target.alertID || $0.id == "wr-" + target.alertID
               }) else {
             showToast(L10nStore.shared.t("remote.window_unavailable"))
             return
         }
-        if route == .remote { exitRemoteToHome() }
-        openPinDetail(target.pinID, entryID: item.id)
-    }
-
-    private(set) var selectedEntryID: String?
-
-    func markVisibleRead(_ rows: [InboxRow]) {
-        guard allowControl, follows != nil else { return }
-        for (pin, entries) in Dictionary(grouping: rows, by: { $0.pin.id }) {
-            sendReadItems(pin, ids: entries.compactMap { $0.entry?.id })
-        }
+        openWatchedPinRemote(pin, entryID: item.id)
     }
 
     private func sendReadItems(_ pin: String, ids: [String]) {
         for batch in WorkspaceRead.batches(ids) {
             sendExt("workspace_read_items", payload: ["pinId": pin, "botId": watchRules[pin]?.live?.bot?.id ?? "", "entryIds": batch])
         }
-    }
-
-    func markPinAllRead(_ pinId: String) {
-        guard allowControl, follows != nil else { return }
-        let rule = watchRules[pinId]
-        let pending = rule?.live?.bot?.pending.map(\.id) ?? []
-        let timeline = rule?.timelineItems.filter { $0.unread == true }.map(\.id) ?? []
-        sendReadItems(pinId, ids: pending + timeline)
-    }
-
-    func markEntryRead(_ pinId: String, entryID: String) {
-        guard allowControl, follows != nil, !entryID.isEmpty else { return }
-        sendExt("workspace_read_items", payload: ["pinId": pinId, "botId": watchRules[pinId]?.live?.bot?.id ?? "", "entryIds": [entryID]])
-    }
-
-    public func openPinDetail(_ pinId: String, tab: MobileDetailTab = .watch, entryID: String? = nil) {
-        selectedEntryID = entryID
-        if let entryID, allowControl, watchRules[pinId]?.live?.bot?.pending.contains(where: { $0.id == entryID }) != true {
-            sendExt("workspace_read_item", payload: ["pinId": pinId, "entryId": entryID])
-        }
-        selectedPinDetailID = pinId
-        detailTab = tab
-    }
-
-    public func closePinDetail() {
-        selectedEntryID = nil
-        selectedPinDetailID = nil
     }
 
     private var videoSelection: UInt64 = 0
@@ -1231,7 +1292,6 @@ public final class MobileSessionViewModel {
     }
 
     public func openWatchedPinRemote(_ pin: CompanionPinSummary, entryID: String? = nil) {
-        selectedPinDetailID = nil
         if pin.isFullDesktop == true {
             openFullDesktopFallback()
             return
@@ -1245,27 +1305,11 @@ public final class MobileSessionViewModel {
                                       bot: bot?.pending.contains { $0.id == entryID } == true ? bot?.id : nil, event: entryID)
             if validVisit(visit, pin: pin.id, window: id) { pendingVisit = visit }
         }
-        let wantVD = displayMode == "dedicated" && allowControl
-        sendExt("start_watch_pin_remote", payload: ["pinId": pin.id, "useVirtualDisplay": wantVD])
+        sendExt("start_watch_pin_remote", payload: ["pinId": pin.id])
         if (pin.windowId ?? 0) == 0 && !remoteApps.contains(where: { $0.bundle_id == pin.bundleID && !($0.windows ?? []).isEmpty }) {
             bridge?.requestAppList(includeInstalled: false)
         }
         bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
-    }
-
-    public func toggleVirtualDisplayAdapt(_ enabled: Bool? = nil) {
-        let next = enabled ?? !virtualDisplayEnabled
-        virtualDisplayEnabled = next
-        UserDefaults.standard.set(next, forKey: displayPreferenceKey)
-        if connectionPhase.isConnected && allowControl && route == .remote {
-            sendExt("adapt_config", payload: ["useVirtualDisplay": next])
-        }
-    }
-
-    public func requestRestoreAllHostWindows() {
-        guard connectionPhase.isConnected else { return }
-        sendExt("restore_all_windows", payload: [:])
-        showToast(L10nStore.shared.t("settings.restore_windows_sent", default: "已发送指令：正在还原电脑窗口原始分辨率"))
     }
 
     public func openWatchedPinRemoteById(_ pinId: String) {
@@ -1345,31 +1389,6 @@ public final class MobileSessionViewModel {
         openFullDesktopFallback()
     }
 
-    @discardableResult
-    public func handleCloudLoginQRIfNeeded(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ticket: String?
-        if trimmed.lowercased().hasPrefix("tally-login://") {
-            let suffix = String(trimmed.dropFirst("tally-login://".count))
-            ticket = suffix.components(separatedBy: CharacterSet(charactersIn: "/?")).first(where: { !$0.isEmpty })
-        } else if let comps = URLComponents(string: trimmed),
-                  comps.scheme?.lowercased() == "tally",
-                  comps.host?.lowercased() == "login",
-                  let q = comps.queryItems?.first(where: { $0.name == "ticket" })?.value,
-                  !q.isEmpty {
-            ticket = q
-        } else {
-            ticket = nil
-        }
-        guard let ticket, !ticket.isEmpty else { return false }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let ok = await self.cloudAccount.confirmQRLogin(ticket: ticket)
-            self.showToast(ok ? "已授权电脑端登录" : (self.cloudAccount.errorMessage ?? "扫码登录授权失败"))
-        }
-        return true
-    }
-
     private func setupCloudCallbacks() {
         cloudAccount.deviceIdentityProvider = { [weak self] in
             guard let snap = self?.bridge?.getIdentitySnapshot() else { return ("", "") }
@@ -1408,19 +1427,8 @@ public final class MobileSessionViewModel {
         }
     }
 
-    public func requestCandidates() {
-        sendExt("watch_list_candidates", payload: [:])
-    }
-
-    public func pinHostWindow(windowId: UInt32) {
-        sendExt("watch_pin_window", payload: ["windowId": windowId])
-    }
-
     public func closeRemotePin(_ pinId: String) {
         sendExt("watch_close_pin", payload: ["pinId": pinId])
-        if selectedPinDetailID == pinId {
-            selectedPinDetailID = nil
-        }
     }
 
     public func togglePinWatch(_ pinId: String, enabled: Bool? = nil) {
@@ -1563,18 +1571,6 @@ public final class MobileSessionViewModel {
         sendExt("wake_display", payload: [:])
     }
 
-    public func toggleMobileStageFit(targetWidth: Int = 430, targetHeight: Int = 840) {
-        let next = !activeAdaptState.mobileStageFitActive
-        sendExt(
-            "mobile_stage_fit",
-            payload: [
-                "enabled": next,
-                "targetWidth": targetWidth,
-                "targetHeight": targetHeight
-            ]
-        )
-    }
-
     // MARK: - Remote Media & Input Control
 
     public func activateWindow(_ windowId: UInt32) {
@@ -1715,7 +1711,6 @@ public final class MobileSessionViewModel {
         activeAdaptState = .empty
         activeAdaptState.pinId = pinID
         activeAdaptState.bundleId = target.bundleID
-        activeAdaptState.useVirtualDisplay = displayMode == "dedicated" && target.windowID != DingPinLinkConstants.fullDesktopWindowID
         route = .remote
         setActiveRemoteWindow(0)
         windowTopology = []
@@ -1767,9 +1762,6 @@ public final class MobileSessionViewModel {
             return
         }
         awaitRemoteWindow(target, title: app?.name ?? target.bundleID)
-        if allowControl && supportsVirtualDisplay {
-            sendExt("adapt_config", payload: ["useVirtualDisplay": displayMode == "dedicated"])
-        }
         startRemoteSession(bundleID: target.bundleID, windowID: target.windowID)
         bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
     }
@@ -1810,6 +1802,7 @@ public final class MobileSessionViewModel {
         touchFeedback = nil
         stickyModifiers = 0
         videoTelemetry = VideoTelemetry()
+        videoDimensions = .zero
         hostVideoStats = nil
         pictureTimeout?.cancel()
         layoutWait?.cancel()
@@ -1904,13 +1897,9 @@ public final class MobileSessionViewModel {
             $0.bundleID.caseInsensitiveCompare(app.bundle_id) == .orderedSame && $0.windowId == windowID
         }) { openWatchedPinRemote(pin); return }
         guard allowControl || (app.is_installed_only != true && windowID != 0) else { return }
-        selectedPinDetailID = nil
         awaitRemoteWindow(RemoteWindowTarget(bundleID: app.bundle_id, windowID: windowID), title: app.name)
         if app.is_installed_only == true || windowID == 0 {
             performAppAction(action: 0, bundleID: app.bundle_id, pid: app.pid, windowID: windowID)
-        }
-        if allowControl && supportsVirtualDisplay {
-            sendExt("adapt_config", payload: ["useVirtualDisplay": displayMode == "dedicated"])
         }
         startRemoteSession(bundleID: app.bundle_id, windowID: windowID)
         bridge?.sendAudioControl(enabled: audioEnabled, muteHost: muteHostSpeakers)
@@ -2044,108 +2033,31 @@ public final class MobileSessionViewModel {
         )
     }
 
-    public func toggleSnugEnabled() {
-        snugController.toggleEnabled()
-        syncSnugViewport(forceRestoreAll: !snugController.spec.enabled)
-    }
-
     public func setSnugDensity(_ preset: SnugDensityPreset) {
-        let delta = snugController.setDensity(preset)
-        if snugController.spec.enabled { syncSnugViewport(explicitFontZoomDelta: delta) }
-    }
-
-    public func setSnugDensityPercent(_ percent: Int) {
-        snugController.setDensityPercent(percent)
-        if snugController.spec.enabled { syncSnugViewport() }
-    }
-
-    public func stepSnugDensityPercent(_ delta: Int) {
-        snugController.stepDensityPercent(delta)
-        if snugController.spec.enabled { syncSnugViewport() }
+        _ = snugController.setDensity(preset)
     }
 
     public func toggleSnugFollowRotation() {
         snugController.toggleFollowRotation()
-        syncSnugViewport()
-    }
-
-    public func toggleSnugExcludedBundle(_ bundleID: String) {
-        snugController.toggleExcludedBundle(bundleID)
-        syncSnugViewport()
-    }
-
-    public func setSnugDisconnectGrace(_ grace: SnugDisconnectGrace) {
-        snugController.setDisconnectGrace(grace)
-        if snugController.spec.enabled { syncSnugViewport() }
-    }
-
-    public func toggleSnugPreserveWidth() {
-        snugController.togglePreserveWidth()
-        if snugController.spec.enabled { syncSnugViewport() }
-    }
-
-    public func stepSnugFontZoom(_ delta: Int) {
-        guard let applied = snugController.stepFontZoom(delta) else { return }
-        syncSnugViewport(explicitFontZoomDelta: applied)
-    }
-
-    public func restoreSnugWindowsNow() {
-        snugController.disableForRestore()
-        syncSnugViewport(forceRestoreAll: true)
     }
 
     public func syncSnugViewport(
         canvasWidthPt: Float? = nil,
         canvasHeightPt: Float? = nil,
         densityScale: Float? = nil,
-        isTablet: Bool? = nil,
-        explicitFontZoomDelta: Int = 0,
-        forceRestoreAll: Bool = false
+        isTablet: Bool? = nil
     ) {
         if let canvasWidthPt { snugController.spec.canvasWidthPt = canvasWidthPt }
         if let canvasHeightPt { snugController.spec.canvasHeightPt = canvasHeightPt }
         if let densityScale { snugController.spec.densityScale = densityScale }
         if let isTablet { snugController.spec.isTablet = isTablet }
 
-        let spec = snugController.spec
-        guard connectionPhase.isConnected || forceRestoreAll else { return }
-        if (spec.canvasWidthPt < 180 || spec.canvasHeightPt < 180) && !forceRestoreAll { return }
-
-        let isExcluded = snugController.isBundleExcluded(activeAdaptState.bundleId)
-        let isLandscapePhone = !spec.isTablet && spec.canvasWidthPt > spec.canvasHeightPt && spec.canvasHeightPt > 0
-        let blockedByRotation = !spec.followRotation && isLandscapePhone
-        let shouldEnable = spec.enabled && !forceRestoreAll && !isExcluded && !blockedByRotation
-
-        _ = bridge?.sendMobileViewport(
-            enabled: shouldEnable,
-            canvasWidthPt: max(180, spec.canvasWidthPt),
-            canvasHeightPt: max(180, spec.canvasHeightPt),
-            devicePixelRatio: max(1, spec.densityScale),
-            preferredBaseWidth: spec.preferredBaseWidth,
-            deviceKind: spec.deviceKind,
-            targetWindowID: activeWindowId,
-            fontZoomDelta: Int32(explicitFontZoomDelta),
-            hasDefaultZoomOverride: true,
-            defaultZoomSteps: Int32(spec.fontZoomSteps),
-            heightOverflowPolicy: spec.preserveWidthOnOverflow ? 1 : 0,
-            deferRestoreUntilDisconnect: spec.deferRestoreUntilDisconnect,
-            hasDisconnectGraceOverride: true,
-            disconnectGraceSecs: UInt32(spec.disconnectGrace.rawValue),
-            forceRestoreAll: forceRestoreAll
-        )
-    }
-
-    public func cycleWatchedPin(_ stepDelta: Int) {
-        let appPins = watchedPins.filter { $0.isFullDesktop != true }
-        guard !appPins.isEmpty else {
-            openFullDesktopFallback()
-            return
+        if nextChoice != nil { submitLayout() }
+        else if snugController.spec.enabled && (pendingChoice == nil || pendingChoice == .dedicated) {
+            chooseLayout(.dedicated)
         }
-        let curId = activeAdaptState.pinId
-        let curIdx = appPins.firstIndex(where: { $0.id == curId }) ?? -1
-        let nextIdx = curIdx < 0 ? 0 : ((curIdx + stepDelta) % appPins.count + appPins.count) % appPins.count
-        openWatchedPinRemote(appPins[nextIdx])
     }
+
 
     public func startLiveLinkDiagnosis() {
         guard let bridge else {
@@ -2255,11 +2167,6 @@ public final class MobileSessionViewModel {
         showToast(L10nStore.shared.t("ws.toast_keyframe"))
     }
 
-    public func resizeActiveWindowToViewport(_ size: CGSize) {
-        guard activeWindowId != 0, activeWindowId != DingPinLinkConstants.fullDesktopWindowID else { return }
-        bridge?.sendResizeWindow(windowID: activeWindowId, width: Float(size.width), height: Float(size.height))
-    }
-
     public func pushClipboardTextToHost() {
         let text = UIPasteboard.general.string ?? ""
         guard !text.isEmpty else { return }
@@ -2286,7 +2193,7 @@ public final class MobileSessionViewModel {
 
     private func setupBridge() {
         let created = DingPinTransportBridge(deviceName: UIDevice.current.name)
-        created?.setDirectOnly(directOnlyNoRelay)
+        created?.setDirectOnly(false)
 
         created?.onStatus = { [weak self] status in
             Task { @MainActor [weak self] in
@@ -2312,7 +2219,6 @@ public final class MobileSessionViewModel {
     private var needsMobileLayout: Bool {
         let spec = snugController.spec
         return spec.enabled && activeWindowId != DingPinLinkConstants.fullDesktopWindowID &&
-            !snugController.isBundleExcluded(activeAdaptState.bundleId) &&
             (spec.followRotation || spec.isTablet || spec.canvasWidthPt <= spec.canvasHeightPt)
     }
     private func firstPicture(_ id: UInt32) {
@@ -2368,8 +2274,39 @@ public final class MobileSessionViewModel {
         }
         videoPipeline.onTelemetryUpdate = { [weak self] id, snap, selection in
             Task { @MainActor [weak self] in
-                guard self?.videoSelection == selection, self?.activeWindowId == id else { return }
-                self?.videoTelemetry = snap
+                guard let self, self.videoSelection == selection, self.activeWindowId == id else { return }
+                self.videoTelemetry = snap
+                let dims = CGSize(width: CGFloat(snap.width), height: CGFloat(snap.height))
+                if dims.width > 0, dims.height > 0, self.videoDimensions != dims {
+                    self.videoDimensions = dims
+                }
+            }
+        }
+        videoPipeline.onPendingWindowVideoArrived = { [weak self] packet in
+            Task { @MainActor [weak self] in
+                guard let self, self.route == .remote, self.pausedRemoteTargetForBackground == nil,
+                      let target = self.pendingWindowTarget,
+                      target.windowID != 0, packet.windowID == target.windowID else { return }
+                if !self.windowTopology.contains(where: { $0.window_id == target.windowID }) {
+                    self.windowTopology = [
+                        WindowTopologyItem(
+                            window_id: target.windowID,
+                            parent_window_id: 0,
+                            kind: 0,
+                            rel_x: 0,
+                            rel_y: 0,
+                            width: Float(max(1, packet.width)),
+                            height: Float(max(1, packet.height)),
+                            title: self.pendingRemoteTitle ?? L10nStore.shared.t("ws.full_desktop_title"),
+                            icon_png_b64: nil,
+                            bundle_id: target.bundleID
+                        )
+                    ]
+                }
+                self.knownNormalWindowIds.insert(target.windowID)
+                self.clearPendingWindowSelection()
+                self.setActiveRemoteWindow(target.windowID)
+                self.videoPipeline.consumeFrame(packet)
             }
         }
         videoPipeline.onHevcFailure = { [weak self] wid in
@@ -2427,10 +2364,9 @@ public final class MobileSessionViewModel {
                 route = .home
             }
             recordSuccessfulConnection(alias: resolvedAlias)
-            supportsVirtualDisplay = true
-            snugController.selectHost(bookStore.lastDeviceID)
-            virtualDisplayEnabled = UserDefaults.standard.object(forKey: displayPreferenceKey) as? Bool
-                ?? UserDefaults.standard.object(forKey: Self.virtualDisplayPrefKey) as? Bool ?? true
+            layoutCapabilities = nil
+            layoutRevision = 0
+            bindLayout()
             requestSnapshot()
             requestAgentHooksFeed()
             startSnapshotPolling()
@@ -2553,7 +2489,9 @@ public final class MobileSessionViewModel {
                 }
                 return item
             }
-            windowTopology = items
+            if windowTopology != items {
+                windowTopology = items
+            }
             if pendingWindowTarget != nil {
                 selectPendingRemoteWindow()
                 return
@@ -2601,7 +2539,10 @@ public final class MobileSessionViewModel {
             knownNormalWindowIds = activeIds
 
         case "cursor":
-            cursorKind = evt.kind ?? "arrow"
+            let nextKind = evt.kind ?? "arrow"
+            if cursorKind != nextKind {
+                cursorKind = nextKind
+            }
 
         case "clipboard_sync":
             if evt.clip_kind == 0, let text = evt.text, !text.isEmpty, text != lastSyncedClipboardText {
@@ -2714,14 +2655,15 @@ public final class MobileSessionViewModel {
 
         case "watch_pins_snapshot":
             if let snap = try? decoder.decode(DingPinPinsSnapshotExt.self, from: data) {
-                supportsVirtualDisplay = snap.supportsVirtualDisplay ?? true
+                let changed = layoutCapabilities != snap.windowLayout || allowControl != snap.allowControl
+                layoutCapabilities = snap.windowLayout
                 lastWatchSync = Date()
                 allowControl = snap.allowControl
+                if changed { bindLayout() }
                 follows = snap.follows
                 watchedPins = snap.pins.filter { ($0.sourceKind ?? "window") == "window" && $0.isFullDesktop != true }
                 let visible = Set(watchedPins.map(\.id))
                 pinThumbnails = pinThumbnails.filter { visible.contains($0.key) }
-                if let selectedPinDetailID, !visible.contains(selectedPinDetailID) { closePinDetail() }
                 if let alert = inAppWatchAlert, !visible.contains(alert.pinId) { inAppWatchAlert = nil }
                 workspaceDrafts = workspaceDrafts.filter { snap.watchRules[$0.key] != nil }
                 workspaceSkills = workspaceSkills.filter { snap.watchRules[$0.key] != nil }
@@ -2759,8 +2701,7 @@ public final class MobileSessionViewModel {
                 showToast(L10nStore.shared.t("follow." + status))
             }
         case "watch_pin_created":
-            if let ext = try? decoder.decode(DingPinPinCreatedExt.self, from: data) {
-                selectedPinDetailID = ext.pinId
+            if (try? decoder.decode(DingPinPinCreatedExt.self, from: data)) != nil {
                 requestSnapshot()
             }
 
@@ -2777,7 +2718,8 @@ public final class MobileSessionViewModel {
 
         case "agent_hooks_feed":
             struct FeedEnvelope: Decodable { let sessions: [MobileAgentHookSession] }
-            if let feed = try? decoder.decode(FeedEnvelope.self, from: data) {
+            if let feed = try? decoder.decode(FeedEnvelope.self, from: data),
+               agentHookSessions != feed.sessions {
                 agentHookSessions = feed.sessions
             }
 
@@ -2788,6 +2730,8 @@ public final class MobileSessionViewModel {
                 privacyStatusMessage = ext.message
             }
 
+        case "window_layout_state":
+            if let state = try? decoder.decode(LayoutReport.self, from: data) { receiveLayout(state) }
         case "adapt_state":
             if let ext = try? decoder.decode(DingPinAdaptState.self, from: data) {
                 let selectedBundle = pendingWindowTarget?.bundleID
@@ -2796,11 +2740,10 @@ public final class MobileSessionViewModel {
                    selectedBundle.caseInsensitiveCompare(ext.bundleId) != .orderedSame { return }
                 if route == .remote, allowControl, ext.adaptStatus == "permission_missing" {
                     if activeAdaptState.adaptStatus != ext.adaptStatus { showToast(L10nStore.shared.t("ws.adapt_perm")) }
-                } else if allowControl, displayMode == "dedicated", activeAdaptState.useVirtualDisplay, !ext.useVirtualDisplay,
-                   ext.bundleId != DingPinLinkConstants.fullDesktopBundleID, route == .remote {
-                    showToast(L10nStore.shared.t("settings.fallback"))
                 }
-                activeAdaptState = ext
+                if activeAdaptState != ext {
+                    activeAdaptState = ext
+                }
                 if let name = watchedPins.first(where: { $0.id == ext.pinId })?.appName,
                    hostName.isEmpty {
                     hostName = name

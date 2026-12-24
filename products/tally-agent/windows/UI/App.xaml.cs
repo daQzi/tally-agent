@@ -46,10 +46,14 @@ public partial class App : System.Windows.Application
         _secrets = new DpapiSecretStore("DingPin");
 
         L10nService.Instance.SetLanguageCode(_settings.Current.LanguageCode);
-        ThemeService.Instance.Apply(_settings.Current.AppearanceMode, _settings.Current.ThemePreset);
+        ThemeService.Instance.Apply(_settings.Current.AppearanceMode, ThemePalettePreset.CloudAzure);
 
         _agentHooks = new AgentHookService(_settings);
         _remoteHost = new RemoteHostController(_settings, _agentHooks);
+        if (_settings.Current.KeepAwake)
+        {
+            _remoteHost.SetKeepAwake(true);
+        }
         _cloudAccount = new CloudAccountService(
             _secrets,
             overrideConfig: DingPinTransportBridge.GetCloudConfig(),
@@ -100,6 +104,9 @@ public partial class App : System.Windows.Application
             ShowMainWindow();
             _mainWindow?.NavigateToAgent();
         });
+        _trayIcon.SetCapsuleVisible(_settings.Current.CapsuleVisible);
+        _trayIcon.ToggleCapsuleRequested += () => Dispatcher.BeginInvoke(() =>
+            SetCapsuleVisible(!(_settings?.Current.CapsuleVisible ?? true)));
         _trayIcon.TogglePrivacyCurtainRequested += () => Dispatcher.BeginInvoke(() =>
         {
             if (EnsureAppAccess()) _remoteHost.SetPrivacyCurtain(!_remoteHost.IsPrivacyCurtainActive);
@@ -112,9 +119,16 @@ public partial class App : System.Windows.Application
         _trayIcon.QuitRequested += () => Dispatcher.BeginInvoke(ShutdownApp);
 
         _mainWindow = new MainWindow(_settings, _secrets, _agentHooks, _remoteHost, _cloudAccount);
-        _mainWindow.UpdateCheckCompleted += StartRemoteHostIfAllowed;
+        _mainWindow.UpdateCheckCompleted += () =>
+        {
+            StartRemoteHostIfAllowed();
+            SyncCapsuleVisibility();
+        };
+        _mainWindow.AccessGateChanged += SyncCapsuleVisibility;
         _mainWindow.CapsuleVisibilityChanged += visible =>
             Dispatcher.BeginInvoke(() => SetCapsuleVisible(visible));
+        _mainWindow.CapsuleAutoTuckChanged += enabled =>
+            Dispatcher.BeginInvoke(() => _capsuleWindow?.SetAutoTuckEnabled(enabled));
         _mainWindow.CapsuleStealthChanged += enabled =>
             Dispatcher.BeginInvoke(() => _capsuleWindow?.ApplyStealth(enabled));
 
@@ -126,11 +140,7 @@ public partial class App : System.Windows.Application
         });
         _capsuleWindow.HideRequested += () => Dispatcher.BeginInvoke(() => SetCapsuleVisible(false));
         _agentHooks.SessionsChanged += () => Dispatcher.BeginInvoke(UpdateCapsuleState);
-        if (_settings.Current.CapsuleVisible)
-        {
-            _capsuleWindow.Show();
-            UpdateCapsuleState();
-        }
+        _cloudAccount.StateChanged += () => Dispatcher.BeginInvoke(SyncCapsuleVisibility);
 
         _hotkeys = new GlobalHotkeyService();
         _hotkeys.OpenWorkspaceRequested += () => Dispatcher.BeginInvoke(() =>
@@ -138,6 +148,8 @@ public partial class App : System.Windows.Application
             ShowMainWindow();
             _mainWindow?.NavigateToAgent();
         });
+        _hotkeys.CapsuleToggled += () => Dispatcher.BeginInvoke(() =>
+            SetCapsuleVisible(!(_settings?.Current.CapsuleVisible ?? true)));
         _hotkeys.PrivacyCurtainToggled += () => Dispatcher.BeginInvoke(() =>
         {
             if (EnsureAppAccess()) _remoteHost.SetPrivacyCurtain(!_remoteHost.IsPrivacyCurtainActive);
@@ -150,7 +162,11 @@ public partial class App : System.Windows.Application
         };
 
         var startHidden = e.Args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
-        if (!startHidden)
+        var shouldShowHome = !startHidden ||
+            !_settings.Current.HasCompletedInitialSetup ||
+            _settings.Current.OpenHomeOnLaunch ||
+            _cloudAccount.RequiresLoginGate;
+        if (shouldShowHome)
         {
             _mainWindow.Show();
         }
@@ -166,22 +182,39 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private bool CanShowCapsule =>
+        _settings?.Current.CapsuleVisible == true &&
+        _mainWindow?.CanUseApp == true &&
+        _cloudAccount?.RequiresLoginGate != true;
+
+    private void SyncCapsuleVisibility()
+    {
+        if (_settings is null || _mainWindow is null) return;
+        if (_mainWindow.CanUseApp && _cloudAccount?.RequiresLoginGate != true && !_settings.Current.HasCompletedInitialSetup)
+        {
+            _settings.Current.HasCompletedInitialSetup = true;
+            _settings.Save();
+        }
+        if (_capsuleWindow is null) return;
+        if (CanShowCapsule)
+        {
+            if (!_capsuleWindow.IsVisible) _capsuleWindow.Show();
+            UpdateCapsuleState();
+        }
+        else if (_capsuleWindow.IsVisible)
+        {
+            _capsuleWindow.Hide();
+        }
+    }
+
     private void SetCapsuleVisible(bool visible)
     {
         if (_settings == null) return;
         _settings.Current.CapsuleVisible = visible;
         _settings.Save();
         _mainWindow?.SyncCapsuleVisible(visible);
-        if (_capsuleWindow == null) return;
-        if (visible)
-        {
-            _capsuleWindow.Show();
-            UpdateCapsuleState();
-        }
-        else
-        {
-            _capsuleWindow.Hide();
-        }
+        _trayIcon?.SetCapsuleVisible(visible);
+        SyncCapsuleVisibility();
     }
 
     private void UpdateCapsuleState()

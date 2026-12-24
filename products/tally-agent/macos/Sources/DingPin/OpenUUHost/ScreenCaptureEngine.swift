@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
+import os
 @preconcurrency import ScreenCaptureKit
 import VideoToolbox
 
@@ -46,7 +47,61 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
     // Engines are owned by one remote target. Once retired, even an encoder
     // callback already in flight must not publish an old frame to a new session.
+    private static let encoderPrewarmLock = OSAllocatedUnfairLock(initialState: false)
     private let lifecycleLock = NSLock()
+
+    /// Spawns Apple's `VTEncoderXPCService` once in the background when the remote host starts,
+    /// so its cold start (and, for an app run from a TCC-protected folder with a changed code
+    /// signature, the one-time macOS folder-access prompt) happens at launch instead of
+    /// stalling the first remote session.
+    static func prewarmVideoEncoderIfNeeded() {
+        let shouldRun = encoderPrewarmLock.withLock { started -> Bool in
+            if started { return false }
+            started = true
+            return true
+        }
+        guard shouldRun else { return }
+        DispatchQueue.global(qos: .utility).async {
+            var session: VTCompressionSession?
+            let lowLatencySpec: [CFString: Any] = [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
+                kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true
+            ]
+            var status = VTCompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                width: 320,
+                height: 240,
+                codecType: kCMVideoCodecType_H264,
+                encoderSpecification: lowLatencySpec as CFDictionary,
+                imageBufferAttributes: nil,
+                compressedDataAllocator: nil,
+                outputCallback: nil,
+                refcon: nil,
+                compressionSessionOut: &session
+            )
+            if status != noErr || session == nil {
+                let hardwareSpec: [CFString: Any] = [
+                    kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true
+                ]
+                status = VTCompressionSessionCreate(
+                    allocator: kCFAllocatorDefault,
+                    width: 320,
+                    height: 240,
+                    codecType: kCMVideoCodecType_H264,
+                    encoderSpecification: hardwareSpec as CFDictionary,
+                    imageBufferAttributes: nil,
+                    compressedDataAllocator: nil,
+                    outputCallback: nil,
+                    refcon: nil,
+                    compressionSessionOut: &session
+                )
+            }
+            if status == noErr, let session {
+                VTCompressionSessionPrepareToEncodeFrames(session)
+                VTCompressionSessionInvalidate(session)
+            }
+        }
+    }
     private var lifecycle = RemoteCaptureState()
     var onInterrupted: (@Sendable () -> Void)?
     var onFirstFrame: (@Sendable () -> Void)?
@@ -163,6 +218,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var nextBudgetUpdate: TimeInterval = 0
     // Only the capture queue mutates motion. VT completion counters are shared.
     private var acceptedFrames = 0
+    private var publishedFrame: (sequence: UInt64, size: CGSize) = (0, .zero)
+    var layoutFrame: (sequence: UInt64, size: CGSize) { lifecycleLock.withLock { publishedFrame } }
     private var metricsStart = ProcessInfo.processInfo.systemUptime
     private var captured = 0
     private var encoded = 0
@@ -1817,6 +1874,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                   onEncodedFrame?(wireCodec, flags, windowID, ptsUS, width, height, payload) == true
             else { return (false, false) }
             acceptedFrames += 1
+            publishedFrame = (publishedFrame.sequence &+ 1, CGSize(width: CGFloat(width) / 2, height: CGFloat(height) / 2))
             if isKeyframe { keyframesSent += 1 }
             return (lifecycle.markSent(), true)
         }

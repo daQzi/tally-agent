@@ -8,7 +8,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -18,13 +17,10 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.provider.OpenableColumns
-import android.util.Base64
 import android.util.Log
 import android.view.Surface
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.dingpin.remote.BuildConfig
@@ -46,8 +42,10 @@ import app.dingpin.remote.core.protocol.RemoteWatchAlertPush
 import app.dingpin.remote.core.update.AppUpdater
 import app.dingpin.remote.core.update.UpdateReleaseInfo
 import app.dingpin.remote.core.update.UpdateUiState
+import app.dingpin.remote.core.viewport.LayoutCapabilities
+import app.dingpin.remote.core.viewport.LayoutChoice
+import app.dingpin.remote.core.viewport.LayoutReport
 import app.dingpin.remote.core.viewport.SnugDensityPreset
-import app.dingpin.remote.core.viewport.SnugDisconnectGrace
 import app.dingpin.remote.core.viewport.SnugViewportSpec
 import app.dingpin.remote.ui.theme.DingPinThemeMode
 import java.io.File
@@ -113,11 +111,8 @@ data class DingPinAdaptState(
     val pinId: String? = null,
     val bundleId: String = "",
     val profile: String = "generic",
-    val useVirtualDisplay: Boolean = true,
     val splitPaneRatio: Double? = null,
     val recommendedGesturePreset: String = "trackpad",
-    val mobileStageFitActive: Boolean = false,
-    val supportsMobileStageFit: Boolean = false,
     val adaptStatus: String? = null,
     val zoomSupported: Boolean? = null,
     val recommendedSplitFocus: String? = null,
@@ -257,7 +252,7 @@ data class FollowStatus(
 
 @Serializable
 data class DingPinWatchSnapshotPayload(
-    val supportsVirtualDisplay: Boolean? = null,
+    val windowLayout: LayoutCapabilities? = null,
     val allowControl: Boolean = true,
     val pins: List<CompanionPinSummary> = emptyList(),
     val watchRules: Map<String, DingPinWatchRuleState> = emptyMap(),
@@ -527,9 +522,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     private val _identitySnapshot = MutableStateFlow(IdentitySnapshot())
     val identitySnapshot: StateFlow<IdentitySnapshot> = _identitySnapshot.asStateFlow()
 
-    private val _directOnlyNoRelay = MutableStateFlow(prefs.getBoolean(KEY_WAN_DIRECT_ONLY, false))
-    val directOnlyNoRelay: StateFlow<Boolean> = _directOnlyNoRelay.asStateFlow()
-
     private val _savedTargetInput = MutableStateFlow(prefs.getString(KEY_LAST_TARGET, "").orEmpty())
     val savedTargetInput: StateFlow<String> = _savedTargetInput.asStateFlow()
 
@@ -542,9 +534,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _remoteApps = MutableStateFlow<List<RemoteAppSummary>>(emptyList())
     val remoteApps: StateFlow<List<RemoteAppSummary>> = _remoteApps.asStateFlow()
-
-    private val _appIcons = MutableStateFlow<Map<String, ImageBitmap>>(emptyMap())
-    val appIcons: StateFlow<Map<String, ImageBitmap>> = _appIcons.asStateFlow()
 
     private val _windowTopology = MutableStateFlow<List<WindowTopologyItem>>(emptyList())
     val windowTopology: StateFlow<List<WindowTopologyItem>> = _windowTopology.asStateFlow()
@@ -575,6 +564,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     val hostVideoStats = _hostVideoStats.asStateFlow()
     private val _videoTelemetry = MutableStateFlow(VideoTelemetry())
     val videoTelemetry: StateFlow<VideoTelemetry> = _videoTelemetry.asStateFlow()
+    private val _videoDimensions = MutableStateFlow(0 to 0)
+    val videoDimensions: StateFlow<Pair<Int, Int>> = _videoDimensions.asStateFlow()
 
     private val _cursorPos = MutableStateFlow(Offset(0.5f, 0.5f))
     val cursorPos: StateFlow<Offset> = _cursorPos.asStateFlow()
@@ -654,8 +645,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     private val _privacyStatusMessage = MutableStateFlow("")
     val privacyStatusMessage: StateFlow<String> = _privacyStatusMessage.asStateFlow()
 
-    private val _supportsVirtualDisplay = MutableStateFlow(true)
+    private val _supportsVirtualDisplay = MutableStateFlow(false)
     val supportsVirtualDisplay = _supportsVirtualDisplay.asStateFlow()
+    private val _supportsWindowMaximize = MutableStateFlow(false)
+    val supportsWindowMaximize = _supportsWindowMaximize.asStateFlow()
+    private val _maximizeWindow = MutableStateFlow(false)
+    val maximizeWindow = _maximizeWindow.asStateFlow()
     private val _lastWatchSync = MutableStateFlow(0L)
     val lastWatchSync = _lastWatchSync.asStateFlow()
     private val notifiedEvents = linkedSetOf<String>()
@@ -679,20 +674,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         awaitingAlerts.clear()
     }
 
-    private fun hostKey(key: String) = if (currentHostId.isBlank()) key else "$key.$currentHostId"
-    private fun hostPreference(key: String) = prefs.getBoolean(hostKey(key), prefs.getBoolean(key, true))
-    private val wantsDedicatedDisplay get() = _allowControl.value && _supportsVirtualDisplay.value &&
-        _virtualDisplayEnabled.value && _snugSpec.value.enabled
-    private val _virtualDisplayEnabled = MutableStateFlow(
-        prefs.getBoolean(KEY_USE_VIRTUAL_DISPLAY, true)
-    )
-    val virtualDisplayEnabled: StateFlow<Boolean> = _virtualDisplayEnabled.asStateFlow()
-
-    private val _activeAdaptState = MutableStateFlow(
-        DingPinAdaptState(
-            useVirtualDisplay = _virtualDisplayEnabled.value
-        )
-    )
+    private val _activeAdaptState = MutableStateFlow(DingPinAdaptState())
     val activeAdaptState: StateFlow<DingPinAdaptState> = _activeAdaptState.asStateFlow()
 
     private val _activeSplitFocus = MutableStateFlow(DingPinSplitFocus.RIGHT_CHAT)
@@ -783,17 +765,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     // T4 / T5 Snug Viewport & T8 Link Diagnostics State
     private val _snugSpec = MutableStateFlow(
         SnugViewportSpec(
-            enabled = prefs.getBoolean(KEY_SNUG_ENABLED, true),
+            enabled = false,
             densityPreset = SnugDensityPreset.fromKey(prefs.getString(KEY_SNUG_DENSITY, "standard")),
-            densityPercent = prefs.getInt(KEY_SNUG_DENSITY_PCT, 0).takeIf { it in 75..150 },
-            followRotation = prefs.getBoolean(KEY_SNUG_FOLLOW_ROTATION, true),
-            excludedBundleIds = (prefs.getStringSet(KEY_SNUG_EXCLUDED_BUNDLES, emptySet()) ?: emptySet())
-                .map { it.lowercase() }
-                .toSet(),
-            preserveWidthOnOverflow = prefs.getBoolean(KEY_SNUG_PRESERVE_WIDTH, false),
-            deferRestoreUntilDisconnect = prefs.getBoolean(KEY_SNUG_DEFER_RESTORE, false),
-            disconnectGrace = SnugDisconnectGrace.fromSeconds(prefs.getInt(KEY_SNUG_GRACE_SECS, 0)),
-            fontZoomSteps = prefs.getInt(KEY_SNUG_FONT_STEPS, 2)
+            followRotation = prefs.getBoolean(KEY_SNUG_FOLLOW_ROTATION, true)
         )
     )
     val snugSpec: StateFlow<SnugViewportSpec> = _snugSpec.asStateFlow()
@@ -823,7 +797,15 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         isPopover = false,
         onTelemetry = { telemetry ->
             synchronized(videoRouteLock) {
-                if (telemetry.generation == decoderGeneration && activeWindowIdAtomic != 0) _videoTelemetry.value = telemetry
+                if (telemetry.generation == decoderGeneration && activeWindowIdAtomic != 0) {
+                    _videoTelemetry.value = telemetry
+                    if (telemetry.width > 0 && telemetry.height > 0) {
+                        val nextDims = telemetry.width to telemetry.height
+                        if (_videoDimensions.value != nextDims) {
+                            _videoDimensions.value = nextDims
+                        }
+                    }
+                }
             }
         },
         onHevcFailure = { generation ->
@@ -856,7 +838,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 val spec = _snugSpec.value
                 val frame = _videoTelemetry.value
                 val fit = spec.enabled && id != OpenUUConstants.FULL_DESKTOP_WINDOW_ID &&
-                    !isSnugBundleExcluded(_activeAdaptState.value.bundleId) &&
                     (spec.followRotation || spec.isTablet || spec.canvasWidthDp <= spec.canvasHeightDp)
                 if (!fit || gate.ready(frame.width, frame.height, spec.canvasWidthDp, spec.canvasHeightDp,
                         android.os.SystemClock.elapsedRealtime() - start)) break
@@ -900,9 +881,19 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             height: Int,
             data: ByteArray
         ) {
+            var promoteTarget: RemoteWindowTarget? = null
             synchronized(videoRouteLock) {
-                val activeId = activeWindowIdAtomic
-                if (activeId == 0) return
+                var activeId = activeWindowIdAtomic
+                if (activeId == 0) {
+                    val pending = pendingWindowTarget
+                    if (pending != null && pending.windowId != 0 && pending.windowId == windowId) {
+                        promoteTarget = pending
+                        activeWindowIdAtomic = windowId
+                        activeId = windowId
+                    } else {
+                        return
+                    }
+                }
                 if (windowId == activeId) {
                     if (data.isNotEmpty() && !_videoStage.value.isRemoteStartupError && _videoStage.value != "ws.video_ready" && _videoStage.value != "ws.video_adapting") _videoStage.value = "ws.video_decoding"
                     mainVideoDecoder.submitFrame(codec, flags, timestampUs, width, height, data)
@@ -910,6 +901,11 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                     it.windowId == windowId && it.parentWindowId == activeId
                 }) {
                     getOrCreatePopoverDecoder(windowId).submitFrame(codec, flags, timestampUs, width, height, data)
+                }
+            }
+            promoteTarget?.let { target ->
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    adoptPendingRemoteWindowFromVideo(target, width, height)
                 }
             }
         }
@@ -1015,7 +1011,17 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         // Initialize Android TLS + Iroh DNS JNI context before any startup update or network call.
         runCatching { OpenUUNativeBridge.nativeInitAndroidContext(appContext) }
         prefs.edit().remove("wan_coord").remove("wan_relay").remove("wan_token")
-            .remove("wan_fallback").remove("wan_insecure").apply()
+            .remove("wan_fallback").remove("wan_insecure")
+            .remove("wan_direct_only")
+            .remove("snug_viewport_density_pct")
+            .remove("snug_excluded_bundles")
+            .remove("snug_preserve_width")
+            .remove("snug_defer_restore")
+            .remove("snug_grace_secs")
+            .remove("snug_font_steps")
+            .apply()
+        appContext.getSharedPreferences("dingpin_remote_ui_prefs", Context.MODE_PRIVATE)
+            .edit().remove("dingpin_full_bleed_canvas").apply()
         viewModelScope.launch {
             for ((listener, service) in nsdResolveQueue) {
                 resolveNsdServiceSequential(listener, service)
@@ -1432,16 +1438,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
     }
 
-    fun setDirectOnlyNoRelay(enabled: Boolean) {
-        _directOnlyNoRelay.value = enabled
-        prefs.edit().putBoolean(KEY_WAN_DIRECT_ONLY, enabled).apply()
-        applyNetworkPreference()
-    }
-
     private fun applyNetworkPreference() {
         if (runtimeHandle != 0L) {
-            val json = """{"direct_only_no_relay":${_directOnlyNoRelay.value}}"""
-            OpenUUNativeBridge.nativeSetWanConfigJson(runtimeHandle, json)
+            OpenUUNativeBridge.nativeSetWanConfigJson(runtimeHandle, """{"direct_only_no_relay":false}""")
         }
     }
 
@@ -1504,7 +1503,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- Connection Lifecycle ---
     fun connectWithScannedQr(rawQrText: String, fromScanner: Boolean = false) {
-        if (handleCloudLoginQrIfNeeded(rawQrText)) return
         if (_connectionPhase.value.isConnected || _connectionPhase.value.isConnecting) return
         didTriggerAutoReconnect = true
         val parsed = DingPinPairUri.parse(rawQrText)
@@ -1737,16 +1735,14 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         finishNearbyDiscovery()
         acquireLowLatencyWifiLock()
         connectionDebugLog.apply {
-            record("开始连接 mode=${entry.connectionMode.wireName} passwordProvided=${entry.savedPin.isNotEmpty()} " +
-                "directOnly=${_directOnlyNoRelay.value} ${networkSummary()}")
+            record("开始连接 mode=${entry.connectionMode.wireName} passwordProvided=${entry.savedPin.isNotEmpty()} ${networkSummary()}")
         }
         val options = if (source == "scan" && entry.isLanPairing) entry.connectionOptions().toString() else connectionOptions(entry)
         val shouldUseCloudSession = cloudAccount.state.value.isLoggedIn &&
             (entry.connectionMode == ConnectionMode.DINGPIN || entry.savedPin.isBlank())
         if (shouldUseCloudSession) {
             val allowRelay = entry.connectionMode == ConnectionMode.DINGPIN &&
-                !entry.isLanPairing &&
-                !_directOnlyNoRelay.value
+                !entry.isLanPairing
             viewModelScope.launch {
                 pendingCloudBindJob?.join()
                 pendingCloudBindJob = null
@@ -2009,7 +2005,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         _activeAdaptState.value = DingPinAdaptState(
             pinId = pinId,
             bundleId = target.bundleId,
-            useVirtualDisplay = target.windowId != OpenUUConstants.FULL_DESKTOP_WINDOW_ID && wantsDedicatedDisplay
         )
         _inRemoteWorkspace.value = true
         pendingWindowTimeout = viewModelScope.launch {
@@ -2085,6 +2080,64 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         setRemoteFocus(window.windowId)
         clearPendingWindowSelection()
         requestKeyframeForWindow(window.windowId)
+    }
+
+    private fun adoptPendingRemoteWindowFromVideo(target: RemoteWindowTarget, width: Int, height: Int) {
+        if (!_inRemoteWorkspace.value || pausedRemoteTargetForBackground != null) return
+        if (pendingWindowTarget != target) return
+        if (_windowTopology.value.none { it.windowId == target.windowId }) {
+            _windowTopology.value = listOf(
+                WindowTopologyItem(
+                    windowId = target.windowId,
+                    parentWindowId = 0,
+                    kind = 0,
+                    relX = 0f,
+                    relY = 0f,
+                    width = width.coerceAtLeast(1).toFloat(),
+                    height = height.coerceAtLeast(1).toFloat(),
+                    title = _pendingRemoteTitle.value ?: L10n.t("ws.full_desktop_title"),
+                    iconPngB64 = "",
+                    bundleId = target.bundleId
+                )
+            )
+        }
+        knownNormalWindowIds = knownNormalWindowIds + target.windowId
+        clearPendingWindowSelection()
+        if (_activeWindowId.value != target.windowId) {
+            releaseRemoteDrag()
+            _touchFeedback.value = null
+            _stickyModifiers.value = 0
+            _rightClickArmed.value = false
+            _touchMode.value = savedTouchMode(target.windowId)
+            _activeWindowId.value = target.windowId
+            if (_connectionPhase.value.isConnected && runtimeHandle != 0L) {
+                OpenUUNativeBridge.nativeSendDingPinExt(
+                    runtimeHandle, "mobile_focus_window",
+                    JSONObject().put("windowId", target.windowId.toUInt().toLong()).toString()
+                )
+                syncMagneticSnapMode(_touchMode.value == TouchMode.DIRECT_TOUCH)
+            }
+            bindLayout()
+        }
+        if (width > 0 && height > 0) {
+            val nextDims = width to height
+            if (_videoDimensions.value != nextDims) _videoDimensions.value = nextDims
+        }
+        if (_videoStage.value != "ws.video_ready") {
+            val generation = decoderGeneration
+            val windowId = target.windowId
+            startupRetry?.cancel()
+            startupRetry = viewModelScope.launch {
+                for (wait in listOf(1500L, 3000L)) {
+                    delay(wait)
+                    if (activeWindowIdAtomic != windowId || _videoStage.value == "ws.video_ready") break
+                    if (_videoStage.value != "ws.video_recovering") requestKeyframeForWindow(windowId)
+                }
+                delay(5_000L)
+                if (generation == decoderGeneration && activeWindowIdAtomic == windowId && _inRemoteWorkspace.value &&
+                    _videoStage.value != "ws.video_ready") startupFailed("ws.picture_timeout")
+            }
+        }
     }
 
     private fun showRemoteWindowUnavailable() {
@@ -2555,28 +2608,160 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         prefs.edit().putBoolean(KEY_AUTO_IME_ON_TAP, enabled).apply()
     }
 
-    fun toggleVirtualDisplayAdapt() {
-        if (_supportsVirtualDisplay.value) setDisplayMode(if (wantsDedicatedDisplay) "fit" else "dedicated")
+    private var capabilities: LayoutCapabilities? = null
+    private var binding: LayoutReport? = null
+    private var revision = 0L
+    private var queryId: String? = null
+    private var pendingId: String? = null
+    private var pendingChoice: LayoutChoice? = null
+    private var nextChoice: LayoutChoice? = null
+    private var preferenceKey: String? = null
+    private var layoutTimeout: Job? = null
+    private val _layoutMessage = MutableStateFlow("")
+    val layoutMessage = _layoutMessage.asStateFlow()
+    private val _layoutReady = MutableStateFlow(false)
+    val layoutReady = _layoutReady.asStateFlow()
+    private val _canRestore = MutableStateFlow(false)
+    val canRestore = _canRestore.asStateFlow()
+
+    private fun bindLayout() {
+        layoutTimeout?.cancel()
+        binding = null
+        preferenceKey = null
+        pendingChoice = null
+        pendingId = null
+        nextChoice = null
+        queryId = null
+        _canRestore.value = false
+        _layoutReady.value = false
+        _maximizeWindow.value = false
+        _snugSpec.value = _snugSpec.value.copy(enabled = false)
+        _layoutMessage.value = ""
+        _supportsVirtualDisplay.value = capabilities?.supportsDedicatedDisplay == true
+        _supportsWindowMaximize.value = capabilities?.supportsMaximize == true
+        val window = _activeWindowId.value
+        if (!_connectionPhase.value.isConnected || runtimeHandle == 0L || !_allowControl.value ||
+            window == 0 || window == OpenUUConstants.FULL_DESKTOP_WINDOW_ID) return
+        if (capabilities?.protocolVersion != 1) {
+            _layoutMessage.value = "layout.update"
+            return
+        }
+        queryLayout()
+        waitForLayout()
     }
 
-    fun setDisplayMode(mode: String) {
-        if (!_allowControl.value || !_connectionPhase.value.isConnected) return
-        val dedicated = mode == "dedicated" && _supportsVirtualDisplay.value
-        val fit = mode != "original"
-        _virtualDisplayEnabled.value = dedicated
-        _snugSpec.value = _snugSpec.value.copy(enabled = fit)
-        prefs.edit().putBoolean(hostKey(KEY_USE_VIRTUAL_DISPLAY), dedicated)
-            .putBoolean(hostKey(KEY_SNUG_ENABLED), fit).apply()
-        if (_inRemoteWorkspace.value) {
-            sendDisplayConfig(dedicated)
-            syncSnugViewport(forceRestoreAll = !fit)
+    fun refreshLayoutIfNeeded() {
+        if (!_allowControl.value || capabilities?.protocolVersion != 1 || _activeWindowId.value == 0 ||
+            _activeWindowId.value == OpenUUConstants.FULL_DESKTOP_WINDOW_ID) return
+        if (_layoutMessage.value == "layout.wait" || (binding != null && !_layoutReady.value)) queryLayout()
+    }
+
+    private fun queryLayout() {
+        if (runtimeHandle == 0L || !_connectionPhase.value.isConnected) return
+        queryId = UUID.randomUUID().toString()
+        val body = JSONObject().put("action", "query").put("requestId", queryId)
+            .put("protocolVersion", 1).put("windowId", _activeWindowId.value.toUInt().toLong())
+        OpenUUNativeBridge.nativeSendDingPinExt(runtimeHandle, "window_layout", body.toString())
+    }
+
+    private fun waitForLayout() {
+        layoutTimeout?.cancel()
+        _layoutMessage.value = "layout.pending"
+        layoutTimeout = viewModelScope.launch {
+            delay(5000)
+            _layoutMessage.value = "layout.wait"
+            delay(7000)
+            queryLayout()
         }
     }
 
-    fun requestRestoreAllHostWindows() {
-        if (runtimeHandle == 0L) return
-        sendDingPinExt("restore_all_windows", "{}")
-        showToast(L10n.t("settings.restore_windows_sent"))
+    fun setDisplayMode(mode: String) = chooseLayout(if (mode == "dedicated") LayoutChoice.DEDICATED else LayoutChoice.ORIGINAL)
+    fun setMaximizeWindow(enabled: Boolean) = chooseLayout(if (enabled) LayoutChoice.MAXIMIZE else LayoutChoice.ORIGINAL)
+    fun requestRestoreAllHostWindows() = chooseLayout(LayoutChoice.RESTORE)
+
+    private fun chooseLayout(choice: LayoutChoice) {
+        if (!_canRestore.value || (!_layoutReady.value && choice != LayoutChoice.RESTORE) ||
+            (choice == LayoutChoice.DEDICATED && !_supportsVirtualDisplay.value) ||
+            (choice == LayoutChoice.MAXIMIZE && !_supportsWindowMaximize.value)) return
+        nextChoice = choice
+        submitLayout()
+    }
+
+    private fun submitLayout() {
+        val state = binding ?: return
+        val choice = nextChoice ?: return
+        if (pendingId != null || !_connectionPhase.value.isConnected || runtimeHandle == 0L ||
+            state.windowId != _activeWindowId.value.toUInt().toLong() || !_allowControl.value) return
+        val id = UUID.randomUUID().toString()
+        val body = JSONObject().put("requestId", id).put("protocolVersion", 1).put("windowId", state.windowId)
+            .put("layoutSessionId", state.layoutSessionId).put("targetEpoch", state.targetEpoch)
+        if (choice == LayoutChoice.RESTORE) {
+            body.put("action", "restore").put("scope", "session")
+        } else {
+            val dedicated = choice == LayoutChoice.DEDICATED
+            body.put("action", "set").put("mode", if (dedicated) "dedicated" else "original")
+                .put("maximize", choice == LayoutChoice.MAXIMIZE)
+            if (dedicated) {
+                val current = _snugSpec.value
+                if (current.canvasWidthDp < 180 || current.canvasHeightDp < 180) return
+                val spec = if (!current.followRotation && !current.isTablet && current.canvasWidthDp > current.canvasHeightDp)
+                    current.copy(canvasWidthDp = current.canvasHeightDp, canvasHeightDp = current.canvasWidthDp) else current
+                body.put("viewport", JSONObject().put("canvasWidthPt", spec.canvasWidthDp).put("canvasHeightPt", spec.canvasHeightDp)
+                    .put("devicePixelRatio", spec.densityScale).put("deviceKind", spec.deviceKind)
+                    .put("preferredBaseWidth", spec.preferredBaseWidth).put("fontZoomSteps", spec.fontZoomSteps))
+            }
+        }
+        body.put("clientRevision", ++revision)
+        queryId = null
+        pendingId = id
+        pendingChoice = choice
+        nextChoice = null
+        waitForLayout()
+        OpenUUNativeBridge.nativeSendDingPinExt(runtimeHandle, "window_layout", body.toString())
+    }
+
+    private fun receiveLayout(state: LayoutReport) {
+        if (!_allowControl.value || state.windowId != _activeWindowId.value.toUInt().toLong() || state.protocolVersion != 1) return
+        val overridden = state.phase == "user_overridden"
+        val previous = binding
+        if (state.requestId != queryId && state.requestId != pendingId && !(overridden && previous != null && pendingId == null)) return
+        if (previous != null && !state.isNewer(previous)) return
+        if (state.reason == "stale_target" || state.bundleId.isEmpty()) {
+            _layoutMessage.value = "layout.wait"
+            return
+        }
+        if (state.layoutSessionId.isBlank() || state.targetEpoch <= 0) return
+        binding = state
+        if (state.result == "pending") return
+        layoutTimeout?.cancel()
+        val choice = pendingChoice
+        pendingChoice = null
+        pendingId = null
+        queryId = null
+        if (previous == null && currentHostId.isNotBlank()) preferenceKey = "remote.windowLayout.v1.$currentHostId.${state.bundleId}"
+        _snugSpec.value = _snugSpec.value.copy(enabled = state.effectiveMode == "dedicated")
+        _maximizeWindow.value = state.maximizeActive
+        _canRestore.value = state.allowControl
+        _layoutReady.value = state.allowControl && state.adjustable && !state.restorePending
+        _layoutMessage.value = state.message
+        if (state.message.isNotBlank()) showToast(L10n.t(state.message))
+        if (!_layoutReady.value || overridden) {
+            nextChoice = null
+            return
+        }
+        if (!state.success) return submitLayout()
+        preferenceKey?.let { key ->
+            if (previous == null) {
+                val raw = prefs.getString(key, null)
+                val saved = LayoutChoice.entries.firstOrNull { it.name.lowercase() == raw }
+                if (saved != null && saved != LayoutChoice.RESTORE && !state.matches(saved)) return chooseLayout(saved)
+            }
+            if (choice != null && state.matches(choice) && state.clientRevision == revision) {
+                if (choice == LayoutChoice.RESTORE) prefs.edit().remove(key).apply()
+                else prefs.edit().putString(key, choice.name.lowercase()).apply()
+            }
+        }
+        submitLayout()
     }
 
     fun setSplitFocus(focus: DingPinSplitFocus) {
@@ -2621,11 +2806,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             pendingVisit = WorkspaceRead(currentHostId, pinId, target.windowId, botId, entryId)
                 .takeIf { validVisit(it, pinId, target.windowId) }
         }
-        val useVd = wantsDedicatedDisplay
 
         val payload = JSONObject().apply {
             put("pinId", pinId)
-            put("useVirtualDisplay", useVd)
         }.toString()
         val rc = OpenUUNativeBridge.nativeSendDingPinExt(runtimeHandle, "start_watch_pin_remote", payload)
         if (rc != 0) {
@@ -2664,6 +2847,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             activeWindowIdAtomic = windowId
             _videoStage.value = stage
             _videoTelemetry.value = VideoTelemetry()
+            _videoDimensions.value = 0 to 0
             _hostVideoStats.value = null
         }
         if (windowId == 0 || stage == "ws.video_failed") {
@@ -2714,14 +2898,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             )
             if (windowId != 0) syncMagneticSnapMode(_touchMode.value == TouchMode.DIRECT_TOUCH)
         }
-    }
-
-    // Enqueue on the same thread as start_session / mobile_viewport so they cannot overtake it.
-    private fun sendDisplayConfig(dedicated: Boolean) {
-        if (runtimeHandle == 0L) return
-        OpenUUNativeBridge.nativeSendDingPinExt(
-            runtimeHandle, "adapt_config", JSONObject().put("useVirtualDisplay", dedicated).toString()
-        )
+        bindLayout()
     }
 
     private fun sendDingPinExt(kind: String, payloadJson: String) {
@@ -2762,23 +2939,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             openFullDesktopFallback()
         }
-    }
-
-    fun handleCloudLoginQrIfNeeded(rawText: String): Boolean {
-        val trimmed = rawText.trim()
-        val ticket = when {
-            trimmed.startsWith("tally-login://", ignoreCase = true) ->
-                trimmed.substringAfter("://").substringBefore('?').substringBefore('/').trim()
-            trimmed.startsWith("tally://login", ignoreCase = true) ->
-                runCatching { Uri.parse(trimmed).getQueryParameter("ticket").orEmpty().trim() }.getOrDefault("")
-            else -> ""
-        }
-        if (ticket.isEmpty()) return false
-        viewModelScope.launch {
-            val ok = cloudAccount.confirmQrLogin(ticket)
-            showToast(if (ok) "已授权电脑端登录" else (cloudAccount.state.value.errorMessage ?: "扫码登录授权失败"))
-        }
-        return true
     }
 
     // --- OpenUU Video / Window / Input Controls ---
@@ -2923,13 +3083,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun resizeActiveWindowToViewport() {
-        val win = _activeWindowId.value
-        if (runtimeHandle == 0L || win == 0) return
-        val sz = _viewportLogicalSize.value
-        OpenUUNativeBridge.nativeSendResizeWindow(runtimeHandle, win, sz.width, sz.height)
-    }
-
     fun clearTouchFeedback() {
         _touchFeedback.value = null
     }
@@ -2941,23 +3094,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             put("magneticSnapEnabled", enabled && !isDesktop)
         }.toString()
         sendDingPinExt("touch_native_config", payload)
-    }
-
-    fun toggleMobileStageFit(
-        enabled: Boolean = !_activeAdaptState.value.mobileStageFitActive,
-        width: Int = 430,
-        height: Int = 840
-    ) {
-        val winId = _activeWindowId.value
-        val payload = JSONObject().apply {
-            put("enabled", enabled)
-            if (winId > 0) put("windowId", winId)
-            put("targetWidth", width)
-            put("targetHeight", height)
-        }.toString()
-        sendDingPinExt("mobile_stage_fit", payload)
-        _activeAdaptState.value = _activeAdaptState.value.copy(mobileStageFitActive = enabled)
-        showToast(if (enabled) "已开启 430px 手机画布贴合" else "已还原 Mac 窗口原始尺寸")
     }
 
     private fun touchModeKey(windowId: Int) =
@@ -3069,9 +3205,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         awaitRemoteWindow(RemoteWindowTarget(app.bundleId, windowId), app.name)
         if (app.isInstalledOnly || windowId == 0) {
             performAppAction(action = 0, bundleId = app.bundleId, pid = app.pid.toInt(), windowId = windowId)
-        }
-        if (_allowControl.value && _supportsVirtualDisplay.value) {
-            sendDisplayConfig(wantsDedicatedDisplay)
         }
         if (OpenUUNativeBridge.nativeStartRemoteSession(runtimeHandle, app.bundleId, windowId) != 0) {
             startupFailed("ws.remote_busy")
@@ -3375,103 +3508,19 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         ).any { it in low }
     }
 
-    fun toggleSnugEnabled() {
-        val next = !_snugSpec.value.enabled
-        _snugSpec.value = _snugSpec.value.copy(enabled = next)
-        prefs.edit().putBoolean(hostKey(KEY_SNUG_ENABLED), next).apply()
-        syncSnugViewport(forceRestoreAll = !next)
-    }
-
     fun setSnugDensity(preset: SnugDensityPreset) {
         val cur = _snugSpec.value
-        val targetSteps = when (preset) {
-            SnugDensityPreset.LARGE -> 3
-            SnugDensityPreset.STANDARD -> 2
-            SnugDensityPreset.COMPACT -> 0
-        }
-        val fontDelta = targetSteps - cur.fontZoomSteps
-        _snugSpec.value = cur.copy(
-            densityPreset = preset,
-            densityPercent = preset.percent,
-            fontZoomSteps = targetSteps,
-            pendingFontZoomDelta = fontDelta
-        )
+        val next = cur.copy(densityPreset = preset)
+        _snugSpec.value = next
         prefs.edit()
             .putString(KEY_SNUG_DENSITY, preset.name.lowercase())
-            .putInt(KEY_SNUG_DENSITY_PCT, preset.percent)
-            .putInt(KEY_SNUG_FONT_STEPS, targetSteps)
             .apply()
-        if (_snugSpec.value.enabled) syncSnugViewport(explicitFontZoomDelta = fontDelta)
-    }
-
-    fun setSnugDensityPercent(percent: Int) {
-        val clamped = percent.coerceIn(75, 150)
-        val matchedPreset = when (clamped) {
-            85 -> SnugDensityPreset.COMPACT
-            100 -> SnugDensityPreset.STANDARD
-            125 -> SnugDensityPreset.LARGE
-            else -> _snugSpec.value.densityPreset
-        }
-        _snugSpec.value = _snugSpec.value.copy(densityPreset = matchedPreset, densityPercent = clamped)
-        prefs.edit()
-            .putInt(KEY_SNUG_DENSITY_PCT, clamped)
-            .putString(KEY_SNUG_DENSITY, matchedPreset.name.lowercase())
-            .apply()
-        if (_snugSpec.value.enabled) syncSnugViewport()
-    }
-
-    fun stepSnugDensityPercent(delta: Int) {
-        setSnugDensityPercent(_snugSpec.value.effectiveDensityPercent + delta)
     }
 
     fun toggleSnugFollowRotation() {
         val next = !_snugSpec.value.followRotation
         _snugSpec.value = _snugSpec.value.copy(followRotation = next)
         prefs.edit().putBoolean(KEY_SNUG_FOLLOW_ROTATION, next).apply()
-        syncSnugViewport()
-    }
-
-    fun isSnugBundleExcluded(bundleId: String): Boolean {
-        val low = bundleId.trim().lowercase()
-        return low.isNotEmpty() && low in _snugSpec.value.excludedBundleIds
-    }
-
-    fun toggleSnugExcludedBundle(bundleId: String) {
-        val low = bundleId.trim().lowercase()
-        if (low.isEmpty()) return
-        val next = _snugSpec.value.excludedBundleIds.toMutableSet()
-        if (!next.add(low)) next.remove(low)
-        _snugSpec.value = _snugSpec.value.copy(excludedBundleIds = next)
-        prefs.edit().putStringSet(KEY_SNUG_EXCLUDED_BUNDLES, next).apply()
-        syncSnugViewport()
-    }
-
-    fun setSnugDisconnectGrace(grace: SnugDisconnectGrace) {
-        _snugSpec.value = _snugSpec.value.copy(disconnectGrace = grace)
-        prefs.edit().putInt(KEY_SNUG_GRACE_SECS, grace.seconds).apply()
-        if (_snugSpec.value.enabled) syncSnugViewport()
-    }
-
-    fun toggleSnugPreserveWidth() {
-        val next = !_snugSpec.value.preserveWidthOnOverflow
-        _snugSpec.value = _snugSpec.value.copy(preserveWidthOnOverflow = next)
-        prefs.edit().putBoolean(KEY_SNUG_PRESERVE_WIDTH, next).apply()
-        if (_snugSpec.value.enabled) syncSnugViewport()
-    }
-
-    fun stepSnugFontZoom(delta: Int) {
-        if (delta == 0) return
-        val cur = _snugSpec.value
-        val nextSteps = (cur.fontZoomSteps + delta).coerceIn(-4, 8)
-        _snugSpec.value = cur.copy(fontZoomSteps = nextSteps, pendingFontZoomDelta = delta)
-        prefs.edit().putInt(KEY_SNUG_FONT_STEPS, nextSteps).apply()
-        syncSnugViewport(explicitFontZoomDelta = delta)
-    }
-
-    fun restoreSnugWindowsNow() {
-        _snugSpec.value = _snugSpec.value.copy(enabled = false)
-        prefs.edit().putBoolean(hostKey(KEY_SNUG_ENABLED), false).apply()
-        syncSnugViewport(forceRestoreAll = true)
     }
 
     fun syncSnugViewport(
@@ -3479,8 +3528,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         canvasHeightDp: Float = _snugSpec.value.canvasHeightDp,
         densityScale: Float = _snugSpec.value.densityScale,
         isTablet: Boolean = _snugSpec.value.isTablet,
-        explicitFontZoomDelta: Int = 0,
-        forceRestoreAll: Boolean = false
     ) {
         val updated = _snugSpec.value.copy(
             canvasWidthDp = canvasWidthDp,
@@ -3490,34 +3537,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             targetWindowId = activeWindowIdAtomic
         )
         _snugSpec.value = updated
-        if (runtimeHandle == 0L || (!_connectionPhase.value.isConnected && !forceRestoreAll)) return
-        if (canvasWidthDp < 180f || canvasHeightDp < 180f) {
-            if (!forceRestoreAll) return
+        if (nextChoice != null) submitLayout()
+        else if (updated.enabled && (pendingChoice == null || pendingChoice == LayoutChoice.DEDICATED)) {
+            chooseLayout(LayoutChoice.DEDICATED)
         }
-        val activeBundle = _activeAdaptState.value.bundleId.lowercase()
-        val isExcluded = activeBundle.isNotEmpty() && activeBundle in updated.excludedBundleIds
-        val isLandscapePhone = !updated.isTablet && updated.canvasWidthDp > updated.canvasHeightDp && updated.canvasHeightDp > 0f
-        val blockedByRotation = !updated.followRotation && isLandscapePhone
-        val shouldEnable = updated.enabled && !forceRestoreAll && !isExcluded && !blockedByRotation
-
-        OpenUUNativeBridge.nativeSendMobileViewport(
-            runtimeHandle,
-            shouldEnable,
-            canvasWidthDp.coerceAtLeast(180f),
-            canvasHeightDp.coerceAtLeast(180f),
-            densityScale.coerceAtLeast(1f),
-            updated.preferredBaseWidth,
-            updated.deviceKind,
-            activeWindowIdAtomic,
-            explicitFontZoomDelta,
-            true,
-            updated.fontZoomSteps,
-            if (updated.preserveWidthOnOverflow) 1 else 0,
-            updated.deferRestoreUntilDisconnect,
-            true,
-            updated.disconnectGrace.seconds,
-            forceRestoreAll
-        )
     }
 
     fun cycleWatchedPin(stepDelta: Int) {
@@ -3551,7 +3574,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         connectionDebugLog.apply {
             diagnosticTarget = target.trim()
             diagnosticPin = pin.trim()
-            record("开始链路检测 directOnly=${_directOnlyNoRelay.value} ${networkSummary()}")
+            record("开始链路检测 ${networkSummary()}")
         }
         _diagIsRunning.value = true
         _diagProgressText.value = L10n.t("diag.stage_handshake")
@@ -3747,9 +3770,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 _connectionPhase.value = ConnectionPhase.Connected(host)
                 finishNearbyDiscovery()
                 storeSuccessfulConnection(host)
-                _supportsVirtualDisplay.value = true
-                _virtualDisplayEnabled.value = hostPreference(KEY_USE_VIRTUAL_DISPLAY)
-                _snugSpec.value = _snugSpec.value.copy(enabled = hostPreference(KEY_SNUG_ENABLED))
+                capabilities = null
+                revision = 0
+                bindLayout()
                 refreshIdentityAndBook()
                 hevcFailedThisSession = false
                 // Remote playback is disabled on Android. Local transcription is independent.
@@ -3932,7 +3955,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             is ControlEvent.ListAppsResp -> {
                 catalogRevision++
                 _remoteApps.value = RemoteAppSummary.grouped(event.apps)
-                decodeIconsFromApps(event.apps)
                 // A partial app list during an exit/reopen is not a close notification.
                 selectPendingRemoteWindow()
             }
@@ -4081,9 +4103,11 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 }.getOrNull() ?: return
                 val appOnlyPins = filterAppWindowPins(snap.pins)
                 if (!snap.allowControl) releaseRemoteDrag()
-                _supportsVirtualDisplay.value = snap.supportsVirtualDisplay ?: true
+                val changed = capabilities != snap.windowLayout || _allowControl.value != snap.allowControl
+                capabilities = snap.windowLayout
                 _lastWatchSync.value = System.currentTimeMillis()
                 _allowControl.value = snap.allowControl
+                if (changed) bindLayout()
                 _follows.value = snap.follows
                 _watchedPins.value = appOnlyPins
                 val visible = appOnlyPins.map { it.id }.toSet()
@@ -4102,7 +4126,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                     _selectedPinId.value = null
                 }
                 resolveWatchNotification()
-                decodeIconsFromPins(appOnlyPins)
                 if (pendingWindowTarget?.bundleId?.isBlank() == true) {
                     val pin = appOnlyPins.firstOrNull { it.id == _pendingRemotePinId.value } ?: return
                     pendingWindowTarget = RemoteWindowTarget(pin.bundleID, pin.windowId?.toInt() ?: 0)
@@ -4204,6 +4227,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
+            "window_layout_state" -> {
+                val state = runCatching { extJson.decodeFromString(LayoutReport.serializer(), payloadJson) }.getOrNull() ?: return
+                receiveLayout(state)
+            }
             "adapt_state" -> {
                 val adapt = runCatching {
                     extJson.decodeFromString(DingPinAdaptState.serializer(), payloadJson)
@@ -4213,9 +4240,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 if (!selectedBundle.isNullOrEmpty() && !selectedBundle.equals(adapt.bundleId, ignoreCase = true)) return
                 if (_inRemoteWorkspace.value && _allowControl.value && adapt.adaptStatus == "permission_missing") {
                     if (_activeAdaptState.value.adaptStatus != adapt.adaptStatus) showToast(L10n.t("ws.adapt_perm"))
-                } else if (wantsDedicatedDisplay && _activeAdaptState.value.useVirtualDisplay && !adapt.useVirtualDisplay &&
-                    adapt.bundleId != OpenUUConstants.FULL_DESKTOP_BUNDLE_ID && _inRemoteWorkspace.value) {
-                    showToast(L10n.t("settings.fallback"))
                 }
                 _activeAdaptState.value = adapt
             }
@@ -4228,48 +4252,6 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
-    }
-
-    private fun decodeIconsFromApps(apps: List<RemoteAppSummary>) {
-        if (apps.isEmpty()) return
-        viewModelScope.launch(Dispatchers.Default) {
-            val next = _appIcons.value.toMutableMap()
-            var changed = false
-            apps.forEach { app ->
-                if (app.iconPngB64.isNotBlank() && !next.containsKey(app.bundleId)) {
-                    decodeB64Bitmap(app.iconPngB64)?.let {
-                        next[app.bundleId] = it
-                        changed = true
-                    }
-                }
-            }
-            if (changed) _appIcons.value = next
-        }
-    }
-
-    private fun decodeIconsFromPins(pins: List<CompanionPinSummary>) {
-        if (pins.isEmpty()) return
-        viewModelScope.launch(Dispatchers.Default) {
-            val next = _appIcons.value.toMutableMap()
-            var changed = false
-            pins.forEach { pin ->
-                val b64 = pin.iconBase64.orEmpty()
-                if (b64.isNotBlank() && !next.containsKey(pin.bundleID)) {
-                    decodeB64Bitmap(b64)?.let {
-                        next[pin.bundleID] = it
-                        changed = true
-                    }
-                }
-            }
-            if (changed) _appIcons.value = next
-        }
-    }
-
-    private fun decodeB64Bitmap(base64: String): ImageBitmap? {
-        return runCatching {
-            val bytes = Base64.decode(base64, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }.getOrNull()
     }
 
     private fun showRemoteBanner(banner: RemoteNotificationBanner) {
@@ -4382,14 +4364,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         private const val PREFS_NAME = "dingpin_openuu_prefs"
         private const val KEY_LAST_TARGET = "last_target"
         private const val KEY_LAST_PIN = "last_pin"
-        private const val KEY_WAN_DIRECT_ONLY = "wan_direct_only"
         // Keep the old shared choice for desktop only; windows start with direct touch as in 1.5.
         private const val KEY_DESKTOP_TOUCH_MODE = "touch_mode"
         private const val KEY_WINDOW_TOUCH_MODE = "touch_mode.window"
         private const val KEY_VIDEO_FIT = "video_fit"
         private const val KEY_QUALITY_PRESET = "quality_preset"
         private const val KEY_HIGH_REFRESH = "stream_high_refresh_enabled"
-        private const val KEY_USE_VIRTUAL_DISPLAY = "use_virtual_display_smart_v2"
         private const val KEY_AUTO_IME_ON_TAP = "auto_ime_on_tap"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_APP_LANGUAGE = "app_language"
@@ -4399,15 +4379,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         private const val KEY_AUTO_RECONNECT = "auto_reconnect_last_mac"
         private const val KEY_REMOTE_BEZEL_MODE = "remote_bezel_mode"
         private const val KEY_FULL_DESKTOP_VIEW_MODE = "full_desktop_view_mode"
-        private const val KEY_SNUG_ENABLED = "snug_viewport_enabled"
         private const val KEY_SNUG_DENSITY = "snug_viewport_density"
-        private const val KEY_SNUG_DENSITY_PCT = "snug_viewport_density_pct"
         private const val KEY_SNUG_FOLLOW_ROTATION = "snug_follow_rotation"
-        private const val KEY_SNUG_EXCLUDED_BUNDLES = "snug_excluded_bundles"
-        private const val KEY_SNUG_PRESERVE_WIDTH = "snug_preserve_width"
-        private const val KEY_SNUG_DEFER_RESTORE = "snug_defer_restore"
-        private const val KEY_SNUG_GRACE_SECS = "snug_grace_secs"
-        private const val KEY_SNUG_FONT_STEPS = "snug_font_steps"
 
         fun filterAppWindowPins(pins: List<CompanionPinSummary>): List<CompanionPinSummary> =
             pins.filter { it.sourceKind == "window" && !it.isFullDesktop }

@@ -640,3 +640,7 @@
 "settings.compact.network_permissions_diag" = "Réseau, autorisations et diagnostics";
 "settings.compact.about" = "À propos";
 "settings.compact.bound_hosts" = "%d/%d ordinateurs associés";
+"settings.compact.pause_all_alerts" = "Mettre toutes les alertes en pause";
+"settings.compact.hotkeys_startup" = "Raccourcis et démarrage";
+"capsule.hide" = "Masquer la capsule";
+"win.agent_hotkeys_hint" = "Raccourcis : Ctrl+Alt+P Ouvrir l'espace · Ctrl+Alt+H Afficher/masquer la capsule · Ctrl+Alt+Maj+P Écran privé";

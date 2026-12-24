@@ -88,20 +88,6 @@ public sealed class ControlEventEnvelope
     [JsonPropertyName("kind")] public string? Kind { get; set; }
     [JsonPropertyName("payload_json")] public string? PayloadJson { get; set; }
     [JsonPropertyName("enabled")] public bool? Enabled { get; set; }
-    [JsonPropertyName("canvas_width_pt")] public float? CanvasWidthPt { get; set; }
-    [JsonPropertyName("canvas_height_pt")] public float? CanvasHeightPt { get; set; }
-    [JsonPropertyName("device_pixel_ratio")] public float? DevicePixelRatio { get; set; }
-    [JsonPropertyName("preferred_base_width")] public uint? PreferredBaseWidth { get; set; }
-    [JsonPropertyName("device_kind")] public string? DeviceKind { get; set; }
-    [JsonPropertyName("target_window_id")] public uint? TargetWindowId { get; set; }
-    [JsonPropertyName("font_zoom_delta")] public int? FontZoomDelta { get; set; }
-    [JsonPropertyName("has_default_zoom_override")] public bool? HasDefaultZoomOverride { get; set; }
-    [JsonPropertyName("default_zoom_steps")] public int? DefaultZoomSteps { get; set; }
-    [JsonPropertyName("height_overflow_policy")] public uint? HeightOverflowPolicy { get; set; }
-    [JsonPropertyName("defer_restore_until_disconnect")] public bool? DeferRestoreUntilDisconnect { get; set; }
-    [JsonPropertyName("has_disconnect_grace_override")] public bool? HasDisconnectGraceOverride { get; set; }
-    [JsonPropertyName("disconnect_grace_secs")] public uint? DisconnectGraceSecs { get; set; }
-    [JsonPropertyName("force_restore_all")] public bool? ForceRestoreAll { get; set; }
     [JsonPropertyName("include_installed")] public bool? IncludeInstalled { get; set; }
     [JsonPropertyName("action")] public int? Action { get; set; }
     [JsonPropertyName("pid")] public uint? Pid { get; set; }
@@ -117,7 +103,11 @@ public sealed class NativeWindowJsonItem
 
 public sealed class WatchPinsSnapshotExt
 {
-    [JsonPropertyName("supportsVirtualDisplay")] public bool SupportsVirtualDisplay => false;
+    [JsonPropertyName("windowLayout")] public object WindowLayout => new
+    {
+        protocolVersion = 1, supportsDedicatedDisplay = false, supportsMaximize = true
+    };
+    [JsonPropertyName("watchRules")] public object WatchRules => new { };
     [JsonPropertyName("allowControl")] public bool AllowControl { get; set; }
     [JsonPropertyName("pins")] public List<object> Pins { get; set; } = new();
     [JsonPropertyName("hostScreenLocked")] public bool HostScreenLocked { get; set; }
@@ -165,11 +155,8 @@ public sealed class AdaptStateExt
     [JsonPropertyName("pinId")] public string? PinId { get; set; }
     [JsonPropertyName("bundleId")] public string BundleId { get; set; } = string.Empty;
     [JsonPropertyName("profile")] public string Profile { get; set; } = "generic";
-    [JsonPropertyName("useVirtualDisplay")] public bool UseVirtualDisplay { get; set; }
     [JsonPropertyName("splitPaneRatio")] public double? SplitPaneRatio { get; set; }
     [JsonPropertyName("recommendedGesturePreset")] public string RecommendedGesturePreset { get; set; } = "trackpad";
-    [JsonPropertyName("mobileStageFitActive")] public bool MobileStageFitActive { get; set; }
-    [JsonPropertyName("supportsMobileStageFit")] public bool SupportsMobileStageFit { get; set; }
     [JsonPropertyName("adaptStatus")] public string? AdaptStatus { get; set; }
     [JsonPropertyName("zoomSupported")] public bool? ZoomSupported { get; set; }
     [JsonPropertyName("recommendedSplitFocus")] public string? RecommendedSplitFocus { get; set; }

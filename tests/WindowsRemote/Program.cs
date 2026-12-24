@@ -1,3 +1,5 @@
+using DingPin.Windows.Services.Viewport;
+using System.Text.Json;
 using DingPin.Windows.Services;
 
 static void Check(bool ok, string message)
@@ -48,3 +50,20 @@ Check(relay.Update(37) == (60, 5500), "Relay recovers cleanly below hysteresis m
 Check(relay.Update(210) == (24, 1800), "Elevated relay tier");
 Check(relay.Update(290) == (18, 1300), "Severe relay tier");
 Console.WriteLine("Remote video replay: LAN congestion, relay hysteresis, recovery, encoder pacing and output watchdog passed.");
+
+using var layouts = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "window-layout-cases.json")));
+foreach (var item in layouts.RootElement.GetProperty("requests").EnumerateArray())
+{
+    var seq = new LayoutSequence();
+    var request = LayoutRequest.Parse(item.GetProperty("request").GetRawText())!;
+    if (request.LayoutSessionId == "test") request = request with { LayoutSessionId = seq.Session };
+    var expected = item.GetProperty("windows").GetString();
+    Check(seq.Accept(request, 123, true) == expected, item.ToString());
+    if (expected != "apply") continue;
+    Check(seq.Accept(request, 123, true) == "replay", "Duplicate must not overwrite baseline");
+    Check(seq.Accept(request, 123, false) == "permission_denied", "Revoke control");
+    Check(seq.Accept(request with { RequestId = "another" }, 123, true) == "superseded", "Late intent");
+    seq.Retire();
+    Check(seq.Accept(request, 123, true) == "stale_target", "Reused window after retirement");
+}
+Console.WriteLine("Window layout replay passed");

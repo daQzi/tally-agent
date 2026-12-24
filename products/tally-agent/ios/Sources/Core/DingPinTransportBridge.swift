@@ -529,50 +529,6 @@ public final class DingPinTransportBridge: @unchecked Sendable {
         #endif
     }
 
-    @discardableResult
-    public func sendMobileViewport(
-        enabled: Bool,
-        canvasWidthPt: Float,
-        canvasHeightPt: Float,
-        devicePixelRatio: Float,
-        preferredBaseWidth: UInt32,
-        deviceKind: String,
-        targetWindowID: UInt32,
-        fontZoomDelta: Int32,
-        hasDefaultZoomOverride: Bool,
-        defaultZoomSteps: Int32,
-        heightOverflowPolicy: UInt32,
-        deferRestoreUntilDisconnect: Bool,
-        hasDisconnectGraceOverride: Bool,
-        disconnectGraceSecs: UInt32,
-        forceRestoreAll: Bool
-    ) -> Bool {
-        #if canImport(CDingPinTransport)
-        return deviceKind.withCString { kindPtr in
-            openuu_send_mobile_viewport(
-                runtime,
-                enabled,
-                canvasWidthPt,
-                canvasHeightPt,
-                devicePixelRatio,
-                preferredBaseWidth,
-                kindPtr,
-                targetWindowID,
-                fontZoomDelta,
-                hasDefaultZoomOverride,
-                defaultZoomSteps,
-                heightOverflowPolicy,
-                deferRestoreUntilDisconnect,
-                hasDisconnectGraceOverride,
-                disconnectGraceSecs,
-                forceRestoreAll
-            ) == 0
-        }
-        #else
-        return false
-        #endif
-    }
-
     public func diagnoseActiveSession(
         onProgress: @escaping @Sendable (String) -> Void,
         onResult: @escaping @Sendable (String) -> Void
@@ -644,12 +600,6 @@ public final class DingPinTransportBridge: @unchecked Sendable {
     public func requestKeyframe(windowID: UInt32) {
         #if canImport(CDingPinTransport)
         _ = openuu_request_keyframe(runtime, windowID)
-        #endif
-    }
-
-    public func sendResizeWindow(windowID: UInt32, width: Float, height: Float) {
-        #if canImport(CDingPinTransport)
-        _ = openuu_send_resize_window(runtime, windowID, width, height)
         #endif
     }
 

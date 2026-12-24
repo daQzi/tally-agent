@@ -6,7 +6,6 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
-using System.Windows.Automation;
 using DingPin.Windows.Models;
 using DingPin.Windows.Services.Viewport;
 
@@ -279,41 +278,6 @@ public sealed class HostAppLibraryCatalog
         }
 
         return results;
-    }
-
-    internal static bool StudioAction(ulong handle, string title, string action, Func<bool> authorize)
-    {
-        var hwnd = unchecked((IntPtr)(long)handle);
-        if (action == "raise") return CurrentTitle(handle) == title && authorize() && SetForegroundWindow(hwnd);
-        if (action != "refresh") return false;
-        // Never search the desktop, a web document, or another window for a substitute.
-        var root = AutomationElement.FromHandle(hwnd);
-        var condition = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ToolBar);
-        var bars = root.FindAll(TreeScope.Descendants, condition);
-        string[] labels = ["refresh", "reload", "reload this page", "刷新", "重新加载此页", "重新加载"];
-        InvokePattern? found = null;
-        foreach (AutomationElement bar in bars)
-        {
-            var node = bar;
-            while (node != null && !Automation.Compare(node, root) && node.Current.ControlType != ControlType.Document)
-                node = TreeWalker.ControlViewWalker.GetParent(node);
-            if (node == null || !Automation.Compare(node, root)) continue;
-            foreach (AutomationElement button in bar.FindAll(TreeScope.Children,
-                         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button)))
-            {
-                if (!labels.Contains(button.Current.Name, StringComparer.OrdinalIgnoreCase)) continue;
-                if (found != null || !button.Current.IsEnabled || !button.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern)) return false;
-                found = (InvokePattern)pattern;
-            }
-        }
-        if (found == null || CurrentTitle(handle) != title || !authorize()) return false;
-        found.Invoke(); return true;
-    }
-
-    internal static string CurrentTitle(ulong handle)
-    {
-        var title = new StringBuilder(512);
-        return GetWindowText(unchecked((IntPtr)(long)handle),title,title.Capacity) > 0 ? title.ToString().Trim() : "";
     }
 
     internal static bool MatchesWindow(uint windowId, uint pid, string bundleId)

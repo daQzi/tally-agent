@@ -1,6 +1,7 @@
 import AppKit
 import DingPinCore
 import Foundation
+import os
 import TallySharedUI
 
 @Observable
@@ -12,10 +13,24 @@ public final class CompanionController {
     public var sessionToken: String = CompanionSecurityToken.generateHexToken(byteCount: 16)
     public var allowControl: Bool = true {
         didSet {
+            syncFastInputState()
             if !allowControl {
                 openuuInjector.releaseRemoteInput()
                 openuuCaptureManager?.cancelWindowFollow()
+                if oldValue && openuuClientConnected {
+                    cancelOpenUUSessionEvents()
+                    openuuCaptureManager?.useVirtualDisplayMode = false
+                    openuuSessionTask = Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        await self.releaseLayout()
+                        guard !Task.isCancelled else { return }
+                        self.resetLayoutFocus(self.layout.window)
+                        self.openuuSessionTask = nil
+                        self.drainOpenUUSessionEvents()
+                    }
+                }
             }
+            if oldValue != allowControl { pushHostStatusSnapshot() }
             refreshAccessNotice()
         }
     }
@@ -25,7 +40,9 @@ public final class CompanionController {
     public var openuuFormattedCode: String = ""
     public var openuuPin: String = UserDefaults.standard.string(forKey: "dingpin.openuu.pin") ?? ""
     public var openuuTicket: String = ""
-    public var openuuClientConnected: Bool = false
+    public var openuuClientConnected: Bool = false {
+        didSet { syncFastInputState() }
+    }
     public var hasConnectedMobileClient: Bool { openuuClientConnected }
     public var openuuLinkMode: String = ""
     public var openuuLinkRTTMs: UInt32 = 0
@@ -38,11 +55,28 @@ public final class CompanionController {
     public var availableAddresses: [CompanionNetworkAddress] = []
     public var selectedAddressIndex: Int = 0
     public var lastClientIP: String?
-    public var lastClientActivityAt: Date?
+    @ObservationIgnored public var lastClientActivityAt: Date?
     public var lastActionToast: String = ""
     public var errorMessage: String?
     public var isPrivacyCurtainActive: Bool = false { didSet { refreshAccessNotice() } }
-    public private(set) var accessPaused = UserDefaults.standard.bool(forKey: "dingpin.remote.accessPaused")
+    public private(set) var accessPaused = UserDefaults.standard.bool(forKey: "dingpin.remote.accessPaused") {
+        didSet { syncFastInputState() }
+    }
+    @ObservationIgnored private nonisolated let fastInputState = OSAllocatedUnfairLock(
+        initialState: (connected: false, allowControl: true, paused: false, lastWindowID: UInt32(0))
+    )
+
+    private func syncFastInputState() {
+        let connected = openuuClientConnected
+        let control = allowControl
+        let paused = accessPaused
+        fastInputState.withLock { state in
+            state.connected = connected
+            state.allowControl = control
+            state.paused = paused
+            if !connected { state.lastWindowID = 0 }
+        }
+    }
     public private(set) var hasActiveVirtualDisplay: Bool = false
     private var rescueStateRevision: Int = 0
     public var needsWindowOrVirtualDisplayRescue: Bool {
@@ -65,8 +99,6 @@ public final class CompanionController {
     private var openuuCaptureManager: MultiWindowCaptureManager?
     private let openuuInjector = InputInjector()
     private let openuuVirtualDisplay = VirtualDisplayManager()
-    private var lastMobileVirtualDisplaySize: CGSize?
-    private var pendingMobileViewportEvent: ControlEventMessage?
     private let openuuClipboard = ClipboardSyncManager()
     private let openuuSleepPreventer = SleepPreventer()
     private var openuuIdentityPollTask: Task<Void, Never>?
@@ -87,8 +119,6 @@ public final class CompanionController {
     private var openuuSessionEvents: [ControlEventMessage] = []
     private var openuuSessionTask: Task<Void, Never>?
     private var connectionCleanup: Task<Void, Never>?
-    private var stopSessionVDTeardownTask: Task<Void, Never>?
-    private var pendingStopBundle: String?
     private var openSequence: UInt64 = 0
     private var openStartedAt: TimeInterval = 0
     public let linkDiagnosticsCoordinator = LinkDiagnosticsCoordinator()
@@ -97,6 +127,9 @@ public final class CompanionController {
 
     private var stageGraceTask: Task<Void, Never>?
     private var appIconBase64Cache: [String: String] = [:]
+    private var appListPushTask: Task<Void, Never>?
+    private var appListPushPendingIncludeInstalled = false
+    private var appListPushPending = false
 
     private weak var appState: AppState?
 
@@ -281,6 +314,8 @@ public final class CompanionController {
             return
         }
         isStarting = true
+        await recovery?.value
+        guard isStarting, !accessPaused else { return }
         errorMessage = nil
         refreshNetworkAddresses()
 
@@ -457,46 +492,19 @@ public final class CompanionController {
         }
     }
 
-    private func cachedIconBase64(forBundleID bundleID: String, pid: Int32? = nil) -> String? {
-        let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return nil }
-        if let existing = appIconBase64Cache[key] { return existing }
-        guard let image = AppIconCache.shared.icon(pid: pid, bundleID: key) else { return nil }
-        let targetPx = 48
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: targetPx,
-            pixelsHigh: targetPx,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ),
-        let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = ctx
-        image.draw(
-            in: NSRect(x: 0, y: 0, width: targetPx, height: targetPx),
-            from: .zero,
-            operation: .copy,
-            fraction: 1.0
-        )
-        NSGraphicsContext.restoreGraphicsState()
-        guard let pngData = rep.representation(using: .png, properties: [:]) else { return nil }
-        let encoded = pngData.base64EncodedString()
-        appIconBase64Cache[key] = encoded
-        return encoded
-    }
-
     // MARK: - OpenUU (MIT) QUIC / iroh Host + Tally Agent Extension Orchestration
 
     private struct OpenUUHostStateExt: Encodable {
-        let supportsVirtualDisplay = true
+        struct Capabilities: Encodable {
+            let protocolVersion = 1
+            let supportsDedicatedDisplay = AXIsProcessTrusted() && CGPreflightScreenCaptureAccess() &&
+                NSClassFromString("CGVirtualDisplay") != nil
+            let supportsMaximize = AXIsProcessTrusted()
+        }
+        let windowLayout = Capabilities()
         let allowControl: Bool
         let pins: [String] = []
+        let watchRules: [String: String] = [:]
         let hostScreenLocked: Bool
         let keepAwakeActive: Bool
     }
@@ -511,11 +519,8 @@ public final class CompanionController {
         let pinId: String?
         let bundleId: String
         let profile: String
-        let useVirtualDisplay: Bool
         let splitPaneRatio: Double?
         let recommendedGesturePreset: String
-        let mobileStageFitActive: Bool
-        let supportsMobileStageFit: Bool
         let adaptStatus: String?
         let zoomSupported: Bool?
         let recommendedSplitFocus: String?
@@ -592,9 +597,6 @@ public final class CompanionController {
         let windowId: UInt32?
         let enabled: Bool?
         let lockOnExit: Bool?
-        let useVirtualDisplay: Bool?
-        let targetWidth: Int?
-        let targetHeight: Int?
         let magneticSnapEnabled: Bool?
         let bundleId: String?
         let pid: UInt32?
@@ -641,8 +643,7 @@ public final class CompanionController {
         _ = bridge.setDirectOnly(directOnlyNoRelay)
 
         capManager.virtualDisplayManager = openuuVirtualDisplay
-        dedicatedDisplayFailed = false
-        capManager.useVirtualDisplayMode = allowControl
+        capManager.useVirtualDisplayMode = false
         capManager.dynamicResolutionEnabled = true
 
         openuuVirtualDisplay.onDisplayIDChanged = { [weak self] dispID in
@@ -691,13 +692,6 @@ public final class CompanionController {
             }
             bridge.captureGeneration.sendIfCurrent(session) {
                 bridge.sendWindowTopology(items)
-            }
-            if let pending = self.pendingMobileViewportEvent,
-               let pendingID = pending.target_window_id,
-               pendingID != 0,
-               capManager.acceptsMobileViewport(windowID: pendingID) {
-                self.pendingMobileViewportEvent = nil
-                self.enqueueOpenUUSessionEvent(pending)
             }
         }
         capManager.onWindowContentInset = { [weak self] winID, inset, size in
@@ -771,15 +765,11 @@ public final class CompanionController {
                     guard statusGeneration == bridge.captureGeneration.current else { return }
                     self.connectionCleanup?.cancel()
                     self.connectionCleanup = nil
-                    let wasReplacingActive = self.openuuClientConnected
+                    let wasReplacingActive = self.openuuClientConnected || self.restorePending || self.recovery != nil
                         || self.mobileViewportCoordinator.hasTrackedWindows
                         || (self.openuuCaptureManager?.activeStreamCount ?? 0) > 0
                         || self.openuuVirtualDisplay.hasActiveOrParkedVirtualDisplay
                     self.openuuStatusText = msg.replacingOccurrences(of: "openuu", with: "Tally", options: .caseInsensitive)
-                    self.stopSessionVDTeardownTask?.cancel()
-                    self.stopSessionVDTeardownTask = nil
-                    self.pendingStopBundle = nil
-                    self.pendingMobileViewportEvent = nil
                     self.cancelOpenUUSessionEvents()
                     self.openuuInjector.releaseRemoteInput()
                     if wasReplacingActive {
@@ -788,11 +778,7 @@ public final class CompanionController {
                         self.openuuCaptureManager?.stopAll()
                         let cleanup = Task { @MainActor in
                             guard !Task.isCancelled else { return }
-                            await self.openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
-                            guard !Task.isCancelled, statusGeneration == bridge.captureGeneration.current else { return }
-                            await self.mobileViewportCoordinator.restoreAllNowVerified(
-                                reason: "session_replaced", forceRestoreGeometry: true
-                            )
+                            await self.releaseLayout()
                         }
                         self.connectionCleanup = cleanup
                         await cleanup.value
@@ -801,17 +787,17 @@ public final class CompanionController {
                         self.connectionCleanup = nil
                         self.sharedTargets.removeAll()
                         self.openuuActiveBundleID = nil
-                        self.lastMobileVirtualDisplaySize = nil
                     }
                     OpenUULogger.shared.info("REMOTE", "client connected gen=\(statusGeneration) replaced=\(wasReplacingActive)")
                     self.remoteDevice = RemoteAccess.deviceName(msg)
                     self.lastInputBundle = nil
+                    self.layout = WindowLayoutSequence()
+                    self.resetLayoutFocus(0)
                     self.openuuClientConnected = true
                     self.appState?.markInitialAgentSetupCompletedIfNeeded(requireIntroPlayed: false)
                     self.refreshAccessNotice()
                     self.openuuCaptureManager?.setSessionGeneration(statusGeneration)
                     self.openuuCaptureManager?.setMobileFocusWindow(nil)
-                    self.mobileViewportCoordinator.cancelDisconnectRestore()
                     self.stageGraceTask?.cancel()
                     self.stageGraceTask = nil
                     self.lastClientActivityAt = Date()
@@ -833,19 +819,18 @@ public final class CompanionController {
                     guard statusGeneration == bridge.captureGeneration.current else { return }
                     OpenUULogger.shared.info("REMOTE", "client disconnected gen=\(statusGeneration)")
                     self.openuuStatusText = msg.replacingOccurrences(of: "openuu", with: "Tally", options: .caseInsensitive)
-                    self.stopSessionVDTeardownTask?.cancel()
-                    self.stopSessionVDTeardownTask = nil
-                    self.pendingStopBundle = nil
-                    self.pendingMobileViewportEvent = nil
                     self.openuuInjector.releaseRemoteInput()
                     self.openuuClientConnected = false
+                    self.appListPushTask?.cancel()
+                    self.appListPushTask = nil
+                    self.appListPushPending = false
+                    self.appListPushPendingIncludeInstalled = false
                     self.sharedTargets.removeAll()
                     self.refreshAccessNotice()
                     self.cancelOpenUUSessionEvents()
                     self.openuuLinkMode = ""
                     self.openuuLinkRTTMs = 0
                     self.openuuActiveBundleID = nil
-                    self.lastMobileVirtualDisplaySize = nil
                     self.refreshOpenUUDiagState()
                     self.openuuCaptureManager?.networkTier = .lan
                     self.openuuCaptureManager?.linkRTTMs = 0
@@ -860,7 +845,7 @@ public final class CompanionController {
                     self.connectionCleanup?.cancel()
                     let cleanup = Task { @MainActor in
                         guard !Task.isCancelled else { return }
-                        await self.openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
+                        await self.releaseLayout()
                     }
                     self.connectionCleanup = cleanup
                     await cleanup.value
@@ -868,16 +853,7 @@ public final class CompanionController {
                           !self.openuuClientConnected,
                           statusGeneration == bridge.captureGeneration.current else { return }
                     self.connectionCleanup = nil
-                    self.mobileViewportCoordinator.scheduleDisconnectRestore { [weak self] in
-                        guard let self, !self.openuuClientConnected else { return }
-                        await self.openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
-                        guard !self.openuuClientConnected else { return }
-                        self.openuuInjector.setVirtualDisplayID(0)
-                        self.openuuVirtualDisplay.destroyVirtualDisplay(forceImmediate: false)
-                        self.privacyCurtainManager.updateExcludedVirtualDisplay(nil)
-                        self.hasActiveVirtualDisplay = self.openuuVirtualDisplay.hasActiveOrParkedVirtualDisplay
-                        self.rescueStateRevision &+= 1
-                    }
+                    self.resetLayoutFocus(0)
                     self.scheduleStageGraceCleanup()
                 } else {
                     self.openuuStatusText = msg.replacingOccurrences(of: "openuu", with: "Tally", options: .caseInsensitive)
@@ -887,6 +863,35 @@ public final class CompanionController {
 
         bridge.onControlEvent = { [weak self, weak bridge] evt in
             let eventGeneration = bridge?.captureGeneration.current ?? 0
+            // Fast-path high-frequency mouse/scroll/key events straight onto the injector queue
+            // without hopping through @MainActor on every 60-120Hz touch sample.
+            if let self,
+               evt.type == "mouse" || evt.type == "scroll" || evt.type == "key" || evt.type == "text_commit" {
+                let route = self.fastInputState.withLock { state -> (deliver: Bool, windowChanged: Bool) in
+                    guard state.connected, state.allowControl, !state.paused else {
+                        return (false, false)
+                    }
+                    let wid = evt.window_id ?? 0
+                    let changed = wid != 0 && wid != state.lastWindowID
+                    if changed { state.lastWindowID = wid }
+                    return (true, changed)
+                }
+                if route.deliver {
+                    self.openuuInjector.handleControlEvent(evt)
+                    if route.windowChanged, let wid = evt.window_id {
+                        Task { @MainActor [weak self, weak bridge] in
+                            guard let self, let bridge, self.openuuBridge === bridge,
+                                  eventGeneration == bridge.captureGeneration.current,
+                                  self.openuuClientConnected, !self.accessPaused else { return }
+                            if let bundle = self.sharedTargets[wid], bundle != self.lastInputBundle {
+                                self.lastInputBundle = bundle
+                                self.refreshAccessNotice()
+                            }
+                        }
+                    }
+                    return
+                }
+            }
             let clipToken: UInt64? = (evt.type == "clipboard_sync")
                 ? self?.openuuInjector.beginPendingClipboardSync()
                 : nil
@@ -902,8 +907,8 @@ public final class CompanionController {
                 // restoring. Queue setup only; never replay input against a different window.
                 guard self.openuuClientConnected || self.connectionCleanup != nil else { return }
                 switch (evt.type, evt.kind) {
-                case ("start_session", _), ("stop_session", _), ("mobile_viewport", _),
-                     ("dingpin_ext", "adapt_config"), ("dingpin_ext", "mobile_focus_window"):
+                case ("start_session", _), ("stop_session", _), ("dingpin_ext", "window_layout"),
+                     ("dingpin_ext", "mobile_focus_window"), ("dingpin_ext", "exit_fullscreen_for_snug"):
                     self.enqueueOpenUUSessionEvent(evt)
                 case ("app_action", _) where evt.action == 0:
                     self.enqueueOpenUUSessionEvent(evt)
@@ -955,8 +960,6 @@ public final class CompanionController {
         mobileViewportCoordinator.onSyncVirtualDisplayOriginalFrame = { [weak self] winID, pid, frame in
             self?.openuuVirtualDisplay.syncOriginalPhysicalFrame(for: CGWindowID(winID), pid: pid, frame: frame)
         }
-        openuuVirtualDisplay.restoreCrashLeftoversOnStartup()
-        mobileViewportCoordinator.restoreCrashLeftoversOnStartup()
         mobileViewportCoordinator.onWindowFitted = { [weak self] winID in
             self?.openuuCaptureManager?.notifyWindowResized(windowID: winID)
             self?.openuuCaptureManager?.requestKeyframe(windowID: winID)
@@ -967,6 +970,7 @@ public final class CompanionController {
         UserDefaults.standard.set(result.pin, forKey: "dingpin.openuu.pin")
         openuuStatusText = L10n.format("settings.remote.service_started", default: "已启动高速远控服务（QUIC 端口 %d）", Int(result.boundPort))
         OpenUULogger.shared.info("REMOTE", "host started port=\(result.boundPort)")
+        ScreenCaptureEngine.prewarmVideoEncoderIfNeeded()
         refreshOpenUUIdentitySnapshot()
 
         openuuIdentityPollTask = Task { @MainActor [weak self] in
@@ -983,6 +987,10 @@ public final class CompanionController {
     private func stopOpenUUHost(synchronousForShutdown: Bool = false) {
         let hadBridge = openuuBridge != nil
         openuuClientConnected = false
+        appListPushTask?.cancel()
+        appListPushTask = nil
+        appListPushPending = false
+        appListPushPendingIncludeInstalled = false
         sharedTargets.removeAll()
         refreshAccessNotice()
         openuuInjector.releaseRemoteInput()
@@ -992,10 +1000,12 @@ public final class CompanionController {
         connectionCleanup?.cancel()
         connectionCleanup = nil
         cancelOpenUUSessionEvents()
-        stopSessionVDTeardownTask?.cancel()
-        stopSessionVDTeardownTask = nil
-        pendingMobileViewportEvent = nil
-        mobileViewportCoordinator.restoreAllNow(reason: synchronousForShutdown ? "app_shutdown" : "host_stop")
+        resetLayoutFocus(0)
+        mobileViewportCoordinator.stopViewportFitting()
+        if synchronousForShutdown {
+            recovery?.cancel()
+            mobileViewportCoordinator.restoreAllNow(reason: "app_shutdown")
+        }
         openuuIdentityPollTask?.cancel()
         openuuIdentityPollTask = nil
         for (_, t) in openuuPendingDropTasks { t.cancel() }
@@ -1012,7 +1022,11 @@ public final class CompanionController {
         openuuSleepPreventer.setEnabled(false)
         appState?.cloudAccount.isActivelyStreamingVideo = false
         openuuInjector.setVirtualDisplayID(0)
-        openuuVirtualDisplay.destroyVirtualDisplay(forceImmediate: synchronousForShutdown)
+        if synchronousForShutdown {
+            openuuVirtualDisplay.destroyVirtualDisplay(forceImmediate: true)
+        } else if hadBridge {
+            rescueCrashLeftoversOnStartup()
+        }
         privacyCurtainManager.updateExcludedVirtualDisplay(nil)
         hasActiveVirtualDisplay = openuuVirtualDisplay.hasActiveOrParkedVirtualDisplay
         rescueStateRevision &+= 1
@@ -1026,9 +1040,14 @@ public final class CompanionController {
         }
     }
 
+    private var recovery: Task<Void, Never>?
+
     public func rescueCrashLeftoversOnStartup() {
-        openuuVirtualDisplay.restoreCrashLeftoversOnStartup()
-        mobileViewportCoordinator.restoreCrashLeftoversOnStartup()
+        guard !openuuClientConnected, recovery == nil else { return }
+        recovery = Task { @MainActor in
+            await releaseLayout()
+            recovery = nil
+        }
     }
 
     private func refreshOpenUUIdentitySnapshot() {
@@ -1214,81 +1233,238 @@ public final class CompanionController {
         }
     }
 
-    private var dedicatedDisplayFailed = false
+    private var layout = WindowLayoutSequence()
+    private var layoutRevision = 0
+    private var layoutResult = "applied"
+    private var layoutFailure: String?
+    private var restorePending = false
+    private var maximizeActive = false
+    private var layoutWatch: Task<Void, Never>?
 
-    private func prepareDedicatedDisplay() async {
-        let ready = await openuuVirtualDisplay.ensureVirtualDisplayReady(preferredLogicalSize: lastMobileVirtualDisplaySize)
-        guard !Task.isCancelled else { return }
-        dedicatedDisplayFailed = !ready
-        openuuCaptureManager?.useVirtualDisplayMode = ready
-        openuuInjector.setVirtualDisplayID(ready ? openuuVirtualDisplay.displayID : 0)
-        guard ready else { return }
-        privacyCurtainManager.updateExcludedVirtualDisplay(openuuVirtualDisplay.displayID)
+    private func resetLayoutFocus(_ id: UInt32) {
+        layoutWatch?.cancel()
+        layout.focus(id)
+        layoutResult = restorePending ? "failed" : "applied"
+        layoutFailure = restorePending ? "restore_pending" : nil
+        maximizeActive = false
     }
 
-    private func applyMobileViewportEvent(_ evt: ControlEventMessage) async {
-        guard allowControl else { return }
-        let targetID = evt.target_window_id ?? 0
-        let changesWindow = evt.enabled == true && evt.force_restore_all != true
-        if changesWindow && dedicatedDisplayFailed { return }
-        if changesWindow && openuuCaptureManager?.acceptsMobileViewport(windowID: targetID) != true {
-            if targetID != 0 {
-                pendingMobileViewportEvent = evt
+    private func reportLayout(_ request: WindowLayoutRequest, phase: String = "stable", rejection: String? = nil) {
+        guard openuuClientConnected, let bridge = openuuBridge else { return }
+        layoutRevision += 1
+        let dedicated = openuuCaptureManager?.useVirtualDisplayMode == true
+        let blocked: String = {
+            guard allowControl, !accessPaused else { return "permission_denied" }
+            guard AXIsProcessTrusted() else { return "accessibility_required" }
+            guard rejection == nil, let (_, element) = mobileViewportCoordinator.target(request.windowId),
+                  !AXWindowLookup.isMinimized(element) else { return "window_not_resizable" }
+            if AXWindowLookup.isFullScreen(element) { return "fullscreen_window" }
+            return ""
+        }()
+        let result = rejection == nil ? layoutResult : (rejection == "superseded" ? "superseded" : "rejected")
+        let payload: [String: Any] = [
+            "protocolVersion": 1, "requestId": request.requestId, "windowId": request.windowId,
+            "layoutSessionId": layout.session, "targetEpoch": layout.epoch,
+            "bundleId": openuuActiveBundleID ?? "", "clientRevision": layout.latest?.clientRevision ?? 0,
+            "stateRevision": layoutRevision, "phase": rejection != nil || result == "failed" ? "failed" : phase,
+            "allowControl": allowControl, "adjustable": blocked.isEmpty, "blockedReason": blocked,
+            "result": result, "effectiveMode": restorePending ? "unknown" : (dedicated ? "dedicated" : "original"),
+            "maximizeActive": maximizeActive, "restorePending": restorePending,
+            "ownsPlacement": mobileViewportCoordinator.hasTrackedWindows || openuuVirtualDisplay.hasTrackedMovedWindows,
+            "reason": rejection ?? layoutFailure ?? ""
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload) {
+            _ = bridge.sendDingPinExt(kind: "window_layout_state", payloadJSON: String(decoding: data, as: UTF8.self))
+        }
+    }
+
+    private var releasingLayout = false
+
+    @discardableResult
+    private func releaseLayout(explicit: Bool = false) async -> Bool {
+        while releasingLayout {
+            do { try await Task.sleep(for: .milliseconds(20)) } catch { return false }
+        }
+        guard !Task.isCancelled else { return false }
+        releasingLayout = true
+        defer { releasingLayout = false }
+        layoutWatch?.cancel()
+        let cap = openuuCaptureManager
+        let moved = cap?.useVirtualDisplayMode == true || openuuVirtualDisplay.isActive
+        cap?.useVirtualDisplayMode = false
+        cap?.isRelocationPaused = true
+        mobileViewportCoordinator.stopViewportFitting()
+        restorePending = true
+        if !explicit, openuuVirtualDisplay.returnedByUser(layout.window) {
+            mobileViewportCoordinator.yieldPlacement(layout.window)
+        }
+        let virtual = await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified(force: explicit)
+        guard !Task.isCancelled, !virtual.ledgerUnavailable, virtual.pending.isEmpty else { return false }
+        let viewport = await mobileViewportCoordinator.restoreAllNowVerified(reason: "layout_change", forceRestoreGeometry: explicit)
+        guard !Task.isCancelled, !viewport.ledgerUnavailable, viewport.pending.isEmpty else { return false }
+        if moved {
+            openuuInjector.setVirtualDisplayID(0)
+            openuuVirtualDisplay.destroyVirtualDisplay()
+            privacyCurtainManager.updateExcludedVirtualDisplay(nil)
+        }
+        maximizeActive = false
+        restorePending = false
+        if moved, openuuClientConnected, openuuActiveBundleID != nil {
+            await cap?.restartNormalEnginesForDisplayMove()
+        }
+        return !Task.isCancelled
+    }
+
+    private func handleLayout(_ json: String) async {
+        guard let request = try? JSONDecoder().decode(WindowLayoutRequest.self, from: Data(json.utf8)),
+              let cap = openuuCaptureManager else { return }
+        let id = request.windowId
+        guard id != 0, id != MultiWindowCaptureManager.fullDesktopWindowID,
+              let bundle = openuuActiveBundleID, sharedTargets[id] == bundle,
+              cap.acceptsMobileViewport(windowID: id) else {
+            reportLayout(request, rejection: "stale_target")
+            return
+        }
+        if request.action == "query", request.validationError == nil, layout.window == 0 { resetLayoutFocus(id) }
+        switch layout.accept(request, allowed: allowControl && AXIsProcessTrusted() && !accessPaused) {
+        case .reject(let error): reportLayout(request, rejection: error); return
+        case .replay: reportLayout(request); return
+        case .apply: break
+        }
+        let generation = cap.currentSessionGeneration
+        let selection = openSequence
+        func current() -> Bool {
+            !Task.isCancelled && openuuClientConnected && allowControl && !accessPaused && AXIsProcessTrusted() &&
+                layout.latest == request && selection == openSequence && openuuCaptureManager === cap && sharedTargets[id] == bundle &&
+                openuuBridge?.captureGeneration.current == generation && cap.acceptsMobileViewport(windowID: id)
+        }
+        let dedicated = request.mode == "dedicated" && request.action == "set"
+        let maximize = request.maximize == true && request.action == "set"
+        let alreadyDedicated = cap.useVirtualDisplayMode && openuuVirtualDisplay.isActive
+        if dedicated && alreadyDedicated && openuuVirtualDisplay.returnedByUser(id) {
+            let restored = await releaseLayout()
+            guard !Task.isCancelled else { return }
+            layoutResult = restored ? "applied" : "failed"
+            layoutFailure = restored ? nil : "restore_pending"
+            reportLayout(request, phase: "user_overridden")
+            return
+        }
+        let returningToDesktop = request.action == "set" && request.mode == "original" && !maximize
+        if restorePending && request.action != "restore" && !returningToDesktop {
+            layoutResult = "failed"
+            layoutFailure = "restore_pending"
+            reportLayout(request)
+            return
+        }
+        // A previous return can have stopped relocation but still own a display or windows.
+        let needsRelease = request.action == "restore" || restorePending ||
+            (!dedicated && (openuuVirtualDisplay.isActive || openuuVirtualDisplay.hasTrackedMovedWindows)) ||
+            (maximizeActive && (!maximize || mobileViewportCoordinator.maximizeWasOverridden(id))) ||
+            (!alreadyDedicated && !maximizeActive && mobileViewportCoordinator.hasTrackedWindows)
+        layoutFailure = nil
+        layoutResult = "pending"
+        reportLayout(request, phase: needsRelease ? "restoring" : "applying")
+        var outcome = "applied"
+        if needsRelease {
+            if !(await releaseLayout(explicit: request.action == "restore")) { outcome = "restore_pending" }
+        }
+        guard current() else {
+            if !Task.isCancelled {
+                layoutResult = "failed"
+                layoutFailure = restorePending ? "restore_pending" : "stale_target"
+                reportLayout(request)
             }
             return
         }
-        if evt.force_restore_all == true {
-            pendingMobileViewportEvent = nil
-            lastMobileVirtualDisplaySize = nil
-        } else if evt.enabled == true {
-            let vdSize = VirtualDisplayLayoutPolicy.preferredVirtualDisplaySize(
-                canvasWidthPt: CGFloat(evt.canvas_width_pt ?? 0),
-                canvasHeightPt: CGFloat(evt.canvas_height_pt ?? 0),
-                preferredBaseWidth: evt.preferred_base_width ?? 0,
-                deviceKind: evt.device_kind ?? "phone"
-            )
-            lastMobileVirtualDisplaySize = vdSize
-            if openuuCaptureManager?.useVirtualDisplayMode == true,
-               openuuVirtualDisplay.isActive,
-               let vdSize {
-                await openuuVirtualDisplay.reconfigureIfNeededAndWait(preferredLogicalSize: vdSize)
-            }
+        if outcome == "applied", dedicated, let viewport = request.viewport {
+            outcome = await applyDedicated(viewport, id: id, cap: cap, current: current)
+        } else if outcome == "applied", maximize, !maximizeActive {
+            outcome = await mobileViewportCoordinator.maximize(id, current: current)
+            maximizeActive = outcome == "applied" || outcome == "applied_limited"
+        }
+        guard !Task.isCancelled, layout.latest == request else { return }
+        if outcome == "applied" || outcome == "applied_limited" {
+            await cap.syncNow()
+            let confirmed = current() ? await cap.confirmLayoutStream(id) : false
+            if !confirmed || !current() { outcome = "apply_failed" }
+        }
+        guard !Task.isCancelled, layout.latest == request else { return }
+        if outcome != "applied" && outcome != "applied_limited" {
+            if outcome != "restore_pending" { await releaseLayout(explicit: maximize && !maximizeActive) }
+            layoutResult = "failed"
+            layoutFailure = restorePending ? "restore_pending" : outcome
         } else {
-            lastMobileVirtualDisplaySize = nil
+            layoutResult = outcome
+            cap.requestKeyframe(windowID: id)
+            if maximizeActive || dedicated { watchPlacement(request) }
         }
-        guard !Task.isCancelled else { return }
-        if changesWindow && openuuCaptureManager?.acceptsMobileViewport(windowID: targetID) != true {
-            if targetID != 0 {
-                pendingMobileViewportEvent = evt
-            }
-            return
-        }
-        await mobileViewportCoordinator.applyViewport(
-            enabled: evt.enabled ?? false,
-            canvasWidthPt: evt.canvas_width_pt ?? 0,
-            canvasHeightPt: evt.canvas_height_pt ?? 0,
-            devicePixelRatio: evt.device_pixel_ratio ?? 2.0,
-            preferredBaseWidth: evt.preferred_base_width ?? 0,
-            deviceKind: evt.device_kind ?? "phone",
-            targetWindowID: targetID,
-            fontZoomDelta: evt.font_zoom_delta ?? 0,
-            hasDefaultZoomOverride: evt.has_default_zoom_override ?? false,
-            defaultZoomSteps: evt.default_zoom_steps ?? 0,
-            heightOverflowPolicy: evt.height_overflow_policy ?? 0,
-            deferRestoreUntilDisconnect: evt.defer_restore_until_disconnect ?? false,
-            hasDisconnectGraceOverride: evt.has_disconnect_grace_override ?? false,
-            disconnectGraceSecs: evt.disconnect_grace_secs ?? 0,
-            forceRestoreAll: evt.force_restore_all ?? false
-        )
-        if pendingMobileViewportEvent?.target_window_id == targetID {
-            pendingMobileViewportEvent = nil
-        }
+        guard !Task.isCancelled, layout.latest == request else { return }
+        reportLayout(request)
         pushOpenUUAdaptState()
+    }
+
+    private func watchPlacement(_ request: WindowLayoutRequest) {
+        layoutWatch?.cancel()
+        layoutWatch = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                guard let self, self.layout.latest == request else { return }
+                guard self.openuuSessionTask == nil else { continue }
+                let lostPermission = !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess()
+                if lostPermission || self.openuuVirtualDisplay.returnedByUser(request.windowId) {
+                    self.openuuSessionTask = Task { @MainActor in
+                        let restored = await self.releaseLayout()
+                        guard !Task.isCancelled else { return }
+                        self.layoutResult = restored && !lostPermission ? "applied" : "failed"
+                        self.layoutFailure = !restored ? "restore_pending" : (lostPermission ? "permission_denied" : nil)
+                        self.reportLayout(request, phase: lostPermission ? "failed" : "user_overridden")
+                        self.pushHostStatusSnapshot()
+                        self.openuuSessionTask = nil
+                        self.drainOpenUUSessionEvents()
+                    }
+                    return
+                }
+                if self.maximizeActive && self.mobileViewportCoordinator.maximizeWasOverridden(request.windowId) {
+                    self.maximizeActive = false
+                    self.reportLayout(request, phase: "user_overridden")
+                    return
+                }
+            }
+        }
+    }
+
+    private func applyDedicated(_ viewport: WindowLayoutRequest.Viewport, id: UInt32,
+                                cap: MultiWindowCaptureManager, current: () -> Bool) async -> String {
+        guard let (_, element) = mobileViewportCoordinator.target(id), !AXWindowLookup.isFullScreen(element),
+              !AXWindowLookup.isMinimized(element) else { return "fullscreen_window" }
+        let size = VirtualDisplayLayoutPolicy.preferredVirtualDisplaySize(
+            canvasWidthPt: CGFloat(viewport.canvasWidthPt), canvasHeightPt: CGFloat(viewport.canvasHeightPt),
+            preferredBaseWidth: viewport.preferredBaseWidth ?? 0, deviceKind: viewport.deviceKind)
+        guard OpenUUHostStateExt.Capabilities().supportsDedicatedDisplay else { return "unsupported_mode" }
+        let starting = !cap.useVirtualDisplayMode
+        if starting {
+            guard await openuuVirtualDisplay.ensureVirtualDisplayReady(preferredLogicalSize: size), current() else { return "apply_failed" }
+            cap.isRelocationPaused = false
+            cap.useVirtualDisplayMode = true
+            openuuInjector.setVirtualDisplayID(openuuVirtualDisplay.displayID)
+            privacyCurtainManager.updateExcludedVirtualDisplay(openuuVirtualDisplay.displayID)
+        } else if let size {
+            guard await openuuVirtualDisplay.reconfigureIfNeededAndWait(preferredLogicalSize: size) else { return "apply_failed" }
+        }
+        guard current() else { return "stale_target" }
+        await cap.syncNow()
+        guard current(), let frame = AXWindowLookup.frame(of: element), openuuVirtualDisplay.isWindowOnVirtualDisplay(frame),
+              openuuVirtualDisplay.originalPhysicalFrame(for: id) != nil else { return "apply_failed" }
+        await mobileViewportCoordinator.applyViewport(viewport, targetWindowID: id)
+        guard current(), let live = AXWindowLookup.frame(of: element), openuuVirtualDisplay.isWindowOnVirtualDisplay(live),
+              let status = mobileViewportCoordinator.lastTelemetry(for: id)?.status else { return "apply_failed" }
+        guard status == .snugExact || status == .minWidthClamped else { return "apply_failed" }
+        if starting { await cap.restartNormalEnginesForDisplayMove() }
+        return status == .snugExact ? "applied" : "applied_limited"
     }
 
     private func pushOpenUUAdaptState() {
         guard openuuClientConnected, let bridge = openuuBridge else { return }
-        let useVD = openuuCaptureManager?.useVirtualDisplayMode ?? false
         if let bid = openuuActiveBundleID,
            !bid.isEmpty,
            bid != MultiWindowCaptureManager.fullDesktopBundleID {
@@ -1321,11 +1497,8 @@ public final class CompanionController {
                 pinId: nil,
                 bundleId: bid,
                 profile: resolvedProfile.rawValue,
-                useVirtualDisplay: useVD,
                 splitPaneRatio: rec.splitPaneRatio,
                 recommendedGesturePreset: rec.recommendedGesturePreset.rawValue,
-                mobileStageFitActive: targetWinID != 0,
-                supportsMobileStageFit: true,
                 adaptStatus: resolvedStatus,
                 zoomSupported: telemetry?.zoomSupported ?? MobileZoomBook.isZoomable(bid),
                 recommendedSplitFocus: telemetry?.recommendedSplitFocus ?? (rec.splitPaneRatio != nil ? "right_chat" : nil),
@@ -1341,11 +1514,8 @@ public final class CompanionController {
                 pinId: nil,
                 bundleId: MultiWindowCaptureManager.fullDesktopBundleID,
                 profile: AppContextProfile.generic.rawValue,
-                useVirtualDisplay: false,
                 splitPaneRatio: nil,
                 recommendedGesturePreset: CompanionGesturePreset.trackpad.rawValue,
-                mobileStageFitActive: false,
-                supportsMobileStageFit: false,
                 adaptStatus: allowControl && !AXIsProcessTrusted()
                     ? ViewportAdaptStatus.permissionMissing.rawValue : ViewportAdaptStatus.fullDesktop.rawValue,
                 zoomSupported: false,
@@ -1361,31 +1531,56 @@ public final class CompanionController {
     }
 
     private func pushOpenUUAppLibraryList(includeInstalled: Bool = true) {
-        guard let bridge = openuuBridge else { return }
-        let summaries = hostAppLibraryCatalog.buildAppList(
-            includeInstalled: includeInstalled,
-            watchedFallbackApps: [],
-            zoomSummaryProvider: { [weak self] bid in
-                self?.mobileViewportCoordinator.zoomSummary(for: bid) ?? (false, 0)
-            },
-            iconProvider: { [weak self] bid, pid in
-                self?.cachedIconBase64(forBundleID: bid, pid: pid)
+        guard openuuBridge != nil, openuuClientConnected else { return }
+        if appListPushTask != nil {
+            appListPushPending = true
+            appListPushPendingIncludeInstalled = appListPushPendingIncludeInstalled || includeInstalled
+            return
+        }
+        appListPushPending = false
+        appListPushPendingIncludeInstalled = false
+        appListPushTask = Task { @MainActor [weak self] in
+            var wantInstalled = includeInstalled
+            while let self, !Task.isCancelled, self.openuuClientConnected, let bridge = self.openuuBridge {
+                let summaries = await self.hostAppLibraryCatalog.buildAppListAsync(
+                    includeInstalled: wantInstalled,
+                    zoomSummaryProvider: { [weak self] bid in
+                        self?.mobileViewportCoordinator.zoomSummary(for: bid) ?? (false, 0)
+                    },
+                    cachedRunningIconProvider: { [weak self] bid in
+                        let key = bid.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return key.isEmpty ? nil : self?.appIconBase64Cache[key]
+                    },
+                    storeRunningIcon: { [weak self] bid, b64 in
+                        let key = bid.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !key.isEmpty { self?.appIconBase64Cache[key] = b64 }
+                    }
+                )
+                guard !Task.isCancelled, self.openuuClientConnected, self.openuuBridge === bridge else { break }
+                bridge.sendAppList(summaries)
+                if self.appListPushPending {
+                    wantInstalled = self.appListPushPendingIncludeInstalled
+                    self.appListPushPending = false
+                    self.appListPushPendingIncludeInstalled = false
+                } else {
+                    break
+                }
             }
-        )
-        bridge.sendAppList(summaries)
+            if let self {
+                self.appListPushTask = nil
+                self.appListPushPending = false
+                self.appListPushPendingIncludeInstalled = false
+            }
+        }
     }
 
     private func enqueueOpenUUSessionEvent(_ event: ControlEventMessage) {
+        if event.type == "start_session" || (event.type == "stop_session" && event.window_id == layout.window) {
+            openSequence &+= 1
+        }
         if event.type == "stop_session", (event.window_id ?? 0) == 0 {
-            // Supersede even a suspended start/viewport. Only the current task
-            // may drain the next open; stale completions are generation checked.
-            cancelOpenUUSessionEvents()
-        } else if event.type == "mobile_viewport", (event.font_zoom_delta ?? 0) == 0,
-                  event.force_restore_all != true, let last = openuuSessionEvents.last,
-                  last.type == event.type, last.target_window_id == event.target_window_id,
-                  last.enabled == event.enabled, (last.font_zoom_delta ?? 0) == 0,
-                  last.force_restore_all != true {
-            openuuSessionEvents.removeLast()
+            openSequence &+= 1
+            openuuSessionEvents.removeAll()
         }
         openuuSessionEvents.append(event)
         drainOpenUUSessionEvents()
@@ -1418,8 +1613,12 @@ public final class CompanionController {
             let modeRaw = evt.link_mode ?? "lan"
             let rtt = evt.rtt_ms ?? 0
             let tier = StreamNetworkTier(rawValue: modeRaw) ?? .lan
-            openuuLinkMode = modeRaw
-            openuuLinkRTTMs = rtt
+            if openuuLinkMode != modeRaw {
+                openuuLinkMode = modeRaw
+            }
+            if abs(Int(openuuLinkRTTMs) - Int(rtt)) >= 8 || (openuuLinkRTTMs == 0 && rtt > 0) {
+                openuuLinkRTTMs = rtt
+            }
             openuuCaptureManager?.networkTier = tier
             openuuCaptureManager?.linkRTTMs = rtt
 
@@ -1476,86 +1675,45 @@ public final class CompanionController {
             openSequence &+= 1
             openStartedAt = ProcessInfo.processInfo.systemUptime
             lastInputBundle = nil
-            stopSessionVDTeardownTask?.cancel()
-            stopSessionVDTeardownTask = nil
             let bid = evt.bundle_id ?? ""
             guard !bid.isEmpty else { return }
+            appState?.wakeDisplayForRemote()
             OpenUULogger.shared.info("REMOTE", "start_session bundle=\(bid) win=\(evt.window_id ?? 0) open=\(openSequence)")
-            let previous = pendingStopBundle
-            pendingStopBundle = nil
-            if let previous, previous != bid, bid != MultiWindowCaptureManager.fullDesktopBundleID {
-                // A different application must not inherit the previous placement.
-                await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
-                guard !Task.isCancelled else { return }
-                await mobileViewportCoordinator.restoreAllNowVerified(reason: "switch_app")
-                guard !Task.isCancelled else { return }
-            }
-            mobileViewportCoordinator.stopViewportFitting()
-            openuuCaptureManager?.isRelocationPaused = false
-            if bid == MultiWindowCaptureManager.fullDesktopBundleID {
-                pendingMobileViewportEvent = nil
-                await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
-                guard !Task.isCancelled else { return }
-                await mobileViewportCoordinator.restoreAllNowVerified(reason: "switch_full_desktop", forceRestoreGeometry: true)
-                guard !Task.isCancelled else { return }
-                openuuActiveBundleID = MultiWindowCaptureManager.fullDesktopBundleID
-                openuuInjector.magneticSnapEnabled = false
-                pushOpenUUAdaptState()
-                await openuuCaptureManager?.addSharedApp(bundleID: bid, requestedWindowID: evt.window_id ?? 0)
-                refreshOpenUUDiagState()
-            } else {
-                openuuActiveBundleID = bid
-                openuuInjector.magneticSnapEnabled = true
-                if allowControl && openuuCaptureManager?.useVirtualDisplayMode == true {
-                    await prepareDedicatedDisplay()
-                    guard !Task.isCancelled else { return }
-                }
-                pushOpenUUAdaptState()
-                await openuuCaptureManager?.addSharedApp(bundleID: bid, requestedWindowID: evt.window_id ?? 0)
-                guard !Task.isCancelled else { return }
-                if let pending = pendingMobileViewportEvent,
-                   let pendingID = pending.target_window_id,
-                   pendingID != 0,
-                   openuuCaptureManager?.acceptsMobileViewport(windowID: pendingID) == true {
-                    pendingMobileViewportEvent = nil
-                    await applyMobileViewportEvent(pending)
-                }
-                refreshOpenUUDiagState()
-            }
-
-        case "stop_session":
-            let winID = evt.window_id ?? 0
-            OpenUULogger.shared.info("REMOTE", "stop_session win=\(winID)")
-            if winID == 0 || pendingMobileViewportEvent?.target_window_id == winID {
-                pendingMobileViewportEvent = nil
-            }
-            let focused = openuuCaptureManager?.mobileFocusWindowID
-            if winID == 0 || focused == nil || focused == winID {
-                openuuInjector.releaseRemoteInput()
-            }
-            if winID == 0 {
-                sharedTargets.removeAll()
-                refreshAccessNotice()
-                mobileViewportCoordinator.stopViewportFitting()
-                pendingStopBundle = openuuActiveBundleID ?? pendingStopBundle
+            let requested = evt.window_id ?? 0
+            let changed = openuuActiveBundleID != bid || (requested != 0 && requested != layout.window)
+            if changed {
+                let previous = openuuActiveBundleID
                 openuuActiveBundleID = nil
-                lastMobileVirtualDisplaySize = nil
-                openuuCaptureManager?.stopAll()
-                OpenUULogger.shared.info("REMOTE", "stop_session retired open=\(openSequence)")
-                scheduleDebouncedStopSessionVDTeardown()
-            } else {
-                await openuuCaptureManager?.stopWindow(windowID: winID)
-                await openuuVirtualDisplay.returnWindowToMainDisplay(windowID: CGWindowID(winID))
-                await mobileViewportCoordinator.restoreWindowNowVerified(winID, forceRestoreGeometry: true)
-                guard !Task.isCancelled else { return }
-                if (openuuCaptureManager?.activeStreamCount ?? 0) == 0 {
-                    scheduleDebouncedStopSessionVDTeardown()
+                if previous != bid { openuuCaptureManager?.stopAll() }
+                if previous != nil || restorePending || needsWindowOrVirtualDisplayRescue {
+                    await releaseLayout()
                 }
+                guard !Task.isCancelled else { return }
+                resetLayoutFocus(requested)
             }
+            openuuActiveBundleID = bid
+            openuuInjector.magneticSnapEnabled = bid != MultiWindowCaptureManager.fullDesktopBundleID
+            pushOpenUUAdaptState()
+            await openuuCaptureManager?.addSharedApp(bundleID: bid, requestedWindowID: requested)
             refreshOpenUUDiagState()
 
-        case "mobile_viewport":
-            await applyMobileViewportEvent(evt)
+        case "stop_session":
+            let id = evt.window_id ?? 0
+            if id == 0 || id == layout.window {
+                openuuInjector.releaseRemoteInput()
+                openuuActiveBundleID = nil
+                openuuCaptureManager?.stopAll()
+                sharedTargets.removeAll()
+                refreshAccessNotice()
+                await releaseLayout()
+                resetLayoutFocus(0)
+            } else if sharedTargets[id] != nil {
+                await openuuCaptureManager?.stopWindow(windowID: id)
+                let returned = await openuuVirtualDisplay.returnWindowToMainDisplay(windowID: id)
+                if !returned { restorePending = true }
+                else if !(await mobileViewportCoordinator.restoreWindowNowVerified(id)) { restorePending = true }
+            }
+            refreshOpenUUDiagState()
 
         case "request_keyframe":
             openuuCaptureManager?.requestKeyframe(windowID: evt.window_id ?? 0)
@@ -1667,65 +1825,25 @@ public final class CompanionController {
             pushHostStatusSnapshot()
             lastActionToast = wantKeepAwake ? "已开启 Mac 常亮防锁屏" : "已恢复系统默认休眠策略"
 
-        case "adapt_config":
-            guard allowControl else { return }
-            let wantVD = incoming?.useVirtualDisplay ?? !(openuuCaptureManager?.useVirtualDisplayMode ?? false)
-            if !dedicatedDisplayFailed, openuuCaptureManager?.useVirtualDisplayMode == wantVD,
-               openuuVirtualDisplay.isActive == wantVD { return }
-            dedicatedDisplayFailed = false
-            openuuCaptureManager?.useVirtualDisplayMode = wantVD
-            openuuCaptureManager?.isRelocationPaused = false
-            if wantVD {
-                stopSessionVDTeardownTask?.cancel()
-                stopSessionVDTeardownTask = nil
-                await prepareDedicatedDisplay()
-                guard !Task.isCancelled else { return }
-            } else {
-                await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
-                guard !Task.isCancelled else { return }
-                openuuInjector.setVirtualDisplayID(0)
-                openuuVirtualDisplay.destroyVirtualDisplay()
-                privacyCurtainManager.updateExcludedVirtualDisplay(nil)
-                await mobileViewportCoordinator.restoreAllNowVerified(reason: "vd_toggle_off", forceRestoreGeometry: true)
-            }
-            guard !Task.isCancelled else { return }
-            await openuuCaptureManager?.syncNow()
-            guard !Task.isCancelled else { return }
-            await openuuCaptureManager?.restartNormalEnginesForDisplayMove()
-            if !dedicatedDisplayFailed { await mobileViewportCoordinator.refitActiveWindowForDisplayChange() }
-            pushOpenUUAdaptState()
+        case "window_layout":
+            await handleLayout(payloadJSON)
 
         case "mobile_focus_window":
-            if let id = incoming?.windowId {
-                if (openuuCaptureManager?.mobileFocusWindowID ?? 0) != id {
-                    openuuInjector.releaseRemoteInput()
-                }
-                openuuCaptureManager?.setMobileFocusWindow(id)
-                pushOpenUUAdaptState()
+            guard let id = incoming?.windowId, id != 0, let bundle = openuuActiveBundleID,
+                  sharedTargets[id] == bundle else { return }
+            if layout.window != id {
+                openuuInjector.releaseRemoteInput()
+                if layout.window != 0 { await releaseLayout() }
+                guard !Task.isCancelled else { return }
+                resetLayoutFocus(id)
             }
-
-        case "restore_all_windows":
-            await restoreAllRemoteHostWindows()
-            pushOpenUUAdaptState()
-
-        case "mobile_stage_fit":
-            guard allowControl else { return }
-            let wantFit = incoming?.enabled ?? (mobileViewportCoordinator.activeTargetWindowID == 0)
-            if wantFit {
-                let reqW = CGFloat(max(360, min(680, incoming?.targetWidth ?? 430)))
-                let reqH = CGFloat(max(620, min(1100, incoming?.targetHeight ?? 840)))
-                if let resolvedWinID = incoming?.windowId, resolvedWinID != 0 {
-                    await mobileViewportCoordinator.fitLegacyStageRect(windowID: resolvedWinID, width: reqW, height: reqH)
-                }
-            } else {
-                mobileViewportCoordinator.restoreAllNow(reason: "legacy_stage_fit_off")
-            }
+            openuuCaptureManager?.setMobileFocusWindow(id)
             pushOpenUUAdaptState()
 
         case "exit_fullscreen_for_snug":
             guard allowControl else { return }
             let targetWinID = incoming?.windowId ?? mobileViewportCoordinator.activeTargetWindowID
-            if targetWinID != 0 {
+            if targetWinID != 0, targetWinID == layout.window, sharedTargets[targetWinID] != nil {
                 _ = await mobileViewportCoordinator.exitFullscreenIfRequested(windowID: targetWinID)
             }
             pushOpenUUAdaptState()
@@ -1761,16 +1879,23 @@ public final class CompanionController {
     }
 
     public func restoreAllRemoteHostWindows() async {
-        stopSessionVDTeardownTask?.cancel()
-        stopSessionVDTeardownTask = nil
-        pendingMobileViewportEvent = nil
         openuuInjector.releaseRemoteInput()
         openuuCaptureManager?.stopAll()
-        let virtualResult = await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
-        let viewportResult = await mobileViewportCoordinator.restoreAllNowVerified(reason: "manual_restore", forceRestoreGeometry: true)
+        cancelOpenUUSessionEvents()
+        resetLayoutFocus(0)
+        openuuCaptureManager?.useVirtualDisplayMode = false
+        let virtualResult = await openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified(force: true)
+        let viewportResult: WindowRestoreResult
+        if virtualResult.ledgerUnavailable || !virtualResult.pending.isEmpty {
+            viewportResult = WindowRestoreResult()
+        } else {
+            viewportResult = await mobileViewportCoordinator.restoreAllNowVerified(reason: "manual_restore", forceRestoreGeometry: true)
+        }
         openuuInjector.setVirtualDisplayID(0)
         privacyCurtainManager.updateExcludedVirtualDisplay(nil)
-        openuuVirtualDisplay.destroyVirtualDisplay(forceImmediate: true)
+        restorePending = !virtualResult.pending.isEmpty || virtualResult.ledgerUnavailable ||
+            !viewportResult.pending.isEmpty || viewportResult.ledgerUnavailable
+        if !restorePending { openuuVirtualDisplay.destroyVirtualDisplay(forceImmediate: true) }
         hasActiveVirtualDisplay = openuuVirtualDisplay.hasActiveOrParkedVirtualDisplay
         rescueStateRevision &+= 1
         let result = virtualResult.merging(viewportResult)
@@ -1787,31 +1912,6 @@ public final class CompanionController {
                 result.restored.count,
                 result.pending.count
             )
-        }
-    }
-
-    private func scheduleDebouncedStopSessionVDTeardown() {
-        stopSessionVDTeardownTask?.cancel()
-        let sequence = openSequence
-        stopSessionVDTeardownTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
-            guard let self, self.openSequence == sequence,
-                  (self.openuuCaptureManager?.activeStreamCount ?? 0) == 0 else { return }
-            let start = ProcessInfo.processInfo.systemUptime
-            OpenUULogger.shared.info("REMOTE", "restore begin open=\(sequence)")
-            let result = await self.openuuVirtualDisplay.returnAllWindowsToMainDisplayVerified()
-            guard !Task.isCancelled, self.openSequence == sequence else { return }
-            let viewport = await self.mobileViewportCoordinator.restoreAllNowVerified(reason: "stop_session_all", forceRestoreGeometry: true)
-            guard !Task.isCancelled, self.openSequence == sequence,
-                  (self.openuuCaptureManager?.activeStreamCount ?? 0) == 0 else { return }
-            self.pendingStopBundle = nil
-            let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
-            OpenUULogger.shared.info("REMOTE", "restore complete open=\(sequence) ms=\(ms) pending=\(result.pending.count + viewport.pending.count)")
-            self.openuuInjector.setVirtualDisplayID(0)
-            self.openuuVirtualDisplay.destroyVirtualDisplay(forceImmediate: false)
-            self.privacyCurtainManager.updateExcludedVirtualDisplay(nil)
-            self.hasActiveVirtualDisplay = self.openuuVirtualDisplay.hasActiveOrParkedVirtualDisplay
-            self.rescueStateRevision &+= 1
         }
     }
 

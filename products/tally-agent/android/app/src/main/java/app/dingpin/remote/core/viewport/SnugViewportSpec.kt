@@ -16,20 +16,6 @@ enum class SnugDensityPreset(val preferredBaseWidth: Int, val percent: Int, val 
     }
 }
 
-enum class SnugDisconnectGrace(val seconds: Int, val labelKey: String) {
-    IMMEDIATE(0, "snug.grace_0"),
-    SEC_15(15, "snug.grace_15"),
-    SEC_60(60, "snug.grace_60");
-
-    companion object {
-        fun fromSeconds(secs: Int): SnugDisconnectGrace = when (secs) {
-            15 -> SEC_15
-            60 -> SEC_60
-            else -> IMMEDIATE
-        }
-    }
-}
-
 data class SnugViewportSpec(
     val enabled: Boolean = false,
     val canvasWidthDp: Float = 0f,
@@ -37,36 +23,34 @@ data class SnugViewportSpec(
     val densityScale: Float = 2f,
     val isTablet: Boolean = false,
     val densityPreset: SnugDensityPreset = SnugDensityPreset.STANDARD,
-    val densityPercent: Int? = null,
     val followRotation: Boolean = true,
-    val excludedBundleIds: Set<String> = emptySet(),
-    val preserveWidthOnOverflow: Boolean = false,
-    val deferRestoreUntilDisconnect: Boolean = false,
-    val disconnectGrace: SnugDisconnectGrace = SnugDisconnectGrace.IMMEDIATE,
-    val targetWindowId: Int = 0,
-    val fontZoomSteps: Int = 2,
-    val pendingFontZoomDelta: Int = 0,
-    val forceRestoreAll: Boolean = false
+    val targetWindowId: Int = 0
 ) {
     val deviceKind: String
         get() = if (isTablet) "tablet" else "phone"
 
     val effectiveDensityPercent: Int
-        get() = (densityPercent ?: densityPreset.percent).coerceIn(75, 150)
+        get() = densityPreset.percent
+
+    val fontZoomSteps: Int
+        get() = when (densityPreset) {
+            SnugDensityPreset.COMPACT -> 0
+            SnugDensityPreset.STANDARD -> 2
+            SnugDensityPreset.LARGE -> 3
+        }
 
     val preferredBaseWidth: Int
         get() {
-            val pct = densityPercent?.coerceIn(75, 150)
             if (isTablet) {
                 val base = (canvasWidthDp / 1.24f).coerceAtLeast(520f)
-                val scaled = if (pct != null) (base * 100f / pct).roundToInt() else base.roundToInt()
+                val scaled = (base * 100f / densityPreset.percent).roundToInt()
                 return scaled.coerceIn(520, 1440)
             }
             val isLandscape = canvasWidthDp > canvasHeightDp && canvasHeightDp > 0f
-            if (pct == null && !isLandscape) return densityPreset.preferredBaseWidth
-            val ratio = if (isLandscape) (canvasHeightDp / canvasWidthDp.coerceAtLeast(1f)).coerceAtLeast(0.36f) else 1f
-            val base = if (isLandscape) maxOf(760f, 430f / ratio) else 430f
-            return (base * 100f / effectiveDensityPercent).roundToInt().coerceIn(300, 1440)
+            if (!isLandscape) return densityPreset.preferredBaseWidth
+            val ratio = (canvasHeightDp / canvasWidthDp.coerceAtLeast(1f)).coerceAtLeast(0.36f)
+            val base = maxOf(760f, 430f / ratio)
+            return (base * 100f / densityPreset.percent).roundToInt().coerceIn(300, 1440)
         }
 
     val fontZoomPercent: Int

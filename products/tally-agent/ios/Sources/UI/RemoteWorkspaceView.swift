@@ -20,8 +20,6 @@ public struct RemoteWorkspaceView: View {
     @State private var pan: CGSize = .zero
     @State private var zoomLocked: Bool = false
     @State private var zoomSingleFingerMode: ZoomSingleFingerMode = .scrollPage
-    @AppStorage("dingpin.ios.full_bleed_canvas") private var fullBleedCanvas: Bool = false
-    @State private var fullDesktopToolbarExpanded: Bool = false
     @State private var manualFullDesktopLandscape: Bool? = nil
     @State private var wasFullDesktopOrientationApplied: Bool = false
     @State private var appliedSmartZoomKey: String? = nil
@@ -34,8 +32,6 @@ public struct RemoteWorkspaceView: View {
     @State private var showKeyboardDock: Bool = false
     @State private var autoOpenedKeyboard: Bool = false
     @State private var showDebugHUD: Bool = false
-    @State private var showDiagnosticsSection: Bool = false
-    @State private var showAdvancedQuality: Bool = false
     @State private var showAdvancedControls: Bool = false
     @State private var showGestureGuide: Bool = false
     @State private var imeDraft: String = ""
@@ -62,8 +58,7 @@ public struct RemoteWorkspaceView: View {
 
     private var chatPanes: ChatPanes? {
         guard UIDevice.current.userInterfaceIdiom == .phone, verticalSizeClass != .compact,
-              viewModel.snugController.spec.enabled,
-              !viewModel.snugController.isBundleExcluded(viewModel.activeAdaptState.bundleId) else { return nil }
+              viewModel.snugController.spec.enabled else { return nil }
         return ChatPanes(window: viewModel.windowTopology.first { $0.id == viewModel.activeWindowId },
                          adapt: viewModel.activeAdaptState)
     }
@@ -74,7 +69,6 @@ public struct RemoteWorkspaceView: View {
         let isFullDesktop = viewModel.activeWindowId == DingPinLinkConstants.fullDesktopWindowID ||
             viewModel.activeAdaptState.bundleId == DingPinLinkConstants.fullDesktopBundleID
         let isHandheldBezel = viewModel.remoteBezelMode == .handheldBezel
-        let fullBleed = !isHandheldBezel && fullBleedCanvas
 
         GeometryReader { outerGeo in
             let isTablet = UIDevice.current.userInterfaceIdiom == .pad || min(outerGeo.size.width, outerGeo.size.height) >= 600
@@ -87,8 +81,6 @@ public struct RemoteWorkspaceView: View {
                             .ignoresSafeArea()
 
                         fullDesktopFloatingToolbar(
-                            isLandscape: isLandscape,
-                            isFullDesktop: true,
                             viewportSize: canvasSizePt.width > 0 ? canvasSizePt : outerGeo.size
                         )
                         .padding(.top, 10)
@@ -106,10 +98,9 @@ public struct RemoteWorkspaceView: View {
                                         .allowsHitTesting(false)
                                 }
                             }
-                            .padding(.top, fullBleed ? 0 : 54)
-                            .padding(.bottom, fullBleed ? 0 : 62)
+                            .padding(.top, 54)
+                            .padding(.bottom, 62)
                             .padding(.horizontal, isHandheldBezel ? 9 : 0)
-                            .ignoresSafeArea(fullBleed ? .container : [], edges: .all)
 
                         VStack(spacing: 0) {
                             VStack(spacing: 0) {
@@ -123,13 +114,12 @@ public struct RemoteWorkspaceView: View {
                                     .padding(.vertical, 6)
                                 }
                             }
-                            .background(fullBleed ? palette.surface.opacity(0.86) : Color.clear)
 
                             Spacer()
 
                             if !showKeyboardDock {
                                 remoteFrameDock(isLandscape: isLandscape, isFullDesktop: false)
-                                    .background(fullBleed ? palette.surface : palette.canvas)
+                                    .background(palette.canvas)
                             }
                         }
                     }
@@ -214,6 +204,7 @@ public struct RemoteWorkspaceView: View {
         }
         .sheet(isPresented: $showSessionMenu) {
             sessionControlSheet(palette: palette)
+                .onAppear { viewModel.refreshLayoutIfNeeded() }
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
@@ -284,10 +275,10 @@ public struct RemoteWorkspaceView: View {
             appliedSmartZoomKey = nil
             return
         }
-        guard viewModel.videoTelemetry.width > 0, viewModel.videoTelemetry.height > 0 else { return }
+        let videoSize = viewModel.videoDimensions
+        guard videoSize.width > 0, videoSize.height > 0 else { return }
         let key = "\(viewModel.activeWindowId)|\(isLandscape)|\(viewModel.fullDesktopViewMode.rawValue)"
         guard appliedSmartZoomKey != key, !zoomLocked else { return }
-        let videoSize = CGSize(width: CGFloat(viewModel.videoTelemetry.width), height: CGFloat(viewModel.videoTelemetry.height))
         let targetZoom = RemoteViewportProjection.fullDesktopSmartZoom(container: size, video: videoSize)
         appliedSmartZoomKey = key
         if targetZoom > 1.05, zoom <= 1.03 {
@@ -297,7 +288,7 @@ public struct RemoteWorkspaceView: View {
     }
 
     @ViewBuilder
-    private func fullDesktopFloatingToolbar(isLandscape: Bool, isFullDesktop: Bool, viewportSize: CGSize) -> some View {
+    private func fullDesktopFloatingToolbar(viewportSize: CGSize) -> some View {
         HStack(spacing: 2) {
             Button {
                 viewModel.exitRemoteToHome()
@@ -310,15 +301,6 @@ public struct RemoteWorkspaceView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(l10n.t("ws.overlay_back"))
 
-            if fullDesktopToolbarExpanded {
-                Text(activePinDisplayTitle(isFullDesktop: isFullDesktop))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.ink)
-                    .lineLimit(1)
-                    .frame(maxWidth: 120)
-                    .padding(.horizontal, 4)
-            }
-
             Button {
                 if zoom > 1.03 {
                     zoom = 1.0
@@ -326,11 +308,8 @@ public struct RemoteWorkspaceView: View {
                     zoomLocked = false
                     zoomSingleFingerMode = .scrollPage
                 } else {
-                    let videoSize = CGSize(
-                        width: CGFloat(max(1, viewModel.videoTelemetry.width)),
-                        height: CGFloat(max(1, viewModel.videoTelemetry.height))
-                    )
-                    let smart = viewModel.videoTelemetry.width > 0
+                    let videoSize = viewModel.videoDimensions
+                    let smart = videoSize.width > 0
                         ? RemoteViewportProjection.fullDesktopSmartZoom(container: viewportSize, video: videoSize)
                         : 1.8
                     zoom = smart > 1.05 ? smart : 1.8
@@ -347,17 +326,6 @@ public struct RemoteWorkspaceView: View {
             .buttonStyle(.plain)
 
             Button {
-                rotateSessionOrientation(isLandscape: isLandscape, isFullDesktop: isFullDesktop)
-            } label: {
-                Image(systemName: "rotate.right")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(palette.ink)
-                    .frame(width: 34, height: 34)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(l10n.t(isLandscape ? "ws.overlay_rotate_portrait" : "ws.overlay_rotate_landscape"))
-
-            Button {
                 autoOpenedKeyboard = true
                 showKeyboardDock = true
             } label: {
@@ -369,54 +337,16 @@ public struct RemoteWorkspaceView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(l10n.t("remote.pod.keyboard"))
 
-            if fullDesktopToolbarExpanded {
-                Button {
-                    zoomLocked.toggle()
-                    triggerSwipeToast(message: l10n.t(zoomLocked ? "ws.zoom_locked" : "ws.zoom_unlocked"))
-                } label: {
-                    Image(systemName: zoomLocked ? "lock.fill" : "lock.open")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(zoomLocked ? palette.amber : palette.ink)
-                        .frame(width: 34, height: 34)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(l10n.t(zoomLocked ? "ws.zoom_locked" : "ws.zoom_lock"))
-
-                Button {
-                    viewModel.toggleTouchMode()
-                } label: {
-                    Image(systemName: viewModel.touchMode == .directTouch ? "hand.tap" : "cursorarrow")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(palette.ink)
-                        .frame(width: 34, height: 34)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(l10n.t(viewModel.touchMode == .directTouch ? "remote.pod.touch_direct" : "remote.pod.touch_trackpad"))
-            }
-
             Button {
                 showSessionMenu = true
             } label: {
-                Image(systemName: fullDesktopToolbarExpanded ? "ellipsis" : "slider.horizontal.3")
+                Image(systemName: "ellipsis")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.ink)
                     .frame(width: 34, height: 34)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(l10n.t("common.more"))
-
-            Button {
-                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
-                    fullDesktopToolbarExpanded.toggle()
-                }
-            } label: {
-                Image(systemName: fullDesktopToolbarExpanded ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.muted)
-                    .frame(width: 32, height: 34)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(l10n.t(fullDesktopToolbarExpanded ? "ws.toolbar_collapse" : "ws.toolbar_expand"))
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
@@ -524,8 +454,7 @@ public struct RemoteWorkspaceView: View {
 
     private func remoteFrameDock(isLandscape: Bool, isFullDesktop: Bool) -> some View {
         let trackpad = viewModel.touchMode == .trackpad
-        let zoomed = zoom > 1.03
-        return HStack(spacing: 5) {
+        return HStack(spacing: 6) {
             remoteFrameTool(trackpad ? "cursorarrow" : "hand.tap",
                             l10n.t(trackpad ? "remote.pod.touch_trackpad" : "remote.pod.touch_direct"),
                             selected: trackpad) {
@@ -538,23 +467,11 @@ public struct RemoteWorkspaceView: View {
             remoteFrameTool("rotate.right", l10n.t(isLandscape ? "ws.overlay_rotate_portrait" : "ws.overlay_rotate_landscape")) {
                 rotateSessionOrientation(isLandscape: isLandscape, isFullDesktop: isFullDesktop)
             }
-            remoteFrameTool(zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                            l10n.t(zoomed ? "ws.zoom_reset_short" : "workspace.zoom_in"), selected: zoomed) {
-                if zoomed {
-                    zoom = 1.0
-                    pan = .zero
-                    zoomLocked = false
-                    zoomSingleFingerMode = .scrollPage
-                } else {
-                    zoom = 1.7
-                    pan = .zero
-                }
-            }
             remoteFrameTool("ellipsis", l10n.t("common.more")) {
                 showSessionMenu = true
             }
         }
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 12)
         .padding(.vertical, 4)
     }
 
@@ -567,8 +484,8 @@ public struct RemoteWorkspaceView: View {
                     .font(.system(size: 17, weight: .medium))
                 Text(label)
                     .font(.caption2.weight(.medium))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .foregroundStyle(selected ? palette.azure : palette.ink)
             .padding(.vertical, 3)
@@ -579,19 +496,6 @@ public struct RemoteWorkspaceView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func remoteTouchPicker() -> some View {
-        Picker(l10n.t("workspace.gestures"), selection: Binding(
-            get: { viewModel.touchMode },
-            set: { newValue in
-                if newValue != viewModel.touchMode { viewModel.toggleTouchMode() }
-            }
-        )) {
-            ForEach(TouchMode.allCases) { Text($0.label).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .tint(palette.azure)
     }
 
     private func remoteVideoViewport(palette: DingPinMobilePalette, isTablet: Bool, isFullDesktop: Bool) -> some View {
@@ -622,9 +526,9 @@ public struct RemoteWorkspaceView: View {
                 }
 
                 if viewModel.touchMode == .trackpad {
-                    MacCursorOverlayView(
-                        hotspot: tf.screenPoint(normalized: viewModel.cursorPos),
-                        cursorKind: viewModel.cursorKind,
+                    RemoteCursorOverlayLayer(
+                        viewModel: viewModel,
+                        transform: tf,
                         accentColor: palette.emerald
                     )
                 }
@@ -871,7 +775,7 @@ public struct RemoteWorkspaceView: View {
                 if showDebugHUD {
                     VStack {
                         HStack {
-                            debugHudView()
+                            RemoteDebugHudLayer(viewModel: viewModel)
                             Spacer()
                         }
                         .padding(10)
@@ -912,7 +816,7 @@ public struct RemoteWorkspaceView: View {
                     syncSnugIfNeeded(size: newSize, isTablet: isTablet, isFullDesktop: isFullDesktop)
                 }
             }
-            .onChange(of: "\(viewModel.videoTelemetry.width)x\(viewModel.videoTelemetry.height)") { _, _ in
+            .onChange(of: viewModel.videoDimensions) { _, _ in
                 let targetSize = canvasSizePt.width > 0 ? canvasSizePt : size
                 applyFullDesktopSmartZoomIfNeeded(size: targetSize, isFullDesktop: isFullDesktop)
             }
@@ -1125,9 +1029,7 @@ public struct RemoteWorkspaceView: View {
 
     private func snugSyncSignature(isTablet: Bool) -> String {
         let s = viewModel.snugController.spec
-        let excluded = s.excludedBundleIDs.sorted().joined(separator: ",")
-        let pct = s.densityPercent.map(String.init) ?? "nil"
-        return "\(s.enabled)|\(s.densityPreset.rawValue)|\(pct)|\(s.followRotation)|\(excluded)|\(viewModel.activeAdaptState.bundleId)|\(s.disconnectGrace.rawValue)|\(s.preserveWidthOnOverflow)|\(isTablet)"
+        return "\(s.densityPreset.rawValue)|\(s.followRotation)|\(viewModel.activeAdaptState.bundleId)|\(isTablet)"
     }
 
     private func syncSnugIfNeeded(size: CGSize, isTablet: Bool, isFullDesktop: Bool) {
@@ -1181,38 +1083,6 @@ public struct RemoteWorkspaceView: View {
             )
             snugSyncGate.markSynced(windowID: viewModel.activeWindowId, widthPt: curW, heightPt: curH, specSignature: curSig)
 
-            let syncedWindowID = viewModel.activeWindowId
-            guard viewModel.snugController.spec.enabled,
-                  !curFullDesktop,
-                  viewModel.allowControl else {
-                return
-            }
-            for delayMs in [700, 1100] {
-                try? await Task.sleep(for: .milliseconds(delayMs))
-                guard !Task.isCancelled, viewModel.activeWindowId == syncedWindowID else { return }
-                let status = viewModel.activeAdaptState.adaptStatus ?? ""
-                if viewModel.activeAdaptState.mobileStageFitActive ||
-                    status == "permission_missing" ||
-                    status == "read_only_mode" ||
-                    status == "fullscreen_locked" {
-                    return
-                }
-                let retryBundle = viewModel.activeAdaptState.bundleId
-                if !retryBundle.isEmpty && viewModel.snugController.isBundleExcluded(retryBundle) {
-                    return
-                }
-                let retrySize = canvasSizePt.width > 0 ? canvasSizePt : curSize
-                guard retrySize.width >= 180, retrySize.height >= 180,
-                      !showKeyboardDock, keyboardFrame.isNull, zoom <= 1.03 else {
-                    return
-                }
-                viewModel.syncSnugViewport(
-                    canvasWidthPt: Float(retrySize.width),
-                    canvasHeightPt: Float(retrySize.height),
-                    densityScale: scale,
-                    isTablet: isTablet
-                )
-            }
         }
     }
 
@@ -1236,6 +1106,7 @@ public struct RemoteWorkspaceView: View {
             viewModel.activeAdaptState.bundleId == DingPinLinkConstants.fullDesktopBundleID
         return NavigationStack {
             Form {
+                // 1. Top 4 high-frequency quick tiles (keeps Restore Window outside for fast mobile/desktop switching)
                 Section {
                     LazyVGrid(
                         columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
@@ -1251,9 +1122,11 @@ public struct RemoteWorkspaceView: View {
                             viewModel.pushClipboardTextToHost()
                             showSessionMenu = false
                         }
-                        quickTile(l10n.t("ws.quick_restore"), symbol: "arrow.uturn.backward.square", palette: palette) {
-                            viewModel.requestRestoreAllHostWindows()
-                            showSessionMenu = false
+                        if !isFullDesktop && viewModel.canRestoreLayout {
+                            quickTile(l10n.t("ws.quick_restore"), symbol: "arrow.uturn.backward.square", palette: palette) {
+                                viewModel.requestRestoreAllHostWindows()
+                                showSessionMenu = false
+                            }
                         }
                     }
                     if viewModel.privacyCurtainEnabled {
@@ -1262,30 +1135,113 @@ public struct RemoteWorkspaceView: View {
                             set: { viewModel.togglePrivacyCurtain(true, lockOnExit: $0) }
                         ))
                     }
+                    if viewModel.audioEnabled {
+                        Toggle(l10n.t("ws.toggle_mute_host"), isOn: Binding(
+                            get: { viewModel.muteHostSpeakers },
+                            set: { _ in viewModel.toggleMuteHostSpeakers() }
+                        ))
+                    }
                 }
 
-                Section(l10n.t("ws.quality_header")) {
-                    Picker(l10n.t("ws.quality_header"), selection: Binding(
-                        get: { viewModel.streamQualityPreset.compactTier },
-                        set: { tier in
-                            if tier != viewModel.streamQualityPreset {
-                                viewModel.selectStreamQuality(tier)
+                // 2. Quality (3-tier inline capsule)
+                Section {
+                    HStack(spacing: 4) {
+                        ForEach(StreamQualityPreset.compactCases) { tier in
+                            let selected = viewModel.streamQualityPreset.compactTier == tier
+                            Button {
+                                if viewModel.streamQualityPreset != tier {
+                                    viewModel.selectStreamQuality(tier)
+                                }
+                            } label: {
+                                Text(tier.compactLabel)
+                                    .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                                    .foregroundStyle(selected ? palette.ctaInk : palette.ink)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(minHeight: 34)
+                                    .background(selected ? palette.ctaStart : Color.clear, in: Capsule())
+                                    .contentShape(Capsule())
                             }
-                        }
-                    )) {
-                        ForEach(StreamQualityPreset.compactCases) { preset in
-                            Text(preset.compactLabel).tag(preset)
+                            .buttonStyle(.plain)
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    .padding(3)
+                    .background(palette.recessed, in: Capsule())
 
                     Text(viewModel.streamQualityPreset.detailLabel)
                         .font(.caption)
                         .foregroundStyle(palette.muted)
+                } header: {
+                    HStack {
+                        Text(l10n.t("ws.quality_header"))
+                        Spacer()
+                        RemoteSheetLinkChip(viewModel: viewModel, palette: palette)
+                    }
+                }
 
-                    DisclosureGroup(l10n.t("ws.quality_advanced"), isExpanded: $showAdvancedQuality) {
-                        qualityPresetGrid(palette: palette)
+                // 3. Mode-isolated Display Adapt
+                if isFullDesktop || viewModel.allowControl {
+                    Section(l10n.t("ws.adapt_header")) {
+                        if isFullDesktop {
+                            Picker(l10n.t("ws.desktop_view_title"), selection: Binding(
+                                get: { viewModel.fullDesktopViewMode },
+                                set: { viewModel.setFullDesktopViewMode($0) }
+                            )) {
+                                ForEach(FullDesktopViewMode.allCases) { mode in
+                                    Text(mode.label).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            Text(l10n.t("ws.desktop_view_hint"))
+                                .font(.caption)
+                                .foregroundStyle(palette.muted)
+                        } else if viewModel.allowControl {
+                            if !viewModel.layoutMessage.isEmpty {
+                                Text(l10n.t(viewModel.layoutMessage)).font(.caption).foregroundStyle(palette.muted)
+                            }
+                            if viewModel.layoutReady {
+                                if viewModel.supportsVirtualDisplay {
+                                    Picker(l10n.t("ws.adapt_header"), selection: Binding(
+                                        get: { viewModel.displayMode }, set: { viewModel.setDisplayMode($0) }
+                                    )) {
+                                        Text(l10n.t("settings.dedicated")).tag("dedicated")
+                                        Text(l10n.t("settings.original")).tag("original")
+                                    }.pickerStyle(.segmented)
+                                } else {
+                                    Text(l10n.t("layout.computer_only")).font(.caption).foregroundStyle(palette.muted)
+                                }
+                                if viewModel.displayMode == "original" && viewModel.supportsMaximize {
+                                    Toggle(l10n.t("settings.maximize"), isOn: Binding(
+                                        get: { viewModel.maximizeWindow }, set: { viewModel.setMaximizeWindow($0) }
+                                    ))
+                                    Text(l10n.t("settings.maximize_hint")).font(.caption).foregroundStyle(palette.muted)
+                                }
+                            }
+                            if viewModel.layoutReady && viewModel.snugController.spec.enabled {
+                                Picker(l10n.t("ws.text_size_label"), selection: Binding(
+                                    get: { viewModel.snugController.spec.densityPreset },
+                                    set: { viewModel.setSnugDensity($0) }
+                                )) {
+                                    ForEach(SnugDensityPreset.allCases) { preset in
+                                        Text(l10n.t(preset.labelKey)).tag(preset)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                            }
+                        }
+                    }
+                }
+
+                // 4. Single-level More Settings (no nested DisclosureGroups)
+                Section {
+                    DisclosureGroup(l10n.t("remote.pod.more"), isExpanded: $showAdvancedControls) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(l10n.t("ws.quality_advanced"))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.muted)
+                            qualityPresetGrid(palette: palette)
+                        }
+                        .padding(.vertical, 2)
+
                         Toggle(isOn: Binding(
                             get: { viewModel.highRefreshEnabled },
                             set: { viewModel.setHighRefreshEnabled($0) }
@@ -1298,70 +1254,7 @@ public struct RemoteWorkspaceView: View {
                                     .foregroundStyle(palette.muted)
                             }
                         }
-                    }
-                }
 
-                Section(l10n.t("ws.adapt_header")) {
-                    if isFullDesktop {
-                        Picker(l10n.t("ws.desktop_view_title"), selection: Binding(
-                            get: { viewModel.fullDesktopViewMode },
-                            set: { viewModel.setFullDesktopViewMode($0) }
-                        )) {
-                            ForEach(FullDesktopViewMode.allCases) { mode in
-                                Text(mode.label).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        Text(l10n.t("ws.desktop_view_hint"))
-                            .font(.caption)
-                            .foregroundStyle(palette.muted)
-                    } else {
-                        Picker(l10n.t("ws.adapt_header"), selection: Binding(
-                            get: { viewModel.displayMode },
-                            set: { viewModel.setDisplayMode($0) }
-                        )) {
-                            if viewModel.supportsVirtualDisplay {
-                                Text(l10n.t("settings.dedicated")).tag("dedicated")
-                            }
-                            Text(l10n.t("settings.fit")).tag("fit")
-                            Text(l10n.t("settings.original")).tag("original")
-                        }
-                        .pickerStyle(.segmented)
-
-                        if viewModel.displayMode != "original" && viewModel.snugController.spec.enabled {
-                            Picker(l10n.t("ws.text_size_label"), selection: Binding(
-                                get: { viewModel.snugController.spec.densityPreset },
-                                set: { viewModel.setSnugDensity($0) }
-                            )) {
-                                ForEach(SnugDensityPreset.allCases) { preset in
-                                    Text(l10n.t(preset.labelKey)).tag(preset)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                        }
-                    }
-                }
-
-                Section {
-                    DisclosureGroup(l10n.t("ws.more_diagnostics"), isExpanded: $showAdvancedControls) {
-                        Toggle(l10n.t("ws.zoom_lock"), isOn: Binding(
-                            get: { zoomLocked },
-                            set: { newValue in
-                                zoomLocked = newValue
-                                triggerSwipeToast(message: l10n.t(newValue ? "ws.zoom_locked" : "ws.zoom_unlocked"))
-                            }
-                        ))
-                        Toggle(l10n.t("ws.toggle_mute_host"), isOn: Binding(
-                            get: { viewModel.muteHostSpeakers },
-                            set: { _ in viewModel.toggleMuteHostSpeakers() }
-                        ))
-                        Toggle(l10n.t("ws.show_round_bezel"), isOn: Binding(
-                            get: { viewModel.remoteBezelMode == .handheldBezel },
-                            set: { viewModel.setRemoteBezelMode($0 ? .handheldBezel : .frameless) }
-                        ))
-                        if viewModel.remoteBezelMode == .frameless {
-                            Toggle(l10n.t("ws.full_bleed_canvas"), isOn: $fullBleedCanvas)
-                        }
                         Picker(l10n.t("ws.zoom_label"), selection: Binding(
                             get: { viewModel.videoFitMode },
                             set: { if $0 != viewModel.videoFitMode { viewModel.toggleVideoFitMode() } }
@@ -1371,55 +1264,42 @@ public struct RemoteWorkspaceView: View {
                         }
                         .pickerStyle(.segmented)
 
-                        remoteTouchPicker()
-
-                        if viewModel.snugController.spec.enabled {
-                            Toggle(l10n.t("snug.follow_rotation"), isOn: Binding(
-                                get: { viewModel.snugController.spec.followRotation },
-                                set: { _ in viewModel.toggleSnugFollowRotation() }
-                            ))
-                            Button(l10n.t("snug.restore_all_now")) {
-                                viewModel.restoreSnugWindowsNow()
-                                showSessionMenu = false
+                        if !isFullDesktop {
+                            if viewModel.layoutReady && viewModel.snugController.spec.enabled {
+                                Toggle(l10n.t("snug.follow_rotation"), isOn: Binding(
+                                    get: { viewModel.snugController.spec.followRotation },
+                                    set: { _ in viewModel.toggleSnugFollowRotation() }
+                                ))
                             }
-                        }
-                        if viewModel.activeAdaptState.supportsMobileStageFit {
-                            Toggle(l10n.t("ws.stage_fit"), isOn: Binding(
-                                get: { viewModel.activeAdaptState.mobileStageFitActive },
-                                set: { _ in viewModel.toggleMobileStageFit() }
+                            Toggle(l10n.t("ws.show_round_bezel"), isOn: Binding(
+                                get: { viewModel.remoteBezelMode == .handheldBezel },
+                                set: { viewModel.setRemoteBezelMode($0 ? .handheldBezel : .frameless) }
                             ))
                         }
 
-                        Button(l10n.t("tab.link_diagnostics")) {
+                        Button(l10n.t("remote.longpress_rightclick")) {
+                            viewModel.triggerOrArmRightClick()
                             showSessionMenu = false
-                            showDiagSheet = true
                         }
                         Button(l10n.t("ws.action_gestures")) {
                             showSessionMenu = false
                             showGestureGuide = true
                         }
-                        Button(l10n.t("remote.longpress_rightclick")) {
-                            viewModel.triggerOrArmRightClick()
+                        Button(l10n.t("tab.link_diagnostics")) {
+                            showSessionMenu = false
+                            showDiagSheet = true
+                        }
+                        Button(l10n.t("ws.action_keyframe")) {
+                            viewModel.requestKeyframe()
                             showSessionMenu = false
                         }
+                        Toggle(l10n.t("ws.toggle_hud"), isOn: $showDebugHUD)
 
-                        DisclosureGroup(l10n.t("ws.diagnostics"), isExpanded: $showDiagnosticsSection) {
-                            Text(l10n.t(viewModel.videoStage.labelKey))
-                            if let stats = viewModel.hostVideoStats {
-                                Text(String(format: l10n.t("ws.stats_host"), stats.captureFps, stats.encodeFps, stats.writeFps))
-                                Text(String(format: l10n.t("ws.stats_delay"), stats.encodeMs, stats.queueMs))
-                            }
-                            let media = viewModel.videoTelemetry
-                            Text(String(format: l10n.t("ws.stats_layer"), media.fps, media.queueMs, media.resyncs))
-                            Toggle(l10n.t("ws.toggle_hud"), isOn: $showDebugHUD)
-                            Button(l10n.t("ws.action_keyframe")) {
-                                viewModel.requestKeyframe()
-                                showSessionMenu = false
-                            }
-                        }
+                        RemoteSheetDiagnosticsFooter(viewModel: viewModel, palette: palette)
                     }
                 }
 
+                // 5. Disconnect
                 Section {
                     Button(l10n.t("lobby.back_to_devices"), role: .destructive) {
                         showSessionMenu = false
@@ -1498,219 +1378,6 @@ public struct RemoteWorkspaceView: View {
         }
     }
 
-    private func legacySessionControlSheet(palette: DingPinMobilePalette) -> some View {
-        NavigationStack {
-            Form {
-                Section(l10n.t("ws.quality_header")) {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 84), spacing: 8)],
-                        spacing: 8
-                    ) {
-                        ForEach(StreamQualityPreset.allCases) { preset in
-                            let selected = viewModel.streamQualityPreset == preset
-                            Button {
-                                viewModel.selectStreamQuality(preset)
-                            } label: {
-                                Text(preset.shortLabel)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(selected ? palette.azure : palette.ink)
-                                    .frame(maxWidth: .infinity, minHeight: 34)
-                                    .background(
-                                        selected ? palette.azureSoft : palette.surface,
-                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .strokeBorder(selected ? palette.azure : palette.border, lineWidth: 0.75)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    Text(viewModel.streamQualityPreset.detailLabel)
-                        .font(.caption)
-                        .foregroundStyle(palette.muted)
-
-                    Toggle(isOn: Binding(
-                        get: { viewModel.highRefreshEnabled },
-                        set: { viewModel.setHighRefreshEnabled($0) }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(l10n.t("ws.high_refresh_title"))
-                                .font(.subheadline)
-                            Text(l10n.t("ws.high_refresh_desc"))
-                                .font(.caption)
-                                .foregroundStyle(palette.muted)
-                        }
-                    }
-
-                    Picker(l10n.t("ws.zoom_label"), selection: Binding(
-                        get: { viewModel.videoFitMode },
-                        set: { if $0 != viewModel.videoFitMode { viewModel.toggleVideoFitMode() } }
-                    )) {
-                        Text(l10n.t("fit.short")).tag(VideoFitMode.fit)
-                        Text(l10n.t("fill.short")).tag(VideoFitMode.fill)
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                Section(l10n.t("ws.desktop_view_title")) {
-                    Picker(l10n.t("ws.desktop_view_title"), selection: Binding(
-                        get: { viewModel.fullDesktopViewMode },
-                        set: { viewModel.setFullDesktopViewMode($0) }
-                    )) {
-                        ForEach(FullDesktopViewMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    Text(l10n.t("ws.desktop_view_hint"))
-                        .font(.caption)
-                        .foregroundStyle(palette.muted)
-                    Toggle(l10n.t("ws.zoom_lock"), isOn: Binding(
-                        get: { zoomLocked },
-                        set: { newValue in
-                            zoomLocked = newValue
-                            triggerSwipeToast(message: l10n.t(newValue ? "ws.zoom_locked" : "ws.zoom_unlocked"))
-                        }
-                    ))
-                }
-
-                Section {
-                    remoteTouchPicker()
-                } header: {
-                    Text(l10n.t("workspace.gestures"))
-                }
-                Section {
-                    Toggle(l10n.t("workspace.show_frame"), isOn: Binding(
-                        get: { viewModel.remoteBezelMode == .handheldBezel },
-                        set: { viewModel.setRemoteBezelMode($0 ? .handheldBezel : .frameless) }
-                    ))
-                }
-
-                Section(l10n.t("ws.controls")) {
-                    Toggle(l10n.t("ws.toggle_audio"), isOn: Binding(
-                        get: { viewModel.audioEnabled },
-                        set: { _ in viewModel.toggleAudio() }
-                    ))
-                    Toggle(l10n.t("ws.toggle_mute_host"), isOn: Binding(
-                        get: { viewModel.muteHostSpeakers },
-                        set: { _ in viewModel.toggleMuteHostSpeakers() }
-                    ))
-                    Toggle(l10n.t("ws.privacy_curtain_title"), isOn: Binding(
-                        get: { viewModel.privacyCurtainEnabled },
-                        set: { viewModel.togglePrivacyCurtain($0, lockOnExit: viewModel.privacyLockOnExit) }
-                    ))
-                    if viewModel.privacyCurtainEnabled {
-                        Toggle(l10n.t("ws.privacy_lock_exit"), isOn: Binding(
-                            get: { viewModel.privacyLockOnExit },
-                            set: { viewModel.togglePrivacyCurtain(true, lockOnExit: $0) }
-                        ))
-                    }
-                    if viewModel.activeAdaptState.supportsMobileStageFit {
-                        Toggle(l10n.t("ws.stage_fit"), isOn: Binding(
-                            get: { viewModel.activeAdaptState.mobileStageFitActive },
-                            set: { _ in viewModel.toggleMobileStageFit() }
-                        ))
-                    }
-                    if viewModel.remoteBezelMode == .frameless {
-                        Toggle(l10n.t("ws.full_bleed_canvas"), isOn: $fullBleedCanvas)
-                    }
-                }
-
-                Section(viewModel.snugController.spec.enabled ? l10n.t("snug.layout_fit") : l10n.t("snug.layout_original")) {
-                    Toggle(l10n.t("snug.layout_fit"), isOn: Binding(
-                        get: { viewModel.snugController.spec.enabled },
-                        set: { _ in viewModel.toggleSnugEnabled() }
-                    ))
-                    if viewModel.snugController.spec.enabled {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(l10n.t("ws.text_size_label"))
-                                .font(.caption)
-                                .foregroundStyle(palette.muted)
-                            Picker(l10n.t("ws.text_size_label"), selection: Binding(
-                                get: { viewModel.snugController.spec.densityPreset },
-                                set: { viewModel.setSnugDensity($0) }
-                            )) {
-                                ForEach(SnugDensityPreset.allCases) { preset in
-                                    Text(l10n.t(preset.labelKey)).tag(preset)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                        }
-
-                        Toggle(l10n.t("snug.follow_rotation"), isOn: Binding(
-                            get: { viewModel.snugController.spec.followRotation },
-                            set: { _ in viewModel.toggleSnugFollowRotation() }
-                        ))
-
-                        Button(l10n.t("snug.restore_all_now")) {
-                            viewModel.restoreSnugWindowsNow()
-                            showSessionMenu = false
-                        }
-                    }
-                }
-
-                Section {
-                    Button(l10n.t("tab.link_diagnostics")) {
-                        showSessionMenu = false
-                        showDiagSheet = true
-                    }
-                    Button(l10n.t("ws.action_push_clip")) {
-                        viewModel.pushClipboardTextToHost()
-                        showSessionMenu = false
-                    }
-                    Button(l10n.t("ws.action_gestures")) {
-                        showSessionMenu = false
-                        showGestureGuide = true
-                    }
-                    Button(l10n.t("remote.longpress_rightclick")) {
-                        viewModel.triggerOrArmRightClick()
-                        showSessionMenu = false
-                    }
-                }
-
-                Section {
-                    DisclosureGroup(l10n.t("ws.diagnostics"), isExpanded: $showDiagnosticsSection) {
-                        Text(l10n.t(viewModel.videoStage.labelKey))
-                        if let stats = viewModel.hostVideoStats {
-                            Text(String(format: l10n.t("ws.stats_host"), stats.captureFps, stats.encodeFps, stats.writeFps))
-                            Text(String(format: l10n.t("ws.stats_delay"), stats.encodeMs, stats.queueMs))
-                        }
-                        let media = viewModel.videoTelemetry
-                        Text(String(format: l10n.t("ws.stats_layer"), media.fps, media.queueMs, media.resyncs))
-                        Toggle(l10n.t("ws.toggle_hud"), isOn: $showDebugHUD)
-                        Button(l10n.t("ws.action_keyframe")) {
-                            viewModel.requestKeyframe()
-                            showSessionMenu = false
-                        }
-                    }
-                }
-
-                Section {
-                    Button(l10n.t("lobby.back_to_devices"), role: .destructive) {
-                        showSessionMenu = false
-                        viewModel.disconnect()
-                    }
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(palette.canvas)
-            .navigationTitle(l10n.t("workspace.settings"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        showSessionMenu = false
-                    } label: {
-                        Label(l10n.t("btn.back"), systemImage: "chevron.backward")
-                    }
-                }
-            }
-        }
-        .tint(palette.azure)
-    }
-
     private func gestureGuideSheet(palette: DingPinMobilePalette) -> some View {
         NavigationStack {
             List {
@@ -1735,25 +1402,6 @@ public struct RemoteWorkspaceView: View {
         }
     }
 
-    private func debugHudView() -> some View {
-        let t = viewModel.videoTelemetry
-        let fps = t.fps > 0 ? String(t.fps) : "—"
-        return VStack(alignment: .leading, spacing: 2) {
-            Text("\(t.codec)  \(t.actualWidth)×\(t.actualHeight)  \(fps) FPS")
-                .font(.caption.monospaced().bold())
-                .foregroundStyle(Color(hex: 0x30D158))
-            Text(String(format: "%.2f Mbps · %@/%@", t.bitrateMbps, viewModel.touchMode.label, viewModel.videoFitMode.label))
-                .font(.caption2.monospaced())
-                .foregroundStyle(.white)
-            Text(linkBadgeText())
-                .font(.caption2.monospaced())
-                .foregroundStyle(Color.white.opacity(0.75))
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
     private func clampPan(_ candidate: CGSize, zoom: CGFloat, in size: CGSize, isFullDesktop: Bool) -> CGSize {
         let tf = viewportTransform(in: size, isFullDesktop: isFullDesktop)
         let effScale = zoom * (tf.scale / max(0.01, self.zoom))
@@ -1769,7 +1417,7 @@ public struct RemoteWorkspaceView: View {
     private func viewportTransform(in size: CGSize, isFullDesktop: Bool) -> RemoteViewportProjection {
         let safeW = max(1, size.width)
         let safeH = max(1, size.height)
-        let video = CGSize(width: CGFloat(viewModel.videoTelemetry.width), height: CGFloat(viewModel.videoTelemetry.height))
+        let video = viewModel.videoDimensions
         let fill = chatPanes == nil && viewModel.videoFitMode == .fill
         let base = RemoteViewportProjection(container: size, video: video, fill: fill)
         let fittedW = base.fittedSize.width
@@ -1820,6 +1468,31 @@ public struct RemoteWorkspaceView: View {
     private func screenToNormalized(point: CGPoint, in size: CGSize, isFullDesktop: Bool) -> CGPoint {
         viewportTransform(in: size, isFullDesktop: isFullDesktop).normalizedPoint(point)
     }
+}
+
+/// Isolates 1Hz `videoTelemetry` and `linkQuality` observation to the optional debug HUD overlay.
+private struct RemoteDebugHudLayer: View {
+    var viewModel: MobileSessionViewModel
+    private let l10n = L10nStore.shared
+
+    var body: some View {
+        let t = viewModel.videoTelemetry
+        let fps = t.fps > 0 ? String(t.fps) : "—"
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(t.codec)  \(t.actualWidth)×\(t.actualHeight)  \(fps) FPS")
+                .font(.caption.monospaced().bold())
+                .foregroundStyle(Color(hex: 0x30D158))
+            Text(String(format: "%.2f Mbps · %@/%@", t.bitrateMbps, viewModel.touchMode.label, viewModel.videoFitMode.label))
+                .font(.caption2.monospaced())
+                .foregroundStyle(.white)
+            Text(linkBadgeText())
+                .font(.caption2.monospaced())
+                .foregroundStyle(Color.white.opacity(0.75))
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
 
     private func linkBadgeText() -> String {
         let mode: String
@@ -1830,13 +1503,59 @@ public struct RemoteWorkspaceView: View {
         default: mode = l10n.t("link.p2p")
         }
         var parts = [mode]
-        if viewModel.videoTelemetry.fps > 0 {
-            parts.append("\(viewModel.videoTelemetry.fps)fps")
-        }
-        if viewModel.linkQuality.rttMs > 0 {
-            parts.append("\(viewModel.linkQuality.rttMs)ms")
-        }
+        if viewModel.videoTelemetry.fps > 0 { parts.append("\(viewModel.videoTelemetry.fps)fps") }
+        if viewModel.linkQuality.rttMs > 0 { parts.append("\(viewModel.linkQuality.rttMs)ms") }
         return parts.joined(separator: " · ")
+    }
+}
+
+private struct RemoteSheetLinkChip: View {
+    var viewModel: MobileSessionViewModel
+    let palette: DingPinMobilePalette
+    private let l10n = L10nStore.shared
+
+    var body: some View {
+        let mode: String = switch viewModel.linkQuality.linkMode.lowercased() {
+        case "lan": l10n.t("link.lan")
+        case "tailscale": l10n.t("link.tailscale")
+        case "wan_relay", "relay": l10n.t("link.relay")
+        default: l10n.t("link.p2p")
+        }
+        let parts = [
+            mode,
+            viewModel.videoTelemetry.fps > 0 ? "\(viewModel.videoTelemetry.fps)fps" : nil,
+            viewModel.linkQuality.rttMs > 0 ? "\(viewModel.linkQuality.rttMs)ms" : nil
+        ].compactMap { $0 }
+        Text(parts.joined(separator: " · "))
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(palette.muted)
+            .textCase(nil)
+    }
+}
+
+private struct RemoteSheetDiagnosticsFooter: View {
+    var viewModel: MobileSessionViewModel
+    let palette: DingPinMobilePalette
+    private let l10n = L10nStore.shared
+
+    var body: some View {
+        let media = viewModel.videoTelemetry
+        VStack(alignment: .leading, spacing: 3) {
+            Text(l10n.t(viewModel.videoStage.labelKey))
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.ink)
+            if let stats = viewModel.hostVideoStats {
+                Text(String(format: l10n.t("ws.stats_host"), stats.captureFps, stats.encodeFps, stats.writeFps)
+                     + " · "
+                     + String(format: l10n.t("ws.stats_delay"), stats.encodeMs, stats.queueMs))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(palette.muted)
+            }
+            Text(String(format: l10n.t("ws.stats_layer"), media.fps, media.queueMs, media.resyncs))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(palette.muted)
+        }
+        .padding(.vertical, 2)
     }
 }
 

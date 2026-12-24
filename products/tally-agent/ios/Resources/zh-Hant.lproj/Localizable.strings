@@ -785,9 +785,8 @@
 "settings.group_general" = "一般";
 "settings.group_about" = "關於";
 "settings.layout" = "視窗配置";
-"settings.dedicated" = "專屬螢幕";
-"settings.fit" = "原螢幕自動適應";
-"settings.original" = "保留原配置";
+"settings.dedicated" = "手機適配";
+"settings.original" = "電腦配置";
 "settings.fallback" = "無法建立專屬螢幕，已保留原配置。";
 "settings.synced" = "上次同步";
 "settings.offline" = "已斷線，重新連線後補看提醒";
@@ -1003,3 +1002,13 @@
 "conn.switch_tailscale" = "切換 Tailscale 免費直連";
 "conn.ios_upgrade_desktop_hint" = "可在 Tally 電腦端升級 Pro 會員並自動同步到本機，或切換至 Tailscale 免費直連。";
 "lobby.nearby_unlimited_hint" = "區域網路直連免費不限台數";
+"settings.maximize" = "放大視窗";
+"settings.maximize_hint" = "在電腦上把視窗放大到所在螢幕，離開或切換時自動還原。";
+"layout.computer_only" = "這台電腦不支援手機適配，使用電腦配置。";
+"layout.update" = "請同時更新手機端和電腦端。";
+"layout.pending" = "正在確認視窗配置…";
+"layout.wait" = "仍在等待電腦確認…";
+"layout.restore" = "視窗還原未完成，請點「還原」重試。";
+"layout.overridden" = "視窗已在電腦上手動調整。";
+"layout.failed" = "無法套用此視窗配置。";
+"layout.limited" = "已調整到此軟體允許的尺寸。";

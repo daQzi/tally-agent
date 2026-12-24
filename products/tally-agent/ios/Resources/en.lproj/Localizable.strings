@@ -785,9 +785,8 @@
 "settings.group_general" = "General";
 "settings.group_about" = "About";
 "settings.layout" = "Window layout";
-"settings.dedicated" = "Dedicated display";
-"settings.fit" = "Fit on original display";
-"settings.original" = "Keep original layout";
+"settings.dedicated" = "Phone fit";
+"settings.original" = "Computer layout";
 "settings.fallback" = "Dedicated display unavailable. Original layout kept.";
 "settings.synced" = "Last sync";
 "settings.offline" = "Offline · Refreshes on reconnect";
@@ -1003,3 +1002,13 @@
 "conn.switch_tailscale" = "Use Tailscale (Free)";
 "conn.ios_upgrade_desktop_hint" = "Upgrade on Tally desktop to sync Pro relay to this device automatically, or switch to Tailscale for free direct connections.";
 "lobby.nearby_unlimited_hint" = "Free unlimited LAN direct";
+"settings.maximize" = "Maximize window";
+"settings.maximize_hint" = "Enlarges the window to its screen on the computer. Restored when you leave or switch.";
+"layout.computer_only" = "Phone fit is unavailable on this computer.";
+"layout.update" = "Update the app on both devices.";
+"layout.pending" = "Checking layout…";
+"layout.wait" = "Waiting for the computer to confirm…";
+"layout.restore" = "Restore incomplete. Tap Restore to retry.";
+"layout.overridden" = "Window adjusted on the computer.";
+"layout.failed" = "Couldn’t apply this layout.";
+"layout.limited" = "Window adjusted to the size allowed by this app.";

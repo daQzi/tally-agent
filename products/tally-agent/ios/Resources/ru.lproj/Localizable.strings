@@ -785,9 +785,8 @@
 "settings.group_general" = "Основные";
 "settings.group_about" = "О приложении";
 "settings.layout" = "Размещение окон";
-"settings.dedicated" = "Отдельный экран";
-"settings.fit" = "Подогнать на исходном экране";
-"settings.original" = "Сохранить расположение";
+"settings.dedicated" = "Под телефон";
+"settings.original" = "Макет компьютера";
 "settings.fallback" = "Отдельный экран недоступен. Расположение сохранено.";
 "settings.synced" = "Последняя синхронизация";
 "settings.offline" = "Нет связи · Обновление при подключении";
@@ -1003,3 +1002,13 @@
 "conn.switch_tailscale" = "Использовать Tailscale";
 "conn.ios_upgrade_desktop_hint" = "Активируйте Pro в десктопном Tally для автосинхронизации или переключитесь на бесплатный Tailscale.";
 "lobby.nearby_unlimited_hint" = "Бесплатный безлимитный LAN";
+"settings.maximize" = "Развернуть окно";
+"settings.maximize_hint" = "Разворачивает окно на компьютере на весь экран. Восстанавливается при выходе или переключении.";
+"layout.computer_only" = "На этом компьютере адаптация под телефон недоступна.";
+"layout.update" = "Обновите приложение на обоих устройствах.";
+"layout.pending" = "Проверка расположения…";
+"layout.wait" = "Ждём подтверждения от компьютера…";
+"layout.restore" = "Окно не восстановлено. Повторите восстановление.";
+"layout.overridden" = "Окно изменено на компьютере.";
+"layout.failed" = "Не удалось применить расположение.";
+"layout.limited" = "Размер изменён в пределах, допустимых приложением.";

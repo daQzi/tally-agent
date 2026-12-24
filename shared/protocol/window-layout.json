@@ -1,0 +1,95 @@
+{
+  "protocolVersion": 1,
+  "transport": "dingpin_ext",
+  "capabilities": {
+    "watch_pins_snapshot.windowLayout": {
+      "protocolVersion": 1,
+      "supportsDedicatedDisplay": true,
+      "supportsMaximize": true
+    }
+  },
+  "window_layout": {
+    "common": [
+      "protocolVersion",
+      "action",
+      "windowId",
+      "requestId"
+    ],
+    "query": "Read the current session and target without changing focus or placement.",
+    "mutation": [
+      "layoutSessionId",
+      "targetEpoch",
+      "clientRevision"
+    ],
+    "set": {
+      "choices": [
+        {
+          "mode": "original",
+          "maximize": false
+        },
+        {
+          "mode": "original",
+          "maximize": true
+        },
+        {
+          "mode": "dedicated",
+          "maximize": false,
+          "viewport": {
+            "canvasWidthPt": 390,
+            "canvasHeightPt": 780,
+            "devicePixelRatio": 3,
+            "deviceKind": "phone",
+            "preferredBaseWidth": 430,
+            "fontZoomSteps": 2
+          }
+        }
+      ]
+    },
+    "restore": {
+      "scope": "session"
+    }
+  },
+  "window_layout_state": {
+    "fields": [
+      "protocolVersion",
+      "requestId",
+      "layoutSessionId",
+      "targetEpoch",
+      "clientRevision",
+      "stateRevision",
+      "windowId",
+      "bundleId",
+      "phase",
+      "result",
+      "effectiveMode",
+      "maximizeActive",
+      "ownsPlacement",
+      "restorePending",
+      "reason",
+      "allowControl",
+      "adjustable",
+      "blockedReason"
+    ],
+    "phase": [
+      "preparing",
+      "restoring",
+      "applying",
+      "stable",
+      "failed",
+      "user_overridden"
+    ],
+    "result": [
+      "pending",
+      "applied",
+      "applied_limited",
+      "rejected",
+      "superseded",
+      "failed"
+    ],
+    "effectiveMode": [
+      "original",
+      "dedicated",
+      "unknown"
+    ]
+  }
+}

@@ -18,7 +18,6 @@
 		EB67DDE76B57BD90284805ED /* Sources/Core/InertialScrollEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F21440C1C54B92F11B125A36 /* Sources/Core/InertialScrollEngine.swift */; };
 		104F9A5C0C071AEFDBE687EE /* Sources/Core/L10n.swift in Sources */ = {isa = PBXBuildFile; fileRef = 603E5A63ADEBEB4B2EC63715 /* Sources/Core/L10n.swift */; };
 		17E3BD4BAAD9CD72977AC23A /* Sources/Core/LinkDiagnosticsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85B6BA59DF1D2A4D61BFDE86 /* Sources/Core/LinkDiagnosticsStore.swift */; };
-		62276FCB61A14DCAB26979CE /* Sources/Core/PinyinMatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = C157E0FC5A4C844904D0F0AD /* Sources/Core/PinyinMatcher.swift */; };
 		9A1348914CE20E2F8B72A186 /* Sources/Core/SnugViewportController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9443B87B5ED45B3EDA09D679 /* Sources/Core/SnugViewportController.swift */; };
 		8BEE68700726594B825C17FA /* Sources/Media/IOSAudioStreamPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDE57AD9C38925CB3AAA060C /* Sources/Media/IOSAudioStreamPlayer.swift */; };
 		566FBC569FAC5FAFFF3AA038 /* Sources/Media/IOSVideoDisplayRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 720B753BD6EED21844FC328D /* Sources/Media/IOSVideoDisplayRenderer.swift */; };
@@ -81,7 +80,6 @@
 		F21440C1C54B92F11B125A36 /* InertialScrollEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "InertialScrollEngine.swift"; path = "Sources/Core/InertialScrollEngine.swift"; sourceTree = "<group>"; };
 		603E5A63ADEBEB4B2EC63715 /* L10n.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "L10n.swift"; path = "Sources/Core/L10n.swift"; sourceTree = "<group>"; };
 		85B6BA59DF1D2A4D61BFDE86 /* LinkDiagnosticsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LinkDiagnosticsStore.swift"; path = "Sources/Core/LinkDiagnosticsStore.swift"; sourceTree = "<group>"; };
-		C157E0FC5A4C844904D0F0AD /* PinyinMatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PinyinMatcher.swift"; path = "Sources/Core/PinyinMatcher.swift"; sourceTree = "<group>"; };
 		9443B87B5ED45B3EDA09D679 /* SnugViewportController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SnugViewportController.swift"; path = "Sources/Core/SnugViewportController.swift"; sourceTree = "<group>"; };
 		EDE57AD9C38925CB3AAA060C /* IOSAudioStreamPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSAudioStreamPlayer.swift"; path = "Sources/Media/IOSAudioStreamPlayer.swift"; sourceTree = "<group>"; };
 		720B753BD6EED21844FC328D /* IOSVideoDisplayRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSVideoDisplayRenderer.swift"; path = "Sources/Media/IOSVideoDisplayRenderer.swift"; sourceTree = "<group>"; };
@@ -182,7 +180,6 @@
 				F21440C1C54B92F11B125A36 /* Sources/Core/InertialScrollEngine.swift */,
 				603E5A63ADEBEB4B2EC63715 /* Sources/Core/L10n.swift */,
 				85B6BA59DF1D2A4D61BFDE86 /* Sources/Core/LinkDiagnosticsStore.swift */,
-				C157E0FC5A4C844904D0F0AD /* Sources/Core/PinyinMatcher.swift */,
 				9443B87B5ED45B3EDA09D679 /* Sources/Core/SnugViewportController.swift */,
 				EDE57AD9C38925CB3AAA060C /* Sources/Media/IOSAudioStreamPlayer.swift */,
 				720B753BD6EED21844FC328D /* Sources/Media/IOSVideoDisplayRenderer.swift */,
@@ -331,7 +328,6 @@
 				EB67DDE76B57BD90284805ED /* Sources/Core/InertialScrollEngine.swift in Sources */,
 				104F9A5C0C071AEFDBE687EE /* Sources/Core/L10n.swift in Sources */,
 				17E3BD4BAAD9CD72977AC23A /* Sources/Core/LinkDiagnosticsStore.swift in Sources */,
-				62276FCB61A14DCAB26979CE /* Sources/Core/PinyinMatcher.swift in Sources */,
 				9A1348914CE20E2F8B72A186 /* Sources/Core/SnugViewportController.swift in Sources */,
 				8BEE68700726594B825C17FA /* Sources/Media/IOSAudioStreamPlayer.swift in Sources */,
 				566FBC569FAC5FAFFF3AA038 /* Sources/Media/IOSVideoDisplayRenderer.swift in Sources */,

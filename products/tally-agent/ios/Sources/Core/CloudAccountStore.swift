@@ -722,10 +722,6 @@ public final class CloudAccountStore {
         return .failed(msg)
     }
 
-    public func confirmQRLogin(ticket: String) async -> Bool {
-        false
-    }
-
     public func refreshAll() async {
         guard isCloudEnabled, isLoggedIn else { return }
         await fetchMe()

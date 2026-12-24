@@ -2,18 +2,34 @@ using System;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using DingPin.Windows.Services;
 
 namespace DingPin.Windows.UI.Windows;
 
 /// <summary>
 /// Compact always-on-top Agent capsule for Windows. Mirrors the macOS capsule sizes:
-/// idle 52×22, running 64×22, unread 74×24. Position and visibility persist in settings.
+/// idle 52×22, running 64×22, unread 74×24 (84×24 for 10+). Supports multi-monitor DPI-aware
+/// edge docking and optional idle auto-tuck into a slim edge handle.
 /// </summary>
 public partial class AgentCapsuleWindow : Window
 {
+    private static readonly SolidColorBrush UnreadDotBrush = CreateFrozenBrush(0xD9, 0x71, 0x4E);
+    private static readonly SolidColorBrush RunningDotBrush = CreateFrozenBrush(0x8F, 0xAE, 0x83);
+    private static readonly SolidColorBrush IdleDotBrush = CreateFrozenBrush(0x9D, 0x99, 0x92);
+
     private readonly SettingsStore _settings;
+    private readonly DispatcherTimer _idleTuckTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+
     private bool _hasRestoredPosition;
+    private bool _isTucked;
+    private bool _isPointerOver;
+    private bool _isDragging;
+    private int _lastUnread = -1;
+    private int _lastRunning = -1;
+    private double _normalWidth = 52;
+    private double _normalHeight = 22;
+    private CornerRadius _normalCornerRadius = new(11);
 
     public event Action? OpenRequested;
     public event Action? HideRequested;
@@ -22,15 +38,40 @@ public partial class AgentCapsuleWindow : Window
     {
         _settings = settings;
         InitializeComponent();
-        SourceInitialized += (_, _) =>
+
+        _idleTuckTimer.Tick += (_, _) =>
         {
+            _idleTuckTimer.Stop();
+            if (CanAutoTuckNow()) SetTucked(true);
+        };
+
+        SourceInitialized += (_, _) =>
             DwmThemeHelper.ApplyFloatingOverlayAttributes(this, excludeFromCapture: _settings.Current.HideInScreenShare);
+
+        Loaded += (_, _) =>
+        {
             if (!_hasRestoredPosition)
             {
                 RestorePosition();
                 _hasRestoredPosition = true;
             }
+            ScheduleIdleTuckIfEligible();
         };
+
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible)
+            {
+                _idleTuckTimer.Stop();
+                if (_isTucked) SetTucked(false);
+            }
+            else if (_hasRestoredPosition)
+            {
+                ScheduleIdleTuckIfEligible();
+            }
+        };
+
+        Closed += (_, _) => _idleTuckTimer.Stop();
     }
 
     public void ApplyStealth(bool excludeFromCapture)
@@ -39,60 +80,175 @@ public partial class AgentCapsuleWindow : Window
         DwmThemeHelper.ApplyFloatingOverlayAttributes(this, excludeFromCapture: excludeFromCapture);
     }
 
-    public void UpdateState(int unread, int running)
+    public void SetAutoTuckEnabled(bool enabled)
     {
-        if (unread > 0)
+        if (!enabled)
         {
-            StatusDot.Fill = Brush(0xD9, 0x71, 0x4E);
-            CountText.Text = unread > 99 ? "99+" : unread.ToString();
-            Width = unread > 9 ? 84 : 74;
-            Height = 24;
-            CapsuleBorder.CornerRadius = new CornerRadius(12);
-        }
-        else if (running > 0)
-        {
-            StatusDot.Fill = Brush(0x8F, 0xAE, 0x83);
-            CountText.Text = running > 99 ? "99+" : running.ToString();
-            Width = 64;
-            Height = 22;
-            CapsuleBorder.CornerRadius = new CornerRadius(11);
+            _idleTuckTimer.Stop();
+            if (_isTucked) SetTucked(false);
         }
         else
         {
-            StatusDot.Fill = Brush(0x9D, 0x99, 0x92);
-            CountText.Text = "T";
-            Width = 52;
-            Height = 22;
-            CapsuleBorder.CornerRadius = new CornerRadius(11);
+            ScheduleIdleTuckIfEligible();
         }
     }
 
-    private static SolidColorBrush Brush(byte red, byte green, byte blue) =>
-        new(Color.FromRgb(red, green, blue));
+    public void UpdateState(int unread, int running)
+    {
+        if (unread == _lastUnread && running == _lastRunning) return;
+        _lastUnread = unread;
+        _lastRunning = running;
+
+        if (unread > 0)
+        {
+            StatusDot.Fill = UnreadDotBrush;
+            CountText.Text = unread > 99 ? "99+" : unread.ToString();
+            _normalWidth = unread > 9 ? 84 : 74;
+            _normalHeight = 24;
+            _normalCornerRadius = new CornerRadius(12);
+        }
+        else if (running > 0)
+        {
+            StatusDot.Fill = RunningDotBrush;
+            CountText.Text = running > 99 ? "99+" : running.ToString();
+            _normalWidth = 64;
+            _normalHeight = 22;
+            _normalCornerRadius = new CornerRadius(11);
+        }
+        else
+        {
+            StatusDot.Fill = IdleDotBrush;
+            CountText.Text = "T";
+            _normalWidth = 52;
+            _normalHeight = 22;
+            _normalCornerRadius = new CornerRadius(11);
+        }
+
+        if (unread > 0 && _isTucked)
+        {
+            SetTucked(false);
+        }
+        else if (!_isTucked)
+        {
+            Width = _normalWidth;
+            Height = _normalHeight;
+            CapsuleBorder.CornerRadius = _normalCornerRadius;
+            if (_hasRestoredPosition) ReanchorCurrentEdge();
+        }
+
+        ScheduleIdleTuckIfEligible();
+    }
+
+    private static SolidColorBrush CreateFrozenBrush(byte red, byte green, byte blue)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(red, green, blue));
+        brush.Freeze();
+        return brush;
+    }
+
+    private double EffectiveWidth => ActualWidth > 0 ? ActualWidth : Width;
+    private double EffectiveHeight => ActualHeight > 0 ? ActualHeight : Height;
+
+    private bool CanAutoTuckNow() =>
+        _settings.Current.CapsuleAutoTuck &&
+        IsVisible &&
+        IsLoaded &&
+        !_isPointerOver &&
+        !_isDragging &&
+        _lastUnread <= 0 &&
+        _settings.Current.CapsuleDockEdge is "top" or "left" or "right";
+
+    private void ScheduleIdleTuckIfEligible()
+    {
+        _idleTuckTimer.Stop();
+        if (CanAutoTuckNow() && !_isTucked)
+        {
+            _idleTuckTimer.Start();
+        }
+    }
+
+    private void SetTucked(bool tucked)
+    {
+        if (_isTucked == tucked) return;
+        _isTucked = tucked;
+        var edge = _settings.Current.CapsuleDockEdge;
+
+        if (tucked && edge is "top" or "left" or "right")
+        {
+            CapsuleContentPanel.Visibility = Visibility.Collapsed;
+            CapsuleBorder.Opacity = 0.72;
+            CapsuleBorder.CornerRadius = new CornerRadius(3);
+            if (edge == "top")
+            {
+                Width = 44;
+                Height = 6;
+            }
+            else
+            {
+                Width = 6;
+                Height = 44;
+            }
+        }
+        else
+        {
+            _isTucked = false;
+            CapsuleContentPanel.Visibility = Visibility.Visible;
+            CapsuleBorder.Opacity = 1.0;
+            Width = _normalWidth;
+            Height = _normalHeight;
+            CapsuleBorder.CornerRadius = _normalCornerRadius;
+        }
+
+        if (_hasRestoredPosition) ReanchorCurrentEdge();
+    }
+
+    private void OnCapsuleMouseEnter(object sender, MouseEventArgs e)
+    {
+        _isPointerOver = true;
+        _idleTuckTimer.Stop();
+        if (_isTucked) SetTucked(false);
+    }
+
+    private void OnCapsuleMouseLeave(object sender, MouseEventArgs e)
+    {
+        _isPointerOver = false;
+        ScheduleIdleTuckIfEligible();
+    }
 
     private void OnMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.ClickCount == 2)
+        // Single-click already opens the companion window; ignore double-click to avoid firing twice.
+        if (e.ClickCount > 1) return;
+
+        _idleTuckTimer.Stop();
+        if (_isTucked)
         {
-            OpenRequested?.Invoke();
+            SetTucked(false);
             return;
         }
 
         var start = System.Windows.Forms.Cursor.Position;
+        _isDragging = true;
         try { DragMove(); } catch { /* DragMove throws if the button was already released. */ }
+        finally { _isDragging = false; }
+
         var end = System.Windows.Forms.Cursor.Position;
         var moved = Math.Abs(end.X - start.X) + Math.Abs(end.Y - start.Y) > 4;
         if (!moved)
         {
             OpenRequested?.Invoke();
+            ScheduleIdleTuckIfEligible();
             return;
         }
         SnapAndSave();
+        ScheduleIdleTuckIfEligible();
     }
 
     private void OnMouseRightButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (ContextMenu == null) return;
+        _idleTuckTimer.Stop();
+        if (_isTucked) SetTucked(false);
         ContextMenu.PlacementTarget = this;
         ContextMenu.IsOpen = true;
         e.Handled = true;
@@ -104,34 +260,65 @@ public partial class AgentCapsuleWindow : Window
 
     private void SnapAndSave()
     {
-        var work = SystemParameters.WorkArea;
+        var work = GetMonitorWorkAreaDip(System.Windows.Forms.Cursor.Position);
         const double threshold = 36;
+        var w = EffectiveWidth;
+        var h = EffectiveHeight;
         var left = Left;
         var top = Top;
+        var monitorCenterX = work.Left + work.Width / 2;
+        var monitorCenterY = work.Top + work.Height / 2;
 
         if (top <= work.Top + threshold)
         {
-            Left = work.Left + Math.Max(0, (work.Width - ActualWidth) / 2);
+            Left = work.Left + Math.Max(0, (work.Width - w) / 2);
             Top = work.Top;
-            SaveAnchor("top", 0.5, null, null);
+            SaveAnchor("top", 0.5, monitorCenterX, monitorCenterY);
         }
         else if (left <= work.Left + threshold)
         {
             Left = work.Left;
-            Top = Clamp(top, work.Top, work.Bottom - ActualHeight);
-            SaveAnchor("left", Ratio(top, work.Top, work.Bottom - ActualHeight), null, null);
+            Top = Clamp(top, work.Top, work.Bottom - h);
+            SaveAnchor("left", Ratio(Top, work.Top, work.Bottom - h), monitorCenterX, monitorCenterY);
         }
-        else if (left + ActualWidth >= work.Right - threshold)
+        else if (left + w >= work.Right - threshold)
         {
-            Left = work.Right - ActualWidth;
-            Top = Clamp(top, work.Top, work.Bottom - ActualHeight);
-            SaveAnchor("right", Ratio(top, work.Top, work.Bottom - ActualHeight), null, null);
+            Left = work.Right - w;
+            Top = Clamp(top, work.Top, work.Bottom - h);
+            SaveAnchor("right", Ratio(Top, work.Top, work.Bottom - h), monitorCenterX, monitorCenterY);
         }
         else
         {
-            Left = Clamp(left, work.Left, work.Right - ActualWidth);
-            Top = Clamp(top, work.Top, work.Bottom - ActualHeight);
+            Left = Clamp(left, work.Left, work.Right - w);
+            Top = Clamp(top, work.Top, work.Bottom - h);
             SaveAnchor("floating", 0.5, Left, Top);
+        }
+    }
+
+    private void ReanchorCurrentEdge()
+    {
+        var edge = _settings.Current.CapsuleDockEdge;
+        if (edge is not ("top" or "left" or "right")) return;
+
+        var work = GetWorkAreaForDipPoint(Left + Width / 2, Top + Height / 2);
+        var w = Width;
+        var h = Height;
+        var ratio = Math.Clamp(_settings.Current.CapsuleDockRatio, 0.0, 1.0);
+
+        switch (edge)
+        {
+            case "top":
+                Left = work.Left + Math.Max(0, (work.Width - w) / 2);
+                Top = work.Top;
+                break;
+            case "left":
+                Left = work.Left;
+                Top = work.Top + ratio * Math.Max(0, work.Height - h);
+                break;
+            case "right":
+                Left = work.Right - w;
+                Top = work.Top + ratio * Math.Max(0, work.Height - h);
+                break;
         }
     }
 
@@ -146,29 +333,60 @@ public partial class AgentCapsuleWindow : Window
 
     private void RestorePosition()
     {
-        var work = SystemParameters.WorkArea;
         var edge = _settings.Current.CapsuleDockEdge;
         var ratio = Math.Clamp(_settings.Current.CapsuleDockRatio, 0.0, 1.0);
+        var w = EffectiveWidth;
+        var h = EffectiveHeight;
+
+        var work = _settings.Current.CapsuleFreeX is { } refX && _settings.Current.CapsuleFreeY is { } refY
+            ? GetWorkAreaForDipPoint(refX, refY)
+            : SystemParameters.WorkArea;
 
         switch (edge)
         {
             case "left":
                 Left = work.Left;
-                Top = work.Top + ratio * Math.Max(0, work.Height - ActualHeight);
+                Top = work.Top + ratio * Math.Max(0, work.Height - h);
                 break;
             case "right":
-                Left = work.Right - ActualWidth;
-                Top = work.Top + ratio * Math.Max(0, work.Height - ActualHeight);
+                Left = work.Right - w;
+                Top = work.Top + ratio * Math.Max(0, work.Height - h);
                 break;
             case "floating" when _settings.Current.CapsuleFreeX is { } x && _settings.Current.CapsuleFreeY is { } y:
-                Left = Clamp(x, work.Left, work.Right - ActualWidth);
-                Top = Clamp(y, work.Top, work.Bottom - ActualHeight);
+                Left = Clamp(x, work.Left, work.Right - w);
+                Top = Clamp(y, work.Top, work.Bottom - h);
                 break;
             default:
-                Left = work.Left + Math.Max(0, (work.Width - ActualWidth) / 2);
+                Left = work.Left + Math.Max(0, (work.Width - w) / 2);
                 Top = work.Top;
                 break;
         }
+    }
+
+    private Rect GetWorkAreaForDipPoint(double dipX, double dipY)
+    {
+        var source = PresentationSource.FromVisual(this);
+        if (source?.CompositionTarget is { } target)
+        {
+            var px = target.TransformToDevice.Transform(new Point(dipX, dipY));
+            return GetMonitorWorkAreaDip(new System.Drawing.Point((int)Math.Round(px.X), (int)Math.Round(px.Y)));
+        }
+        return SystemParameters.WorkArea;
+    }
+
+    private Rect GetMonitorWorkAreaDip(System.Drawing.Point physicalPoint)
+    {
+        var screen = System.Windows.Forms.Screen.FromPoint(physicalPoint);
+        var bounds = screen.WorkingArea;
+        var source = PresentationSource.FromVisual(this);
+        if (source?.CompositionTarget is { } target)
+        {
+            var toDip = target.TransformFromDevice;
+            var topLeft = toDip.Transform(new Point(bounds.Left, bounds.Top));
+            var bottomRight = toDip.Transform(new Point(bounds.Right, bounds.Bottom));
+            return new Rect(topLeft, bottomRight);
+        }
+        return SystemParameters.WorkArea;
     }
 
     private static double Ratio(double value, double min, double max) =>

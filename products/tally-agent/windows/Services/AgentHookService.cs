@@ -292,7 +292,9 @@ internal sealed class AgentHookService : IDisposable
                 {
                     mobileAlert = ev;
                 }
-                if (routing.DispatchExternalWebhook && cfg.BotExternalPushEnabled)
+                if (routing.DispatchExternalWebhook &&
+                    _settings.Current.WebhookProvider != WebhookProviderKind.Disabled &&
+                    !string.IsNullOrWhiteSpace(_settings.Current.WebhookUrl))
                 {
                     var severity = ev.Phase == AgentHookPhase.Failed ? "warning" : (ev.Phase == AgentHookPhase.Completed ? "success" : "warning");
                     var richTitle = !string.IsNullOrWhiteSpace(ev.ProjectName) && ev.ProjectName != ev.Agent.DisplayName()
@@ -349,7 +351,8 @@ internal sealed class AgentHookService : IDisposable
         }
 
         var hasMobile = RemotePresenceProvider?.Invoke().HasConnectedMobile ?? false;
-        var webhookReady = cfg.BotExternalPushEnabled && _settings.Current.WebhookProvider != WebhookProviderKind.Disabled;
+        var webhookReady = _settings.Current.WebhookProvider != WebhookProviderKind.Disabled &&
+            !string.IsNullOrWhiteSpace(_settings.Current.WebhookUrl);
         return AlertPresenceRouter.Route(
             new PresenceSnapshot(
                 IsScreenLocked: locked,

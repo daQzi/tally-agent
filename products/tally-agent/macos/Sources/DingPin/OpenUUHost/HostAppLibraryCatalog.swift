@@ -3,6 +3,8 @@ import ApplicationServices
 import CoreGraphics
 import DingPinCore
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 /// Tracks macOS application MRU activation order, enumerates running regular apps and their windows
 /// (including minimized, fullscreen, and inactive-Space windows), scans installed `/Applications` for
@@ -10,7 +12,7 @@ import Foundation
 /// `QUIT_APP`, `FORCE_QUIT_APP`).
 @MainActor
 final class HostAppLibraryCatalog {
-    struct InstalledAppEntry {
+    struct InstalledAppEntry: Sendable {
         let bundleID: String
         let name: String
         let englishName: String
@@ -55,17 +57,28 @@ final class HostAppLibraryCatalog {
         }
     }
 
-    func buildAppList(
+    func buildAppListAsync(
         includeInstalled: Bool,
-        watchedFallbackApps: [(bundleID: String, name: String, pid: pid_t)] = [],
         zoomSummaryProvider: (String) -> (zoomable: Bool, steps: Int),
-        iconProvider: (String, Int32?) -> String?
-    ) -> [RemoteAppSummary] {
+        cachedRunningIconProvider: (String) -> String?,
+        storeRunningIcon: (String, String) -> Void
+    ) async -> [RemoteAppSummary] {
         let myPID = ProcessInfo.processInfo.processIdentifier
         let inventory = SelectableAppWindows()
 
-        var results: [RemoteAppSummary] = []
-        var seenBundles: Set<String> = []
+        struct RunningDraft {
+            let bundleID: String
+            let name: String
+            let englishName: String
+            let pid: UInt32
+            let mruRank: UInt32
+            let briefs: [AppWindowBrief]
+            let cannotQuit: Bool
+            let zoomable: Bool
+            let zoomSteps: Int32
+            let cachedIcon: String?
+            let bundlePath: String?
+        }
 
         let runningApps = NSWorkspace.shared.runningApplications.filter { app in
             app.processIdentifier > 0 &&
@@ -82,6 +95,10 @@ final class HostAppLibraryCatalog {
             return (a.localizedName ?? "") < (b.localizedName ?? "")
         }
 
+        var drafts: [RunningDraft] = []
+        var seenBundles: Set<String> = []
+        var missingRunningIcons: [(bundleID: String, path: String)] = []
+
         for (idx, app) in orderedApps.enumerated() {
             let pid = app.processIdentifier
             let bid = (app.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
@@ -93,62 +110,112 @@ final class HostAppLibraryCatalog {
                 $0.isEmpty ? nil : $0
             } ?? bid
             let englishName = Self.englishBundleName(for: app.bundleURL, fallback: appName)
-
             let briefs = inventory.windows(pid: pid, appName: appName, isHidden: app.isHidden)
             let z = zoomSummaryProvider(bid)
-            results.append(RemoteAppSummary(
-                bundle_id: bid,
+            let cachedIcon = cachedRunningIconProvider(bid)
+            let bundlePath = app.bundleURL?.path
+            if cachedIcon == nil, let bundlePath {
+                missingRunningIcons.append((bundleID: bid, path: bundlePath))
+            }
+
+            drafts.append(RunningDraft(
+                bundleID: bid,
                 name: appName,
+                englishName: englishName,
                 pid: UInt32(max(0, pid)),
-                window_count: UInt32(briefs.count),
-                icon_png_b64: iconProvider(bid, pid),
-                is_installed_only: false,
-                mru_rank: UInt32(idx),
-                windows: briefs,
-                english_name: englishName,
-                cannot_quit: bid == "com.apple.finder",
-                zoom_steps: Int32(z.steps),
-                is_zoomable: z.zoomable
+                mruRank: UInt32(idx),
+                briefs: briefs,
+                cannotQuit: bid == "com.apple.finder",
+                zoomable: z.zoomable,
+                zoomSteps: Int32(z.steps),
+                cachedIcon: cachedIcon,
+                bundlePath: bundlePath
             ))
         }
 
-        // Preserve any actively watched non-regular pin targets
-        for fallback in watchedFallbackApps {
-            let low = fallback.bundleID.lowercased()
-            guard !low.isEmpty, !RemoteRunningAppFilter.isAppHelper(low), !seenBundles.contains(low) else { continue }
-            seenBundles.insert(low)
-            let briefs = inventory.windows(pid: fallback.pid, appName: fallback.name,
-                                            isHidden: NSRunningApplication(processIdentifier: fallback.pid)?.isHidden ?? false)
-            let z = zoomSummaryProvider(fallback.bundleID)
+        let now = CFAbsoluteTimeGetCurrent()
+        let needDiskScan = includeInstalled && (installedCache.isEmpty || (now - lastInstalledScanAt) >= 60)
+        let currentInstalled = installedCache
+        let existingInstalledIcons = installedIconCache
+        let selfBundle = (Bundle.main.bundleIdentifier ?? "app.tally.desktop").lowercased()
+        let missingRunningSnapshot = missingRunningIcons
+
+        let bgResult: (
+            scannedInstalled: [InstalledAppEntry]?,
+            newRunningIcons: [String: String],
+            newInstalledIcons: [String: String]
+        ) = await Task.detached(priority: .utility) {
+            var newRunning: [String: String] = [:]
+            for item in missingRunningSnapshot {
+                if let b64 = Self.encodeFileIconPNGBase64(path: item.path) {
+                    newRunning[item.bundleID] = b64
+                }
+            }
+
+            var scanned: [InstalledAppEntry]?
+            let installedList: [InstalledAppEntry]
+            if needDiskScan {
+                let fresh = Self.scanInstalledApps(selfBundle: selfBundle)
+                scanned = fresh
+                installedList = fresh
+            } else {
+                installedList = currentInstalled
+            }
+
+            var newInstalled: [String: String] = [:]
+            if includeInstalled {
+                for entry in installedList where existingInstalledIcons[entry.bundleID] == nil {
+                    if let b64 = Self.encodeFileIconPNGBase64(path: entry.url.path) {
+                        newInstalled[entry.bundleID] = b64
+                    }
+                }
+            }
+
+            return (scanned, newRunning, newInstalled)
+        }.value
+
+        if let scanned = bgResult.scannedInstalled {
+            installedCache = scanned
+            lastInstalledScanAt = CFAbsoluteTimeGetCurrent()
+        }
+        for (bid, b64) in bgResult.newRunningIcons {
+            storeRunningIcon(bid, b64)
+        }
+        for (bid, b64) in bgResult.newInstalledIcons {
+            installedIconCache[bid] = b64
+        }
+
+        var results: [RemoteAppSummary] = []
+        results.reserveCapacity(drafts.count + (includeInstalled ? installedCache.count : 0))
+
+        for draft in drafts {
             results.append(RemoteAppSummary(
-                bundle_id: fallback.bundleID,
-                name: fallback.name,
-                pid: UInt32(max(0, fallback.pid)),
-                window_count: UInt32(briefs.count),
-                icon_png_b64: iconProvider(fallback.bundleID, fallback.pid == 0 ? nil : fallback.pid),
+                bundle_id: draft.bundleID,
+                name: draft.name,
+                pid: draft.pid,
+                window_count: UInt32(draft.briefs.count),
+                icon_png_b64: draft.cachedIcon ?? bgResult.newRunningIcons[draft.bundleID],
                 is_installed_only: false,
-                mru_rank: UInt32(results.count),
-                windows: briefs,
-                english_name: fallback.name,
-                cannot_quit: false,
-                zoom_steps: Int32(z.steps),
-                is_zoomable: z.zoomable
+                mru_rank: draft.mruRank,
+                windows: draft.briefs,
+                english_name: draft.englishName,
+                cannot_quit: draft.cannotQuit,
+                zoom_steps: draft.zoomSteps,
+                is_zoomable: draft.zoomable
             ))
         }
 
         if includeInstalled {
-            refreshInstalledAppsIfNeeded()
             for entry in installedCache {
                 guard !seenBundles.contains(entry.bundleID.lowercased()) else { continue }
                 seenBundles.insert(entry.bundleID.lowercased())
-                let iconB64 = cachedInstalledIconBase64(bundleID: entry.bundleID, appURL: entry.url)
                 let z = zoomSummaryProvider(entry.bundleID)
                 results.append(RemoteAppSummary(
                     bundle_id: entry.bundleID,
                     name: entry.name,
                     pid: 0,
                     window_count: 0,
-                    icon_png_b64: iconB64,
+                    icon_png_b64: installedIconCache[entry.bundleID],
                     is_installed_only: true,
                     mru_rank: UInt32(results.count + 1000),
                     windows: [],
@@ -281,8 +348,11 @@ final class HostAppLibraryCatalog {
             return
         }
         lastInstalledScanAt = now
-
         let selfBundle = (Bundle.main.bundleIdentifier ?? "app.tally.desktop").lowercased()
+        installedCache = Self.scanInstalledApps(selfBundle: selfBundle)
+    }
+
+    private nonisolated static func scanInstalledApps(selfBundle: String) -> [InstalledAppEntry] {
         let dirs: [URL] = [
             URL(fileURLWithPath: "/Applications", isDirectory: true),
             URL(fileURLWithPath: "/System/Applications", isDirectory: true),
@@ -321,12 +391,12 @@ final class HostAppLibraryCatalog {
             }
         }
 
-        installedCache = collected.sorted {
+        return collected.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
     }
 
-    private func readAppBundleEntry(url: URL) -> InstalledAppEntry? {
+    private nonisolated static func readAppBundleEntry(url: URL) -> InstalledAppEntry? {
         guard let bundle = Bundle(url: url),
               let bid = bundle.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
               !bid.isEmpty, !RemoteRunningAppFilter.isAppHelper(bid) else {
@@ -337,7 +407,7 @@ final class HostAppLibraryCatalog {
             ?? (info["CFBundleName"] as? String)
             ?? url.deletingPathExtension().lastPathComponent
         let cleanName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let enName = Self.englishBundleName(for: url, fallback: cleanName)
+        let enName = englishBundleName(for: url, fallback: cleanName)
         return InstalledAppEntry(
             bundleID: bid,
             name: cleanName.isEmpty ? bid : cleanName,
@@ -346,45 +416,37 @@ final class HostAppLibraryCatalog {
         )
     }
 
-    private func cachedInstalledIconBase64(bundleID: String, appURL: URL) -> String? {
-        if let hit = installedIconCache[bundleID] {
-            return hit
-        }
-        let image = NSWorkspace.shared.icon(forFile: appURL.path)
+    private nonisolated static func encodeFileIconPNGBase64(path: String) -> String? {
         let targetPx = 48
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: targetPx,
-            pixelsHigh: targetPx,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
+        let image = NSWorkspace.shared.icon(forFile: path)
+        var rect = NSRect(x: 0, y: 0, width: targetPx, height: targetPx)
+        guard let cgSource = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else {
+            return nil
+        }
+        guard let ctx = CGContext(
+            data: nil,
+            width: targetPx,
+            height: targetPx,
+            bitsPerComponent: 8,
             bytesPerRow: 0,
-            bitsPerPixel: 0
-        ),
-        let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
             return nil
         }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = ctx
-        image.draw(
-            in: NSRect(x: 0, y: 0, width: targetPx, height: targetPx),
-            from: .zero,
-            operation: .copy,
-            fraction: 1.0
-        )
-        NSGraphicsContext.restoreGraphicsState()
-        guard let png = rep.representation(using: .png, properties: [:]) else {
+        ctx.interpolationQuality = .medium
+        ctx.draw(cgSource, in: CGRect(x: 0, y: 0, width: targetPx, height: targetPx))
+        guard let scaled = ctx.makeImage() else { return nil }
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
             return nil
         }
-        let b64 = png.base64EncodedString()
-        installedIconCache[bundleID] = b64
-        return b64
+        CGImageDestinationAddImage(dest, scaled, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return (data as Data).base64EncodedString()
     }
 
-    private static func englishBundleName(for bundleURL: URL?, fallback: String) -> String {
+    private nonisolated static func englishBundleName(for bundleURL: URL?, fallback: String) -> String {
         guard let url = bundleURL, let bundle = Bundle(url: url) else {
             return fallback
         }
