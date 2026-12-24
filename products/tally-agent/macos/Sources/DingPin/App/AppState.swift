@@ -36,7 +36,6 @@ public final class AppState {
 
     public let homeWindowController = MainHomeWindowController()
     private let permissionGuideWindow = PermissionGuideWindowController()
-    private let companionPanelController = CompanionPanelController()
     public private(set) var companionController: CompanionController?
 
     @ObservationIgnored private var cmdCommaMonitor: Any?
@@ -127,7 +126,7 @@ public final class AppState {
             UserDefaults.standard.removeObject(forKey: Self.requiredUpdateKey)
         }
 
-        if persisted.openHomeOnLaunch {
+        if !persisted.hasCompletedInitialAgentSetup || persisted.openHomeOnLaunch || cloudAccount.requiresLoginGate {
             hasPendingStartupPermissionCheck = true
             openMainHome(section: .bots)
         }
@@ -145,10 +144,12 @@ public final class AppState {
 
         agentHooks.start()
         refreshWatchListenKeepAwake()
-        showStudioCapsuleCollapsed()
+        if persisted.studioCapsuleVisible && persisted.studioAutoShowCapsuleOnLaunch {
+            showStudioCapsuleCollapsed()
+        }
         startRemoteHostOnLaunchIfEnabled()
 
-        if !persisted.openHomeOnLaunch && launchUpdate == nil && !homeWindowController.isOpen {
+        if persisted.hasCompletedInitialAgentSetup && !persisted.openHomeOnLaunch && launchUpdate == nil && !homeWindowController.isOpen {
             showStartupCorePermissionGuideIfNeeded()
         } else {
             hasPendingStartupPermissionCheck = true
@@ -178,7 +179,6 @@ public final class AppState {
         studioDrawer?.close()
         homeWindowController.close()
         permissionGuideWindow.close()
-        companionPanelController.close()
         companionController?.stop(synchronousForShutdown: true)
         agentHooks.stop()
         cloudAccount.stopBackgroundLifecycle()
@@ -334,7 +334,7 @@ public final class AppState {
 
     private func applyHotkeys() {
         var activeOnly: [HotkeyAction: HotkeyBinding] = [:]
-        for action in HotkeyAction.activeShortcutCases {
+        for action in HotkeyAction.agentShortcutCases {
             if let binding = hotkeyBindings[action] {
                 activeOnly[action] = binding
             }
@@ -370,7 +370,6 @@ public final class AppState {
         persisted.appearanceMode = mode
         ThemeManager.shared.appearanceMode = mode
         homeWindowController.refreshAppearance()
-        companionPanelController.refreshAppearance()
         refreshSpatialHUDs()
         schedulePersist()
     }
@@ -472,17 +471,15 @@ public final class AppState {
         for scenario: PermissionGuideScenario,
         onContinue: (() -> Void)? = nil
     ) {
-        if homeWindowController.isOpen {
-            permissionGuideContinueAction = onContinue
-            activePermissionGuideScenario = scenario
-        } else {
-            permissionGuideWindow.show(
-                scenario: scenario,
-                permissionManager: permissionManager,
-                onContinue: { onContinue?() },
-                onClose: {}
-            )
-        }
+        // The compact companion card is 388pt wide; the multi-step permission guide
+        // always opens in its own appropriately sized window.
+        permissionGuideContinueAction = onContinue
+        permissionGuideWindow.show(
+            scenario: scenario,
+            permissionManager: permissionManager,
+            onContinue: { onContinue?() },
+            onClose: {}
+        )
     }
 
     public func dismissPermissionGuide() {
@@ -558,10 +555,28 @@ public final class AppState {
 
     public func toggleCapsuleVisibility() {
         if studioDrawerState.isVisible {
-            studioDrawer?.close()
+            setCapsuleVisible(false)
         } else {
-            showStudioCapsuleCollapsed()
+            setCapsuleVisible(true)
         }
+    }
+
+    public func setCapsuleVisible(_ visible: Bool) {
+        persisted.studioCapsuleVisible = visible
+        schedulePersist()
+        if visible {
+            showStudioCapsuleCollapsed()
+        } else {
+            studioDrawer?.close()
+        }
+    }
+
+    public func hideCapsule() {
+        setCapsuleVisible(false)
+    }
+
+    public func showCapsule() {
+        setCapsuleVisible(true)
     }
 
     // MARK: - Cloud Account Lifecycle
@@ -594,7 +609,13 @@ public final class AppState {
             self.companionController?.applyCloudAuthContext(cloudURL: cloudURL, accessToken: token)
             if self.cloudAccount.isAuthenticated {
                 self.agentHooks.rescanIfNeeded()
-                self.showStudioCapsuleCollapsed()
+                if !self.persisted.hasCompletedInitialAgentSetup {
+                    self.persisted.hasCompletedInitialAgentSetup = true
+                    self.schedulePersist()
+                }
+                if self.persisted.studioCapsuleVisible {
+                    self.showStudioCapsuleCollapsed()
+                }
             }
         }
         cloudAccount.onCloudNetworkConfigUpdated = { [weak self] net in
@@ -707,6 +728,11 @@ public final class AppState {
         if Bundle.main.bundleURL.pathExtension == "app" {
             let unreadTotal = totalUnreadCapsuleCount
             NSApp?.dockTile.badgeLabel = unreadTotal > 0 ? "\(unreadTotal)" : ""
+        }
+        if !studioDrawerState.isVisible,
+           persisted.studioWakeOnAlertWhenHidden,
+           totalUnreadCapsuleCount > 0 {
+            showStudioCapsuleCollapsed()
         }
         if studioDrawerState.isVisible {
             studioDrawer?.syncAlertsAndLayout()

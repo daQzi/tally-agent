@@ -53,6 +53,14 @@ struct PowerAndInfraTests {
         #expect(validation[.toggleStealth] == .systemOccupied)
     }
 
+    @Test("Agent exposes only its own three shortcuts without changing Meeting's legacy set")
+    func agentAndMeetingShortcutSets() {
+        #expect(HotkeyAction.agentShortcutCases == [.pinPicker, .toggleVisibility, .toggleStealth])
+        #expect(HotkeyAction.meetingShortcutCases == [.toggleListenHUD, .toggleClothesline, .toggleStealth])
+        #expect(HotkeyAction.activeShortcutCases == HotkeyAction.meetingShortcutCases)
+        #expect(HotkeySpec.defaultBindings[.toggleVisibility]?.displayString == "⌃⌥H")
+    }
+
     @Test("CoalescedStore defers writes while idle and flushes atomically on demand")
     func coalescedAtomicPersistence() throws {
         let tempDir = FileManager.default.temporaryDirectory

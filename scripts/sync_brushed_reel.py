@@ -48,6 +48,8 @@ def generate(spec: dict, language: str) -> str:
         "idleWidth": spec["floating"]["capsule"]["idleWidth"],
         "activeWidth": spec["floating"]["capsule"]["activeWidth"],
         "capsuleHeight": spec["floating"]["capsule"]["height"],
+        "companionCardWidth": spec["floating"]["companionCard"]["width"],
+        "companionCardHeight": spec["floating"]["companionCard"]["height"],
         "workbenchWidth": spec["floating"]["workbench"]["width"],
         "workbenchHeight": spec["floating"]["workbench"]["height"],
         "expandedHeight": spec["floating"]["workbench"]["expandedHeight"],

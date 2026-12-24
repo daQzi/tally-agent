@@ -22,6 +22,7 @@ public struct CloudLoginGateView: View {
     public let productSubtitle: String
     public let features: [CloudLoginFeatureItem]
     public let footnote: String
+    public let compactLayout: Bool
 
     public init(
         cloud: CloudAccountManager,
@@ -38,7 +39,8 @@ public struct CloudLoginGateView: View {
                 subtitle: "局域网与 P2P 免费直连，离开工位随时手机接管审批、语音草稿直发与电脑端无缝衔接。"
             )
         ],
-        footnote: String = "四端共享 Tally Cloud 账号，登录后自动同步绑定电脑与会员权益；Pro 卡密解锁跨网高速托管中继与 4 台主机。"
+        footnote: String = "四端共享 Tally Cloud 账号，登录后自动同步绑定电脑与会员权益；Pro 卡密解锁跨网高速托管中继与 4 台主机。",
+        compactLayout: Bool = false
     ) {
         self.cloud = cloud
         self.palette = palette
@@ -46,6 +48,7 @@ public struct CloudLoginGateView: View {
         self.productSubtitle = productSubtitle
         self.features = features
         self.footnote = footnote
+        self.compactLayout = compactLayout
     }
 
     private enum AuthMode: String, CaseIterable, Identifiable {
@@ -77,12 +80,21 @@ public struct CloudLoginGateView: View {
                     .foregroundStyle(paper.ink)
                 Spacer()
             }
-            .padding(.horizontal, 28)
-            .frame(height: 48)
+            .padding(.horizontal, compactLayout ? 16 : 28)
+            .frame(height: compactLayout ? 44 : 48)
             .background(paper.plateTop)
             .overlay(alignment: .bottom) { Rectangle().fill(paper.hairlineSoft).frame(height: 0.5) }
 
-            HStack(alignment: .center, spacing: 36) {
+            if compactLayout {
+                compactContent
+            } else {
+                wideContent
+            }
+        }
+    }
+
+    private var wideContent: some View {
+        HStack(alignment: .center, spacing: 36) {
                 // Left: Brand & Dual-Line Value Prop
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(spacing: 12) {
@@ -113,99 +125,127 @@ public struct CloudLoginGateView: View {
                 .frame(maxWidth: 360, alignment: .leading)
 
                 // Right: Native Username + Password Login / Register Card
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(authMode == .login ? "登录 Tally 账号" : "创建 Tally 账号")
-                            .font(.system(size: 22, weight: .medium, design: .serif))
-                            .foregroundStyle(paper.ink)
-                        Text(authMode == .login ? "输入用户名与密码登录本机" : "用户名 4-32 位字母/数字/下划线，密码 6-18 位")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(paper.secondary)
-                    }
+                authCard
+        }
+        .padding(36)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.homeBackground)
+    }
 
-                    Picker("认证方式", selection: $authMode) {
-                        ForEach(AuthMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
+    private var compactContent: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                TallyLogo().frame(width: 32, height: 32)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(productName)
+                        .font(.system(size: 20, weight: .medium, design: .serif))
+                        .foregroundStyle(paper.ink)
+                    Text(productSubtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(paper.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            authCard
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(palette.homeBackground)
+    }
+
+    private var authCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(authMode == .login ? "登录 Tally 账号" : "创建 Tally 账号")
+                    .font(.system(size: compactLayout ? 18 : 22, weight: .medium, design: .serif))
+                    .foregroundStyle(paper.ink)
+                Text(authMode == .login ? "输入用户名与密码登录本机" : "用户名 4-32 位字母/数字/下划线，密码 6-18 位")
+                    .font(.system(size: compactLayout ? 11 : 12.5))
+                    .foregroundStyle(paper.secondary)
+            }
+
+            Picker("认证方式", selection: $authMode) {
+                ForEach(AuthMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .onChange(of: authMode) { _, _ in
+                cloud.errorMessage = nil
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("用户名（如 tally_dev01）", text: $username)
+                    .textFieldStyle(.roundedBorder)
+
+                HStack(spacing: 6) {
+                    Group {
+                        if showPassword {
+                            TextField("密码（6-18 位）", text: $password)
+                        } else {
+                            SecureField("密码（6-18 位）", text: $password)
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .onChange(of: authMode) { _, _ in
-                        cloud.errorMessage = nil
+                    .textFieldStyle(.roundedBorder)
+                    Button {
+                        showPassword.toggle()
+                    } label: {
+                        Image(systemName: showPassword ? "eye.slash" : "eye")
+                            .foregroundStyle(palette.homeMuted)
                     }
+                    .buttonStyle(.plain)
+                    .help(showPassword ? "隐藏密码" : "显示密码")
+                }
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        TextField("用户名（如 tally_dev01）", text: $username)
-                            .textFieldStyle(.roundedBorder)
-
-                        HStack(spacing: 6) {
-                            Group {
-                                if showPassword {
-                                    TextField("密码（6-18 位）", text: $password)
-                                } else {
-                                    SecureField("密码（6-18 位）", text: $password)
-                                }
-                            }
-                            .textFieldStyle(.roundedBorder)
-                            Button {
-                                showPassword.toggle()
-                            } label: {
-                                Image(systemName: showPassword ? "eye.slash" : "eye")
-                                    .foregroundStyle(palette.homeMuted)
-                            }
-                            .buttonStyle(.plain)
-                            .help(showPassword ? "隐藏密码" : "显示密码")
+                if authMode == .register {
+                    Group {
+                        if showPassword {
+                            TextField("再次输入密码确认", text: $confirmPassword)
+                        } else {
+                            SecureField("再次输入密码确认", text: $confirmPassword)
                         }
+                    }
+                    .textFieldStyle(.roundedBorder)
+                }
 
-                        if authMode == .register {
-                            Group {
-                                if showPassword {
-                                    TextField("再次输入密码确认", text: $confirmPassword)
-                                } else {
-                                    SecureField("再次输入密码确认", text: $confirmPassword)
-                                }
-                            }
-                            .textFieldStyle(.roundedBorder)
-                        }
+                if let err = cloud.errorMessage, !err.isEmpty {
+                    Text(err)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if !cloud.statusMessage.isEmpty {
+                    Text(cloud.statusMessage)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.homeMuted)
+                }
 
-                        if let err = cloud.errorMessage, !err.isEmpty {
-                            Text(err)
-                                .font(.system(size: 12))
-                                .foregroundStyle(.red)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else if !cloud.statusMessage.isEmpty {
-                            Text(cloud.statusMessage)
-                                .font(.system(size: 12))
-                                .foregroundStyle(palette.homeMuted)
+                Button {
+                    submitAuth()
+                } label: {
+                    HStack {
+                        if cloud.isBusy {
+                            ProgressView().controlSize(.small)
                         }
-
-                        Button {
-                            submitAuth()
-                        } label: {
-                            HStack {
-                                if cloud.isBusy {
-                                    ProgressView().controlSize(.small)
-                                }
-                                Text(authMode == .login ? "登录并进入工作台" : "注册并进入工作台")
-                                    .frame(maxWidth: .infinity)
-                            }
-                        }
-                        .buttonStyle(DingPinButtonStyle(.primary, size: .regular, palette: palette))
-                        .disabled(cloud.isBusy || !canSubmit)
+                        Text(authMode == .login ? "登录并进入工作台" : "注册并进入工作台")
+                            .frame(maxWidth: .infinity)
                     }
                 }
-                .padding(22)
-                .frame(width: 360)
-                .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(palette.homeBorder, lineWidth: 0.8)
-                )
+                .buttonStyle(DingPinButtonStyle(.primary, size: .regular, palette: palette))
+                .disabled(cloud.isBusy || !canSubmit)
             }
-            .padding(36)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.homeBackground)
         }
+        .padding(compactLayout ? 16 : 22)
+        .frame(width: compactLayout ? nil : 360)
+        .frame(maxWidth: compactLayout ? .infinity : nil)
+        .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(palette.homeBorder, lineWidth: 0.8)
+        )
     }
 
     private var canSubmit: Bool {

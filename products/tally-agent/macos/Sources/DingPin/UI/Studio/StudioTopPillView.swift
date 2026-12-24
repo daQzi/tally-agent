@@ -15,6 +15,7 @@ struct StudioTopPillView: View {
     var onMarkAlertRead: (ObservationEvent) -> Void
     var onAlertHoverChanged: (Bool) -> Void
     var onBuildContextMenu: @MainActor @Sendable () -> NSMenu
+    var onHideCapsule: () -> Void
 
     private var darkPaper: BrushedReelTokens.Palette { BrushedReelTokens.dark }
     private var unreadCount: Int {
@@ -39,9 +40,18 @@ struct StudioTopPillView: View {
 
     private var isTuckedVisual: Bool {
         state.isTucked
+            && state.dockAnchor.edge != .floating
             && appState.persisted.studioCapsuleAutoTuck
             && !state.isCapsuleHovered
             && unreadCount == 0
+            && runningAgentCount == 0
+    }
+
+    private var isFloatingIdle: Bool {
+        state.dockAnchor.edge == .floating
+            && state.isMinimized
+            && unreadCount == 0
+            && runningAgentCount == 0
     }
 
     private var borderStrokeColor: Color {
@@ -53,7 +63,12 @@ struct StudioTopPillView: View {
 
     var body: some View {
         let layout = state.containerLayout
-        let fallbackSize = CGSize(width: 132, height: 34)
+        let fallbackSize = CapsuleDockGeometry.capsuleSize(
+            edge: state.dockAnchor.edge,
+            sizePreset: appState.persisted.studioCapsuleSizePreset,
+            state: unreadCount > 0 ? .unread : .resting,
+            unreadCount: unreadCount
+        )
         let capRect = layout?.capsuleLocalRect ?? CGRect(origin: .zero, size: fallbackSize)
 
         ZStack(alignment: .topLeading) {
@@ -76,7 +91,7 @@ struct StudioTopPillView: View {
                 .transition(.opacity)
             } else if state.showsHoverSummary,
                       let accRect = layout?.accessoryLocalRect {
-                hoverQuickActionBar
+                hoverStatusBar
                     .frame(width: accRect.width, height: accRect.height)
                     .offset(x: accRect.minX, y: accRect.minY)
                     .transition(.opacity)
@@ -97,13 +112,14 @@ struct StudioTopPillView: View {
             if isTuckedVisual {
                 tuckedWhisperBar
             } else {
-                idleOrAgentPillContent
+                idleOrAgentPillContent(size: size)
             }
         }
         .frame(width: size.width, height: size.height)
         .background(shape.fill(darkPaper.strip))
         .overlay(shape.strokeBorder(borderStrokeColor, lineWidth: unreadCount > 0 ? 1.1 : 0.75))
         .shadow(color: .black.opacity(isTuckedVisual ? 0.14 : 0.28), radius: isTuckedVisual ? 3 : 8, y: 2)
+        .opacity(isFloatingIdle ? 0.78 : 1)
         .contentShape(shape)
         .background(
             StudioWindowDragArea(
@@ -116,29 +132,37 @@ struct StudioTopPillView: View {
     }
 
     private var tuckedWhisperBar: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(runningAgentCount > 0 ? darkPaper.chipSageInk : darkPaper.readoutDim.opacity(0.65))
-                .frame(width: 5, height: 5)
-            if !effectiveEdge.isVerticalSide {
-                Text("Tally")
-                    .font(.system(size: 10, weight: .medium, design: .serif))
-                    .foregroundStyle(darkPaper.readoutDim)
-            }
-        }
+        Circle()
+            .fill(runningAgentCount > 0 ? darkPaper.chipSageInk : darkPaper.readoutDim.opacity(0.65))
+            .frame(width: effectiveEdge.isVerticalSide ? 3 : 4, height: effectiveEdge.isVerticalSide ? 3 : 4)
     }
 
-    private var idleOrAgentPillContent: some View {
-        HStack(spacing: 7) {
+    private func idleOrAgentPillContent(size: CGSize) -> some View {
+        let compact = size.width < 96 || effectiveEdge.isVerticalSide
+        return HStack(spacing: compact ? 4 : 7) {
             Circle()
                 .fill(
                     unreadCount > 0
                         ? darkPaper.signal
                         : (runningAgentCount > 0 ? darkPaper.chipSageInk : darkPaper.readoutDim)
                 )
-                .frame(width: 7, height: 7)
+                .frame(width: compact ? 5 : 7, height: compact ? 5 : 7)
 
-            if !effectiveEdge.isVerticalSide {
+            if compact {
+                if unreadCount > 0 {
+                    Text("\(unreadCount)")
+                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(darkPaper.readout)
+                } else if runningAgentCount > 0 {
+                    Text("\(runningAgentCount)")
+                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(darkPaper.readout)
+                } else if !effectiveEdge.isVerticalSide {
+                    Text("T")
+                        .font(.system(size: 9, weight: .semibold, design: .serif))
+                        .foregroundStyle(darkPaper.readoutDim)
+                }
+            } else {
                 if unreadCount > 0 {
                     Text("\(unreadCount) 待处理")
                         .font(.system(size: 12, weight: .semibold).monospacedDigit())
@@ -161,48 +185,45 @@ struct StudioTopPillView: View {
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .overlay(
-            StudioWindowDragArea(
-                onChanged: onHeaderDragChanged,
-                onEnded: onHeaderDragEnded,
-                onClick: onToggleWorkspace,
-                onBuildContextMenu: onBuildContextMenu
-            )
-        )
+        .padding(.horizontal, compact ? 6 : 10)
     }
 
-    private var hoverQuickActionBar: some View {
+    private var hoverStatusBar: some View {
         HStack(spacing: 6) {
-            quickPillButton("Agent 提醒", symbol: "terminal", prominent: true) {
-                onToggleWorkspace()
+            Circle()
+                .fill(unreadCount > 0 ? darkPaper.signal : (runningAgentCount > 0 ? darkPaper.chipSageInk : darkPaper.readoutDim))
+                .frame(width: 5, height: 5)
+            Text(hoverSummaryText)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(darkPaper.readout)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Button(action: onHideCapsule) {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(darkPaper.readout)
+                    .frame(width: 22, height: 22)
+                    .background(darkPaper.stripRaised, in: Circle())
             }
-            quickPillButton("手机远控", symbol: "iphone") {
-                appState.openMainHome(section: .phoneRemote)
-            }
+            .buttonStyle(.plain)
+            .help("隐藏胶囊")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.leading, 9)
+        .padding(.trailing, 4)
+        .frame(height: 30)
         .background(darkPaper.strip, in: Capsule())
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
         .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
     }
 
-    private func quickPillButton(_ title: String, symbol: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: symbol)
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(prominent ? darkPaper.strip : darkPaper.readout)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(prominent ? darkPaper.readout : darkPaper.stripRaised, in: Capsule())
+    private var hoverSummaryText: String {
+        if unreadCount > 0 {
+            return "\(unreadCount) 条待处理"
         }
-        .buttonStyle(.plain)
+        if runningAgentCount > 0 {
+            return "\(runningAgentCount) 个会话运行中"
+        }
+        return "Tally Agent · 就绪"
     }
 
     private func dockedCapsuleShape(for edge: CapsuleDockEdge) -> UnevenRoundedRectangle {

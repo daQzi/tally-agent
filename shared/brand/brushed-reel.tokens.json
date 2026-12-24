@@ -166,9 +166,13 @@
   },
   "floating": {
     "capsule": {
-      "idleWidth": 152,
-      "activeWidth": 184,
-      "height": 36
+      "idleWidth": 52,
+      "activeWidth": 74,
+      "height": 22
+    },
+    "companionCard": {
+      "width": 388,
+      "height": 500
     },
     "workbench": {
       "width": 400,

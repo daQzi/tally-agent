@@ -57,7 +57,7 @@ public final class MainHomeWindowController: NSObject, NSWindowDelegate {
         }
 
         let win = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 1020, height: 688),
+            contentRect: CGRect(x: 0, y: 0, width: 388, height: 500),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -67,14 +67,20 @@ public final class MainHomeWindowController: NSObject, NSWindowDelegate {
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = true
         win.appearance = ThemeManager.shared.preferredNSAppearance
-        win.minSize = NSSize(width: 860, height: 580)
+        win.minSize = NSSize(width: 360, height: 440)
         win.isReleasedWhenClosed = false
         win.delegate = self
 
-        let hosting = NSHostingController(rootView: MainHomeRootView(appState: appState, uiState: uiState))
+        let hosting = NSHostingController(
+            rootView: MainHomeRootView(
+                appState: appState,
+                uiState: uiState,
+                onSetFullWorkbench: { [weak self] enabled in self?.setFullWorkbench(enabled) }
+            )
+        )
         hosting.sizingOptions = []
         win.contentViewController = hosting
-        win.setContentSize(NSSize(width: 1020, height: 688))
+        win.setContentSize(NSSize(width: 388, height: 500))
         win.center()
         window = win
         onWindowVisibilityChanged?()
@@ -90,6 +96,15 @@ public final class MainHomeWindowController: NSObject, NSWindowDelegate {
         window?.close()
     }
 
+    public func setFullWorkbench(_ enabled: Bool) {
+        uiState.isFullWorkbench = enabled
+        guard let window else { return }
+        let target = enabled ? NSSize(width: 1020, height: 688) : NSSize(width: 388, height: 500)
+        window.minSize = enabled ? NSSize(width: 860, height: 580) : NSSize(width: 360, height: 440)
+        window.setContentSize(target)
+        window.center()
+    }
+
     public func windowDidBecomeKey(_ notification: Notification) {
         uiState.windowIsKey = true
         onWindowVisibilityChanged?()
@@ -103,6 +118,7 @@ public final class MainHomeWindowController: NSObject, NSWindowDelegate {
         uiState.windowIsKey = false
         window?.contentViewController = nil
         window = nil
+        uiState.isFullWorkbench = false
         onWindowVisibilityChanged?()
         DiagnosticLogger.ui.debug("MainHomeWindow closed and released")
     }
@@ -114,19 +130,18 @@ final class MainHomeUIState {
     var windowIsKey = false
     var selectedSection: MainHomeSection = .bots
     var selectedSettingsSection: SettingsSection = .general
+    var isFullWorkbench = false
 }
 
 private struct MainHomeRootView: View {
     @Bindable var appState: AppState
     @Bindable var uiState: MainHomeUIState
+    let onSetFullWorkbench: (Bool) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var isShowingIntroOverlay: Bool = false
-    @State private var isShowingHelpSheet: Bool = false
-    @State private var replayIntroAfterHelp: Bool = false
-    @State private var helpSheetTab: Int = 0
     private var palette: PrismPalette {
         ThemeManager.shared.resolvedPalette(for: colorScheme)
     }
@@ -141,13 +156,19 @@ private struct MainHomeRootView: View {
         ZStack {
             if appState.canUseMainFeatures && appState.launchUpdate == nil && !waitingForFirstWindow {
                 if appState.cloudAccount.requiresLoginGate {
-                    CloudLoginGateView(cloud: appState.cloudAccount, palette: palette)
+                    CloudLoginGateView(cloud: appState.cloudAccount, palette: palette, compactLayout: true)
                         .background(palette.homeBackground)
                         .foregroundStyle(palette.homeInk)
                 } else {
-                    detailArea(palette: palette)
-                        .background(palette.homeBackground)
-                        .foregroundStyle(palette.homeInk)
+                    Group {
+                        if uiState.isFullWorkbench {
+                            detailArea(palette: palette)
+                        } else {
+                            compactArea(palette: palette)
+                        }
+                    }
+                    .background(palette.homeBackground)
+                    .foregroundStyle(palette.homeInk)
                 }
             } else {
                 palette.homeBackground.ignoresSafeArea()
@@ -169,27 +190,6 @@ private struct MainHomeRootView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            // On-demand Split Permission Sheet inside Home Window (shown strictly after intro finishes)
-            if !isShowingIntroOverlay, !waitingForFirstWindow, appState.canUseMainFeatures, appState.launchUpdate == nil,
-               let scenario = appState.activePermissionGuideScenario {
-                Color.black.opacity(0.32)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        appState.dismissPermissionGuide()
-                    }
-
-                PermissionGuideModalView(
-                    scenario: scenario,
-                    permissionManager: PermissionManager(),
-                    onContinue: {
-                        appState.completePermissionGuideAndContinue()
-                    },
-                    onDismiss: {
-                        appState.dismissPermissionGuide()
-                    }
-                )
-                .transition(.scale(scale: 0.96).combined(with: .opacity))
-            }
         }
         .preferredColorScheme(ThemeManager.shared.preferredSwiftUIColorScheme)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -201,24 +201,6 @@ private struct MainHomeRootView: View {
                 appState.hasPlayedLaunchIntro = true
                 appState.runPendingStartupPermissionCheckAfterHomeEntered()
             }
-        }
-        .sheet(isPresented: $isShowingHelpSheet, onDismiss: {
-            if replayIntroAfterHelp {
-                replayIntroAfterHelp = false
-                isShowingIntroOverlay = true
-            }
-        }) {
-            HomeHelpAndAboutSheet(
-                appState: appState,
-                palette: palette,
-                selectedTab: $helpSheetTab,
-                onDismiss: { isShowingHelpSheet = false },
-                onReplayIntro: {
-                    replayIntroAfterHelp = true
-                    isShowingHelpSheet = false
-                }
-            )
-            .preferredColorScheme(ThemeManager.shared.preferredSwiftUIColorScheme)
         }
         .sheet(item: Binding(
             get: { appState.cloudAccount.pendingHostQuotaExceeded },
@@ -290,6 +272,28 @@ private struct MainHomeRootView: View {
 
     // MARK: - Desktop navigation
 
+    private func compactArea(palette: PrismPalette) -> some View {
+        Group {
+            if uiState.selectedSection == .settings {
+                SettingsRootView(
+                    appState: appState,
+                    selectedSection: $uiState.selectedSettingsSection,
+                    onBack: { uiState.selectedSection = .bots }
+                )
+            } else {
+                CompactCompanionHomeView(
+                    appState: appState,
+                    onOpenSettings: {
+                        uiState.selectedSettingsSection = .general
+                        uiState.selectedSection = .settings
+                    },
+                    onOpenFullWorkbench: { onSetFullWorkbench(true) }
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private func detailArea(palette: PrismPalette) -> some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
@@ -314,6 +318,25 @@ private struct MainHomeRootView: View {
 
                 Spacer(minLength: 12)
 
+                Button {
+                    onSetFullWorkbench(false)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "rectangle.compress.vertical")
+                            .font(.system(size: 12.5))
+                        Text("收起为伴侣卡")
+                            .lineLimit(1)
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(palette.homeMuted)
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 8)
+
                 if appState.cloudAccount.isFeatureEnabled {
                     sidebarAccountPlate(palette: palette)
                         .padding(.bottom, 14)
@@ -333,7 +356,11 @@ private struct MainHomeRootView: View {
                     case .phoneRemote:
                         PhoneRemoteHomeContentView(appState: appState, palette: palette)
                     case .settings:
-                        SettingsRootView(appState: appState, selectedSection: $uiState.selectedSettingsSection)
+                        SettingsRootView(
+                            appState: appState,
+                            selectedSection: $uiState.selectedSettingsSection,
+                            onBack: { uiState.selectedSection = .bots }
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

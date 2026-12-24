@@ -81,4 +81,25 @@ struct FluidUpdatePolicyTests {
         #expect(decoded.lastSilentUpdateCheckAt == nil)
         #expect(decoded.ignoredUpdateVersion == nil)
     }
+
+    @Test("Legacy state keeps old capsule behavior while fresh installs get the compact silent defaults")
+    func capsuleRedesignDefaultsAndMigration() throws {
+        let legacy = try JSONDecoder().decode(PersistedAppState.self, from: Data("{}".utf8))
+        #expect(legacy.studioCapsuleSizePreset == .compact)
+        #expect(legacy.studioCapsuleAllowFreeFloat == false)
+        #expect(legacy.studioWakeOnAlertWhenHidden == true)
+        #expect(legacy.dockPresenceMode == .alwaysInDock)
+        #expect(legacy.openHomeOnLaunch == true)
+        #expect(legacy.hasCompletedInitialAgentSetup == true)
+        #expect(legacy.studioCapsuleVisible == true)
+
+        let fresh = PersistedAppState()
+        #expect(fresh.studioCapsuleSizePreset == .mini)
+        #expect(fresh.studioCapsuleAllowFreeFloat == true)
+        #expect(fresh.studioWakeOnAlertWhenHidden == false)
+        #expect(fresh.dockPresenceMode == .dockWhenWindowOpen)
+        #expect(fresh.openHomeOnLaunch == false)
+        #expect(fresh.hasCompletedInitialAgentSetup == false)
+        #expect(fresh.studioCapsuleVisible == true)
+    }
 }

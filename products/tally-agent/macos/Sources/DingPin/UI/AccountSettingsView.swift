@@ -84,18 +84,6 @@ struct AccountSettingsView: View {
                         // Quotas Grid
                         VStack(spacing: 10) {
                             quotaRow(
-                                label: "托管 AI 解答与总结",
-                                used: payload.usage.aiCreditsUsed,
-                                total: payload.usage.aiCreditsTotal,
-                                unit: "次"
-                            )
-                            quotaRow(
-                                label: "云端高精度语音转写",
-                                used: payload.usage.sttMinutesUsed,
-                                total: payload.usage.sttMinutesTotal,
-                                unit: "分钟"
-                            )
-                            quotaRow(
                                 label: "已绑定电脑主机",
                                 used: cloud.activeHostCount,
                                 total: cloud.effectiveMaxBoundHosts,

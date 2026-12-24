@@ -27,15 +27,25 @@ public enum HotkeyAction: String, CaseIterable, Codable, Sendable, Identifiable 
         }
     }
 
-    /// Streamlined user-facing global shortcuts (legacy window-pinning shortcuts are hidden).
-    public static var activeShortcutCases: [HotkeyAction] {
+    /// Tally Agent's user-facing global shortcuts.
+    public static var agentShortcutCases: [HotkeyAction] {
+        [.pinPicker, .toggleVisibility, .toggleStealth]
+    }
+
+    /// Tally Meeting's streamlined user-facing global shortcuts.
+    public static var meetingShortcutCases: [HotkeyAction] {
         [.toggleListenHUD, .toggleClothesline, .toggleStealth]
+    }
+
+    /// Kept for source compatibility with older call sites; Meeting keeps the legacy set.
+    public static var activeShortcutCases: [HotkeyAction] {
+        meetingShortcutCases
     }
 
     public var displayTitle: String {
         switch self {
         case .pinPicker:
-            return "打开 Tally 主页"
+            return "打开 Tally 伴侣"
         case .gridAlign:
             return "保留项"
         case .toggleVisibility:

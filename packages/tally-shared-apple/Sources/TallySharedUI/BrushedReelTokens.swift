@@ -132,9 +132,11 @@ public enum BrushedReelTokens {
     public static let compactSize: CGFloat = 44
     public static let touchSize: CGFloat = 44
     public static let pressScale: CGFloat = 0.98
-    public static let idleWidth: CGFloat = 152
-    public static let activeWidth: CGFloat = 184
-    public static let capsuleHeight: CGFloat = 36
+    public static let idleWidth: CGFloat = 52
+    public static let activeWidth: CGFloat = 74
+    public static let capsuleHeight: CGFloat = 22
+    public static let companionCardWidth: CGFloat = 388
+    public static let companionCardHeight: CGFloat = 500
     public static let workbenchWidth: CGFloat = 400
     public static let workbenchHeight: CGFloat = 554
     public static let expandedHeight: CGFloat = 680

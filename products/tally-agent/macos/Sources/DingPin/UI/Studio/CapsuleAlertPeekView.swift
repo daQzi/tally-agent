@@ -71,7 +71,7 @@ struct CapsuleAlertPeekView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
-        .frame(width: max(330, metrics.alertCardWidth), alignment: .leading)
+        .frame(width: max(280, metrics.alertCardWidth), alignment: .leading)
         .background(shape.fill(paper.strip))
         .overlay(shape.strokeBorder(paper.signal.opacity(0.55), lineWidth: 0.85))
         .shadow(color: .black.opacity(0.32), radius: 14, y: 5)

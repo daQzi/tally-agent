@@ -490,8 +490,10 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
     public var studioCapsuleAutoTuck: Bool
     public var studioCapsuleIdleOpacity: Double
     public var studioCapsuleAllowFreeFloat: Bool
+    public var studioCapsuleVisible: Bool
     public var studioCapsuleAlertPeekSeconds: Int
     public var studioCapsuleCustomAvatar: StudioCapsuleCustomAvatar
+    public var hasCompletedInitialAgentSetup: Bool
     public var defaultPinSpawnCompactRightAligned: Bool
     public var remoteCreatedPinsStartMinimized: Bool
     public var clotheslineAlwaysVisible: Bool
@@ -521,7 +523,7 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
         webhookConfig: WebhookConfig = WebhookConfig(),
         replayBufferEnabled: Bool = true,
         silentPassthroughMode: SilentPassthroughMode = .silentFirst,
-        dockPresenceMode: DockPresenceMode = .alwaysInDock,
+        dockPresenceMode: DockPresenceMode = .dockWhenWindowOpen,
         firstLaunchDate: Date = Date(),
         updateFeedURL: String = PersistedAppState.defaultPublicUpdateFeedURL,
         updateChannel: String = "stable",
@@ -530,7 +532,7 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
         visualTheme: VisualThemePreset = .cloudAzure,
         perAppProfiles: [String: PerAppProfileConfig] = [:],
         watchAlertPresentation: WatchAlertPresentationMode = .screenToastCard,
-        openHomeOnLaunch: Bool = true,
+        openHomeOnLaunch: Bool = false,
         appearanceMode: AppAppearanceMode = .system,
         appLanguage: AppLanguage = .system,
         playLaunchIntroAnimation: Bool = true,
@@ -568,17 +570,19 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
         studioHoverPeekEnabled: Bool = true,
         studioHoverPeekDelayMs: Int = 380,
         studioSnapTopOnCollapse: Bool = true,
-        studioWakeOnAlertWhenHidden: Bool = true,
+        studioWakeOnAlertWhenHidden: Bool = false,
         studioCapsuleDockAnchor: CapsuleDockAnchor = .defaultTopCenter,
         studioCapsulePersona: StudioCapsulePersona = .sentryEyes,
-        studioCapsuleSizePreset: StudioCapsuleSizePreset = .compact,
+        studioCapsuleSizePreset: StudioCapsuleSizePreset = .mini,
         studioCapsuleMaterial: StudioCapsuleMaterial = .brushedStrip,
         studioCapsuleMotionLevel: StudioCapsuleMotionLevel = .lively,
         studioCapsuleAutoTuck: Bool = true,
         studioCapsuleIdleOpacity: Double = 0.85,
-        studioCapsuleAllowFreeFloat: Bool = false,
+        studioCapsuleAllowFreeFloat: Bool = true,
         studioCapsuleAlertPeekSeconds: Int = 5,
         studioCapsuleCustomAvatar: StudioCapsuleCustomAvatar = StudioCapsuleCustomAvatar(),
+        studioCapsuleVisible: Bool = true,
+        hasCompletedInitialAgentSetup: Bool = false,
         defaultPinSpawnCompactRightAligned: Bool = true,
         remoteCreatedPinsStartMinimized: Bool = true,
         clotheslineAlwaysVisible: Bool = true,
@@ -665,8 +669,10 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
         self.studioCapsuleAutoTuck = studioCapsuleAutoTuck
         self.studioCapsuleIdleOpacity = min(max(studioCapsuleIdleOpacity, 0.45), 1.0)
         self.studioCapsuleAllowFreeFloat = studioCapsuleAllowFreeFloat
+        self.studioCapsuleVisible = studioCapsuleVisible
         self.studioCapsuleAlertPeekSeconds = max(0, min(15, studioCapsuleAlertPeekSeconds))
         self.studioCapsuleCustomAvatar = studioCapsuleCustomAvatar
+        self.hasCompletedInitialAgentSetup = hasCompletedInitialAgentSetup
         self.defaultPinSpawnCompactRightAligned = defaultPinSpawnCompactRightAligned
         self.remoteCreatedPinsStartMinimized = remoteCreatedPinsStartMinimized
         self.clotheslineAlwaysVisible = clotheslineAlwaysVisible
@@ -779,6 +785,9 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
         let rawAlertPeekSeconds = try c.decodeIfPresent(Int.self, forKey: .studioCapsuleAlertPeekSeconds) ?? 5
         studioCapsuleAlertPeekSeconds = max(0, min(15, rawAlertPeekSeconds))
         studioCapsuleCustomAvatar = try c.decodeIfPresent(StudioCapsuleCustomAvatar.self, forKey: .studioCapsuleCustomAvatar) ?? StudioCapsuleCustomAvatar()
+        studioCapsuleVisible = try c.decodeIfPresent(Bool.self, forKey: .studioCapsuleVisible) ?? true
+        // Legacy state files predate the first-run card; keep returning users in silent-start mode.
+        hasCompletedInitialAgentSetup = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedInitialAgentSetup) ?? true
         defaultPinSpawnCompactRightAligned = try c.decodeIfPresent(Bool.self, forKey: .defaultPinSpawnCompactRightAligned) ?? true
         remoteCreatedPinsStartMinimized = try c.decodeIfPresent(Bool.self, forKey: .remoteCreatedPinsStartMinimized) ?? true
         clotheslineAlwaysVisible = try c.decodeIfPresent(Bool.self, forKey: .clotheslineAlwaysVisible) ?? true

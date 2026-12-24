@@ -132,9 +132,11 @@ public static class BrushedReelTokens
     public const int CompactSize = 44;
     public const int TouchSize = 44;
     public const double PressScale = 0.98;
-    public const int IdleWidth = 152;
-    public const int ActiveWidth = 184;
-    public const int CapsuleHeight = 36;
+    public const int IdleWidth = 52;
+    public const int ActiveWidth = 74;
+    public const int CapsuleHeight = 22;
+    public const int CompanionCardWidth = 388;
+    public const int CompanionCardHeight = 500;
     public const int WorkbenchWidth = 400;
     public const int WorkbenchHeight = 554;
     public const int ExpandedHeight = 680;

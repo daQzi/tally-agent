@@ -4,62 +4,6 @@ import DingPinCore
 import SwiftUI
 import TallySharedUI
 
-@MainActor
-public final class CompanionPanelController: NSObject, NSWindowDelegate {
-    private var window: NSWindow?
-
-    public var isOpen: Bool {
-        window != nil && (window?.isVisible ?? false)
-    }
-
-    public func show(appState: AppState, companion: CompanionController) {
-        if let existing = window {
-            existing.appearance = ThemeManager.shared.preferredNSAppearance
-            NSApp.activate(ignoringOtherApps: true)
-            existing.makeKeyAndOrderFront(nil)
-            return
-        }
-
-        let win = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 438, height: 610),
-            styleMask: [.titled, .closable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-        win.title = L10n.tr("settings.remote.panel_title", default: "Tally 手机伴侣")
-        win.titlebarAppearsTransparent = true
-        win.isMovableByWindowBackground = true
-        win.appearance = ThemeManager.shared.preferredNSAppearance
-        win.isReleasedWhenClosed = false
-        win.delegate = self
-
-        let hosting = NSHostingController(
-            rootView: CompanionWorkspaceContentView(appState: appState, companion: companion)
-        )
-        hosting.sizingOptions = []
-        win.contentViewController = hosting
-        win.setContentSize(NSSize(width: 438, height: 610))
-        win.center()
-        window = win
-
-        NSApp.activate(ignoringOtherApps: true)
-        win.makeKeyAndOrderFront(nil)
-    }
-
-    public func close() {
-        window?.close()
-    }
-
-    public func refreshAppearance() {
-        window?.appearance = ThemeManager.shared.preferredNSAppearance
-    }
-
-    public func windowWillClose(_ notification: Notification) {
-        window?.contentViewController = nil
-        window = nil
-    }
-}
-
 public struct CompanionWorkspaceContentView: View {
     @Bindable var appState: AppState
     @Bindable var companion: CompanionController

@@ -68,9 +68,16 @@ public struct CapsuleSizeMetrics: Sendable, Equatable {
     public let topHeight: CGFloat
     public let topIdleWidth: CGFloat
     public let topActiveWidth: CGFloat
+    public let topUnreadWidth: CGFloat
+    public let topUnreadHeight: CGFloat
+    public let topTuckedWidth: CGFloat
+    public let topTuckedHeight: CGFloat
     public let sideWidth: CGFloat
     public let sideTuckedWidth: CGFloat
     public let sideHeight: CGFloat
+    public let sideActiveHeight: CGFloat
+    public let sideUnreadWidth: CGFloat
+    public let sideUnreadHeight: CGFloat
     public let sideTuckedHeight: CGFloat
     public let alertCardWidth: CGFloat
     public let alertCardHeight: CGFloat
@@ -95,39 +102,60 @@ public enum StudioCapsuleSizePreset: String, Codable, Sendable, CaseIterable, Id
         switch self {
         case .mini:
             return CapsuleSizeMetrics(
-                topHeight: 20,
-                topIdleWidth: 54,
-                topActiveWidth: 68,
-                sideWidth: 24,
-                sideTuckedWidth: 10,
-                sideHeight: 48,
-                sideTuckedHeight: 38,
-                alertCardWidth: 256,
+                topHeight: 22,
+                topIdleWidth: 52,
+                topActiveWidth: 64,
+                topUnreadWidth: 74,
+                topUnreadHeight: 24,
+                topTuckedWidth: 40,
+                topTuckedHeight: 8,
+                sideWidth: 22,
+                sideTuckedWidth: 6,
+                sideHeight: 46,
+                sideActiveHeight: 52,
+                sideUnreadWidth: 24,
+                sideUnreadHeight: 56,
+                sideTuckedHeight: 32,
+                alertCardWidth: 280,
                 alertCardHeight: 54
             )
         case .compact:
             return CapsuleSizeMetrics(
-                topHeight: 24,
-                topIdleWidth: 64,
-                topActiveWidth: 78,
-                sideWidth: 28,
-                sideTuckedWidth: 12,
-                sideHeight: 56,
-                sideTuckedHeight: 44,
-                alertCardWidth: 276,
-                alertCardHeight: 58
+                topHeight: 26,
+                topIdleWidth: 60,
+                topActiveWidth: 72,
+                topUnreadWidth: 82,
+                topUnreadHeight: 28,
+                topTuckedWidth: 44,
+                topTuckedHeight: 10,
+                sideWidth: 26,
+                sideTuckedWidth: 8,
+                sideHeight: 50,
+                sideActiveHeight: 56,
+                sideUnreadWidth: 28,
+                sideUnreadHeight: 60,
+                sideTuckedHeight: 36,
+                alertCardWidth: 284,
+                alertCardHeight: 56
             )
         case .cozy:
             return CapsuleSizeMetrics(
-                topHeight: 28,
-                topIdleWidth: 74,
-                topActiveWidth: 90,
-                sideWidth: 32,
-                sideTuckedWidth: 14,
-                sideHeight: 64,
-                sideTuckedHeight: 50,
+                topHeight: 30,
+                topIdleWidth: 70,
+                topActiveWidth: 84,
+                topUnreadWidth: 94,
+                topUnreadHeight: 32,
+                topTuckedWidth: 48,
+                topTuckedHeight: 12,
+                sideWidth: 30,
+                sideTuckedWidth: 10,
+                sideHeight: 56,
+                sideActiveHeight: 64,
+                sideUnreadWidth: 32,
+                sideUnreadHeight: 68,
+                sideTuckedHeight: 42,
                 alertCardWidth: 288,
-                alertCardHeight: 62
+                alertCardHeight: 60
             )
         }
     }
@@ -175,22 +203,24 @@ public enum CapsuleDockGeometry {
             switch state {
             case .tucked:
                 return CGSize(width: m.sideTuckedWidth, height: m.sideTuckedHeight)
-            case .resting, .active:
+            case .resting:
                 return CGSize(width: m.sideWidth, height: m.sideHeight)
+            case .active:
+                return CGSize(width: m.sideWidth, height: m.sideActiveHeight)
             case .unread, .alertPeek:
-                return CGSize(width: m.sideWidth + 4, height: m.sideHeight + 6)
+                return CGSize(width: m.sideUnreadWidth, height: m.sideUnreadHeight)
             }
         } else {
             switch state {
             case .tucked:
-                return CGSize(width: m.topIdleWidth - 10, height: max(16, m.topHeight - 4))
+                return CGSize(width: m.topTuckedWidth, height: m.topTuckedHeight)
             case .resting:
                 return CGSize(width: m.topIdleWidth, height: m.topHeight)
             case .active:
                 return CGSize(width: m.topActiveWidth, height: m.topHeight)
             case .unread, .alertPeek:
-                let badgeExtra: CGFloat = unreadCount > 9 ? 16 : 10
-                return CGSize(width: m.topActiveWidth + badgeExtra, height: m.topHeight)
+                let badgeExtra: CGFloat = unreadCount > 9 ? 8 : 0
+                return CGSize(width: m.topUnreadWidth + badgeExtra, height: m.topUnreadHeight)
             }
         }
     }
@@ -201,8 +231,8 @@ public enum CapsuleDockGeometry {
         visibleFrame: CGRect,
         displayID: UInt32?,
         allowFreeFloat: Bool,
-        snapThreshold: CGFloat = 88,
-        topCenterDetent: CGFloat = 32
+        snapThreshold: CGFloat = 36,
+        topCenterDetent: CGFloat = 24
     ) -> CapsuleDockAnchor {
         let distTop = min(max(0, visibleFrame.maxY - dragFrame.maxY), max(0, visibleFrame.maxY - pointer.y))
         let distLeft = min(max(0, dragFrame.minX - visibleFrame.minX), max(0, pointer.x - visibleFrame.minX))

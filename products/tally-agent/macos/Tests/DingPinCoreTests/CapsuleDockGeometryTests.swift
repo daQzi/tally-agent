@@ -44,7 +44,7 @@ struct CapsuleDockGeometryTests {
         #expect(clampedAnchor.ratio >= 0.06)
     }
 
-    @Test("Side drags snap to left/right near corners and within 88pt threshold even with free float enabled")
+    @Test("Side drags snap to left/right near corners and within 36pt threshold even with free float enabled")
     func sideCornerPriorityAndFreeFloatThreshold() {
         // Upper-left where side is strictly closer than top
         let upperLeftCloserSide = CGRect(x: mainVisible.minX + 6, y: mainVisible.maxY - 96, width: 64, height: 24)
@@ -68,26 +68,37 @@ struct CapsuleDockGeometryTests {
         )
         #expect(rightCornerAnchor.edge == .right)
 
-        // Within 88pt side snap threshold with allowFreeFloat: true
-        let withinLeftThreshold = CGRect(x: mainVisible.minX + 76, y: mainVisible.midY, width: 64, height: 24)
+        // Within 36pt side snap threshold with allowFreeFloat: true
+        let withinLeftThreshold = CGRect(x: mainVisible.minX + 20, y: mainVisible.midY, width: 64, height: 24)
         let leftFreeAnchor = CapsuleDockGeometry.resolveSnap(
             dragFrame: withinLeftThreshold,
-            pointer: CGPoint(x: mainVisible.minX + 90, y: mainVisible.midY),
+            pointer: CGPoint(x: mainVisible.minX + 32, y: mainVisible.midY),
             visibleFrame: mainVisible,
             displayID: 1,
             allowFreeFloat: true
         )
         #expect(leftFreeAnchor.edge == .left)
 
-        let withinRightThreshold = CGRect(x: mainVisible.maxX - 140, y: mainVisible.midY, width: 64, height: 24)
+        let withinRightThreshold = CGRect(x: mainVisible.maxX - 44, y: mainVisible.midY, width: 64, height: 24)
         let rightFreeAnchor = CapsuleDockGeometry.resolveSnap(
             dragFrame: withinRightThreshold,
-            pointer: CGPoint(x: mainVisible.maxX - 80, y: mainVisible.midY),
+            pointer: CGPoint(x: mainVisible.maxX - 28, y: mainVisible.midY),
             visibleFrame: mainVisible,
             displayID: 1,
             allowFreeFloat: true
         )
         #expect(rightFreeAnchor.edge == .right)
+
+        // 60pt from the edge should stay free-floating with the tighter 36pt magnet.
+        let beyondThreshold = CGRect(x: mainVisible.minX + 60, y: mainVisible.midY, width: 64, height: 24)
+        let beyondAnchor = CapsuleDockGeometry.resolveSnap(
+            dragFrame: beyondThreshold,
+            pointer: CGPoint(x: beyondThreshold.midX, y: beyondThreshold.midY),
+            visibleFrame: mainVisible,
+            displayID: 1,
+            allowFreeFloat: true
+        )
+        #expect(beyondAnchor.edge == .floating)
     }
 
     @Test("Left and right edges snap magnetically and map vertical ratio top-to-bottom")
@@ -258,12 +269,39 @@ struct CapsuleDockGeometryTests {
         let cozy = CapsuleDockGeometry.capsuleSize(edge: .top, sizePreset: .cozy, state: .resting, unreadCount: 0)
         #expect(mini.width < compact.width && compact.width < cozy.width)
         #expect(mini.height < compact.height && compact.height < cozy.height)
-        #expect(compact.width == 64 && compact.height == 24)
+        #expect(compact.width == 60 && compact.height == 26)
 
         let tuckedSide = CapsuleDockGeometry.capsuleSize(edge: .right, sizePreset: .compact, state: .tucked, unreadCount: 0)
-        #expect(tuckedSide.width == 12)
+        #expect(tuckedSide.width == 8)
 
         #expect(CapsuleDockGeometry.defaultSideRatioAvoidingOverlap(occupiedRightMidBand: true) <
                 CapsuleDockGeometry.defaultSideRatioAvoidingOverlap(occupiedRightMidBand: false))
+    }
+
+    @Test("Mini preset matches the compact companion capsule design sizes")
+    func miniPresetDesignSizes() {
+        let topResting = CapsuleDockGeometry.capsuleSize(edge: .top, sizePreset: .mini, state: .resting, unreadCount: 0)
+        #expect(topResting == CGSize(width: 52, height: 22))
+
+        let topActive = CapsuleDockGeometry.capsuleSize(edge: .top, sizePreset: .mini, state: .active, unreadCount: 1)
+        #expect(topActive == CGSize(width: 64, height: 22))
+
+        let topUnread = CapsuleDockGeometry.capsuleSize(edge: .top, sizePreset: .mini, state: .unread, unreadCount: 1)
+        #expect(topUnread == CGSize(width: 74, height: 24))
+
+        let topTucked = CapsuleDockGeometry.capsuleSize(edge: .top, sizePreset: .mini, state: .tucked, unreadCount: 0)
+        #expect(topTucked == CGSize(width: 40, height: 8))
+
+        let sideResting = CapsuleDockGeometry.capsuleSize(edge: .left, sizePreset: .mini, state: .resting, unreadCount: 0)
+        #expect(sideResting == CGSize(width: 22, height: 46))
+
+        let sideActive = CapsuleDockGeometry.capsuleSize(edge: .left, sizePreset: .mini, state: .active, unreadCount: 1)
+        #expect(sideActive == CGSize(width: 22, height: 52))
+
+        let sideUnread = CapsuleDockGeometry.capsuleSize(edge: .right, sizePreset: .mini, state: .unread, unreadCount: 1)
+        #expect(sideUnread == CGSize(width: 24, height: 56))
+
+        let sideTucked = CapsuleDockGeometry.capsuleSize(edge: .right, sizePreset: .mini, state: .tucked, unreadCount: 0)
+        #expect(sideTucked == CGSize(width: 6, height: 32))
     }
 }

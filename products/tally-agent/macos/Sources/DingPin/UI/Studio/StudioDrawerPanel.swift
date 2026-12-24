@@ -93,7 +93,8 @@ public final class StudioDrawerPanel: NSPanel {
             onVisitAlert: { [weak self] event in self?.visitAlert(event) },
             onMarkAlertRead: { [weak self] event in self?.markAlertRead(event) },
             onAlertHoverChanged: { [weak self] hovering in self?.handleAlertHoverChanged(hovering) },
-            onBuildContextMenu: { [weak self] in self?.buildContextMenu() ?? NSMenu() }
+            onBuildContextMenu: { [weak self] in self?.buildContextMenu() ?? NSMenu() },
+            onHideCapsule: { [weak self] in self?.appState.hideCapsule() }
         )
         var capsuleRoot = rootView
         capsuleRoot.surface = .capsule
@@ -385,23 +386,22 @@ public final class StudioDrawerPanel: NSPanel {
             presState = .unread
         } else if hasRunningAgent {
             presState = .active
-        } else if state.isTucked && appState.persisted.studioCapsuleAutoTuck && !state.isCapsuleHovered {
+        } else if state.isTucked
+                    && state.dockAnchor.edge != .floating
+                    && appState.persisted.studioCapsuleAutoTuck
+                    && !state.isCapsuleHovered {
             presState = .tucked
         } else {
             presState = .resting
         }
 
         let sizePreset = appState.persisted.studioCapsuleSizePreset
-        let capSize: CGSize
-        if effectiveUnreadCount > 0 {
-            capSize = CGSize(width: 176, height: 36)
-        } else if hasRunningAgent {
-            capSize = CGSize(width: 168, height: 36)
-        } else if presState == .tucked {
-            capSize = state.dockAnchor.edge.isVerticalSide ? CGSize(width: 12, height: 48) : CGSize(width: 78, height: 18)
-        } else {
-            capSize = state.dockAnchor.edge.isVerticalSide ? CGSize(width: 34, height: 112) : CGSize(width: 132, height: 34)
-        }
+        let capSize = CapsuleDockGeometry.capsuleSize(
+            edge: state.dockAnchor.edge,
+            sizePreset: sizePreset,
+            state: presState,
+            unreadCount: effectiveUnreadCount
+        )
         let capFrame = CapsuleDockGeometry.computeCapsuleFrame(
             anchor: state.dockAnchor,
             capsuleSize: capSize,
@@ -411,9 +411,9 @@ public final class StudioDrawerPanel: NSPanel {
         let accessorySize: CGSize?
         if activeEvent != nil {
             let m = sizePreset.metrics
-            accessorySize = CGSize(width: max(330, m.alertCardWidth), height: max(96, m.alertCardHeight + 16))
+            accessorySize = CGSize(width: max(280, m.alertCardWidth), height: max(96, m.alertCardHeight + 16))
         } else if state.showsHoverSummary {
-            accessorySize = CGSize(width: 224, height: 42)
+            accessorySize = CGSize(width: 236, height: 34)
         } else {
             accessorySize = nil
         }
@@ -497,6 +497,8 @@ public final class StudioDrawerPanel: NSPanel {
         }
         guard appState.persisted.studioCapsuleAutoTuck,
               state.isMinimized,
+              state.dockAnchor.edge != .floating,
+              !appState.agentHooks.sessions.values.contains(where: { $0.phase == .working }),
               !state.isTucked,
               !state.isDragging,
               !state.isCapsuleHovered,
@@ -512,6 +514,8 @@ public final class StudioDrawerPanel: NSPanel {
                   !Task.isCancelled,
                   self.appState.persisted.studioCapsuleAutoTuck,
                   self.state.isMinimized,
+                  self.state.dockAnchor.edge != .floating,
+                  !self.appState.agentHooks.sessions.values.contains(where: { $0.phase == .working }),
                   !self.state.isDragging,
                   !self.state.isCapsuleHovered,
                   !self.state.isAlertPeeking,
@@ -701,23 +705,29 @@ public final class StudioDrawerPanel: NSPanel {
         let menu = NSMenu()
         let currentEdge = state.dockAnchor.edge
 
-        let edgeHeader = NSMenuItem(title: "停靠边缘", action: nil, keyEquivalent: "")
-        edgeHeader.isEnabled = false
-        menu.addItem(edgeHeader)
+        let homeItem = NSMenuItem(
+            title: "打开 Tally 伴侣",
+            action: #selector(CapsuleContextMenuHandler.openWorkspace(_:)),
+            keyEquivalent: ""
+        )
+        homeItem.target = contextMenuHandler
+        menu.addItem(homeItem)
 
+        let alignItem = NSMenuItem(title: "贴边对齐", action: nil, keyEquivalent: "")
+        let alignMenu = NSMenu()
         for edge in [CapsuleDockEdge.top, .left, .right] {
             let item = NSMenuItem(
-                title: "  " + edge.displayName,
+                title: edge.displayName,
                 action: #selector(CapsuleContextMenuHandler.selectEdge(_:)),
                 keyEquivalent: ""
             )
             item.target = contextMenuHandler
             item.representedObject = edge.rawValue
             item.state = currentEdge == edge ? .on : .off
-            menu.addItem(item)
+            alignMenu.addItem(item)
         }
-
-        menu.addItem(.separator())
+        alignItem.submenu = alignMenu
+        menu.addItem(alignItem)
 
         let autoTuckItem = NSMenuItem(
             title: "闲置自动半藏",
@@ -739,21 +749,14 @@ public final class StudioDrawerPanel: NSPanel {
 
         menu.addItem(.separator())
 
-        let homeItem = NSMenuItem(
-            title: "打开 Tally 主页",
-            action: #selector(CapsuleContextMenuHandler.openWorkspace(_:)),
-            keyEquivalent: ""
+        let hideItem = NSMenuItem(
+            title: "隐藏胶囊",
+            action: #selector(CapsuleContextMenuHandler.hideCapsule(_:)),
+            keyEquivalent: "h"
         )
-        homeItem.target = contextMenuHandler
-        menu.addItem(homeItem)
-
-        let settingsItem = NSMenuItem(
-            title: "胶囊设置…",
-            action: #selector(CapsuleContextMenuHandler.openCapsuleSettings(_:)),
-            keyEquivalent: ""
-        )
-        settingsItem.target = contextMenuHandler
-        menu.addItem(settingsItem)
+        hideItem.keyEquivalentModifierMask = [.control, .option]
+        hideItem.target = contextMenuHandler
+        menu.addItem(hideItem)
 
         return menu
     }
@@ -811,6 +814,10 @@ public final class StudioDrawerPanel: NSPanel {
 
     fileprivate func handleContextMenuOpenSettings() {
         appState.openMainHome(section: .settings, settingsSection: .watchAndListen)
+    }
+
+    fileprivate func handleContextMenuHideCapsule() {
+        appState.hideCapsule()
     }
 
     // MARK: - Hover Peek, Click-Through & Gaze Tracking
@@ -979,6 +986,10 @@ private final class CapsuleContextMenuHandler: NSObject {
     @objc func openCapsuleSettings(_ sender: NSMenuItem) {
         owner?.handleContextMenuOpenSettings()
     }
+
+    @objc func hideCapsule(_ sender: NSMenuItem) {
+        owner?.handleContextMenuHideCapsule()
+    }
 }
 
 struct StudioDrawerRootView: View {
@@ -993,6 +1004,7 @@ struct StudioDrawerRootView: View {
     var onMarkAlertRead: (ObservationEvent) -> Void
     var onAlertHoverChanged: (Bool) -> Void
     var onBuildContextMenu: @MainActor @Sendable () -> NSMenu
+    var onHideCapsule: () -> Void
     enum Surface { case capsule, workspace }
     var surface: Surface = .workspace
 
@@ -1011,7 +1023,8 @@ struct StudioDrawerRootView: View {
                     onVisitAlert: onVisitAlert,
                     onMarkAlertRead: onMarkAlertRead,
                     onAlertHoverChanged: onAlertHoverChanged,
-                    onBuildContextMenu: onBuildContextMenu
+                    onBuildContextMenu: onBuildContextMenu,
+                    onHideCapsule: onHideCapsule
                 )
                 .onChange(of: appState.totalUnreadCapsuleCount) { onRelayoutCollapsed() }
             } else {

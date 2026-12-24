@@ -101,9 +101,17 @@ struct DingPinApp: App {
         MenuBarExtra {
             MenuBarPopoverView(appState: delegate.appState)
         } label: {
-            Image(systemName: delegate.appState.isStealthEnabled ? "eye.slash" : "camera.fill")
-                .symbolRenderingMode(.monochrome)
-                .accessibilityLabel("Tally")
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: delegate.appState.isStealthEnabled ? "eye.slash" : "camera.fill")
+                    .symbolRenderingMode(.monochrome)
+                if delegate.appState.totalUnreadCapsuleCount > 0 {
+                    Circle()
+                        .fill(BrushedReelTokens.light.signal)
+                        .frame(width: 5, height: 5)
+                        .offset(x: 2, y: -1)
+                }
+            }
+            .accessibilityLabel(delegate.appState.totalUnreadCapsuleCount > 0 ? "Tally，有待处理提醒" : "Tally")
         }
         .menuBarExtraStyle(.window)
     }

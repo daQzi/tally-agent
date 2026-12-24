@@ -134,9 +134,11 @@ internal object BrushedReelTokens {
     const val compactSize = 44
     const val touchSize = 44
     const val pressScale = 0.98f
-    const val idleWidth = 152
-    const val activeWidth = 184
-    const val capsuleHeight = 36
+    const val idleWidth = 52
+    const val activeWidth = 74
+    const val capsuleHeight = 22
+    const val companionCardWidth = 388
+    const val companionCardHeight = 500
     const val workbenchWidth = 400
     const val workbenchHeight = 554
     const val expandedHeight = 680

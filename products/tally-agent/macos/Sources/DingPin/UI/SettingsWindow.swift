@@ -37,8 +37,10 @@ public enum SettingsSection: String, CaseIterable, Identifiable {
 struct SettingsRootView: View {
     @Bindable var appState: AppState
     @Binding var selectedSection: SettingsSection
+    var onBack: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showingSubpage = false
 
     private var palette: PrismPalette {
         ThemeManager.shared.resolvedPalette(for: colorScheme)
@@ -50,67 +52,291 @@ struct SettingsRootView: View {
         let _ = appState.languageRevision
 
         VStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    let visibleSections = SettingsSection.allCases.filter {
-                        $0 != .account || appState.cloudAccount.isFeatureEnabled
-                    }
-                    ForEach(visibleSections) { section in
-                        let selected = selectedSection == section
-                        Button {
-                            selectedSection = section
-                        } label: {
-                            Label(section.title, systemImage: section.symbol)
-                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                                .foregroundStyle(selected ? palette.homeAccentInk : palette.homeInk)
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 6.5)
-                                .background(
-                                    Capsule()
-                                        .fill(selected ? palette.homeAccent : palette.homeSurface)
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(selected ? Color.clear : palette.homeBorder, lineWidth: 0.6)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 22)
-                .padding(.vertical, 11)
-            }
-            .background(palette.homeTopbar)
-
-            Rectangle()
-                .fill(palette.homeBorder)
-                .frame(height: 1)
+            compactHeader
+            Rectangle().fill(palette.homeBorder).frame(height: 0.5)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    switch selectedSection {
-                    case .account:
-                        AccountSettingsView(appState: appState, palette: palette)
-                    case .general:
-                        GeneralSettingsView(appState: appState, palette: palette)
-                    case .watchAndListen:
-                        WatchAndListenSettingsView(appState: appState, palette: palette)
-                    case .phoneRemote:
-                        PhoneRemoteSettingsView(appState: appState, palette: palette)
-                    case .about:
-                        AboutUpdateSettingsView(appState: appState, palette: palette) {
-                            selectedSection = .phoneRemote
-                        }
+                VStack(alignment: .leading, spacing: 14) {
+                    if showingSubpage {
+                        subpageContent
+                    } else {
+                        settingsHome
                     }
                 }
-                .padding(24)
-                .frame(maxWidth: 760, alignment: .leading)
+                .padding(16)
+                .frame(maxWidth: 560, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.homeBackground)
         }
         .background(palette.homeBackground)
         .foregroundStyle(palette.homeInk)
+        .onAppear {
+            showingSubpage = selectedSection != .general
+        }
+    }
+
+    private var compactHeader: some View {
+        HStack(spacing: 6) {
+            Button {
+                if showingSubpage {
+                    showingSubpage = false
+                    selectedSection = .general
+                } else {
+                    onBack?()
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("返回")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(palette.homeMuted)
+                .padding(.horizontal, 6)
+                .frame(height: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            Text(showingSubpage ? selectedSection.title : "设置")
+                .font(.system(size: 15, weight: .semibold, design: .serif))
+                .foregroundStyle(palette.homeInk)
+
+            Spacer()
+
+            Color.clear.frame(width: 46, height: 1)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 42)
+        .background(palette.homeTopbar)
+    }
+
+    @ViewBuilder
+    private var subpageContent: some View {
+        switch selectedSection {
+        case .account:
+            AccountSettingsView(appState: appState, palette: palette)
+        case .general:
+            GeneralSettingsView(appState: appState, palette: palette)
+        case .watchAndListen:
+            WatchAndListenSettingsView(appState: appState, palette: palette)
+        case .phoneRemote:
+            PhoneRemoteSettingsView(appState: appState, palette: palette)
+        case .about:
+            AboutUpdateSettingsView(appState: appState, palette: palette) {
+                selectedSection = .phoneRemote
+                showingSubpage = true
+            }
+        }
+    }
+
+    private var settingsHome: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if appState.cloudAccount.isFeatureEnabled {
+                accountRow
+            }
+
+            settingsGroup("基础") {
+                toggleRow(
+                    symbol: "power",
+                    title: L10n.tr("settings.general.launch_login", default: "开机自启"),
+                    isOn: Binding(
+                        get: { appState.launchAtLogin },
+                        set: { appState.setLaunchAtLogin($0) }
+                    )
+                )
+                SettingsRowDivider(palette: palette)
+                toggleRow(
+                    symbol: "macwindow",
+                    title: "启动时打开伴侣卡",
+                    isOn: Binding(
+                        get: { appState.persisted.openHomeOnLaunch },
+                        set: {
+                            appState.persisted.openHomeOnLaunch = $0
+                            appState.schedulePersist()
+                        }
+                    )
+                )
+                SettingsRowDivider(palette: palette)
+                navRow(symbol: "gearshape", title: "外观、语言与快捷键", section: .general)
+            }
+
+            settingsGroup("胶囊与提醒") {
+                toggleRow(
+                    symbol: "capsule",
+                    title: "显示桌面胶囊",
+                    isOn: Binding(
+                        get: { appState.persisted.studioCapsuleVisible },
+                        set: { appState.setCapsuleVisible($0) }
+                    )
+                )
+                SettingsRowDivider(palette: palette)
+                toggleRow(
+                    symbol: "eye.slash",
+                    title: "共享屏幕时隐身",
+                    isOn: Binding(
+                        get: { appState.isStealthEnabled },
+                        set: { appState.setStealthEnabled($0) }
+                    )
+                )
+                SettingsRowDivider(palette: palette)
+                toggleRow(
+                    symbol: "rectangle.compress.vertical",
+                    title: "闲置自动缩边",
+                    isOn: Binding(
+                        get: { appState.persisted.studioCapsuleAutoTuck },
+                        set: {
+                            appState.persisted.studioCapsuleAutoTuck = $0
+                            if !$0 { appState.studioDrawerState.isTucked = false }
+                            appState.schedulePersist()
+                            appState.studioDrawer?.relayoutCollapsedFrame(animated: true)
+                        }
+                    )
+                )
+                SettingsRowDivider(palette: palette)
+                navRow(symbol: "bell.badge", title: "提醒、工具与外部推送", section: .watchAndListen)
+            }
+
+            settingsGroup("手机远控") {
+                toggleRow(
+                    symbol: "iphone",
+                    title: "启动时自动开启远控",
+                    isOn: Binding(
+                        get: { appState.persisted.autoStartRemoteHost },
+                        set: { appState.setAutoStartRemoteHost($0) }
+                    )
+                )
+                SettingsRowDivider(palette: palette)
+                toggleRow(
+                    symbol: "sun.max",
+                    title: "保持电脑常亮不锁屏",
+                    isOn: Binding(
+                        get: { appState.persisted.manualKeepAwakeEnabled },
+                        set: { appState.setManualKeepAwake($0) }
+                    )
+                )
+                SettingsRowDivider(palette: palette)
+                navRow(symbol: "network", title: "网络、权限与诊断", section: .phoneRemote)
+            }
+
+            settingsGroup("关于") {
+                navRow(symbol: "info.circle", title: "关于与更新", section: .about)
+            }
+        }
+    }
+
+    private var accountRow: some View {
+        let cloud = appState.cloudAccount
+        return Button {
+            selectedSection = .account
+            showingSubpage = true
+        } label: {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(palette.homeSoftSelection)
+                    .frame(width: 30, height: 30)
+                    .overlay {
+                        Text((cloud.user?.displayName ?? cloud.user?.identifier ?? "T").prefix(1).uppercased())
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.homeInk)
+                    }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(cloud.user?.displayName.isEmpty == false ? cloud.user!.displayName : (cloud.user?.identifier ?? "Tally Cloud"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.homeInk)
+                        .lineLimit(1)
+                    Text("\(cloud.isPro ? "Pro" : "Free") · 已绑 \(cloud.activeHostCount)/\(cloud.maxBoundHosts) 台")
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.homeMuted)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(palette.homeMuted)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 52)
+            .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(palette.homeBorder, lineWidth: 0.6)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func settingsGroup<Content: View>(
+        _ title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.homeMuted)
+                .padding(.horizontal, 2)
+            VStack(alignment: .leading, spacing: 0) {
+                content()
+            }
+            .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(palette.homeBorder, lineWidth: 0.6)
+            )
+        }
+    }
+
+    private func toggleRow(
+        symbol: String,
+        title: String,
+        isOn: Binding<Bool>
+    ) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(palette.homeMuted)
+                .frame(width: 18)
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundStyle(palette.homeInk)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .tint(palette.homeSwitchAccent)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+    }
+
+    private func navRow(symbol: String, title: String, section: SettingsSection) -> some View {
+        Button {
+            selectedSection = section
+            showingSubpage = true
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.homeMuted)
+                    .frame(width: 18)
+                Text(title)
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.homeInk)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(palette.homeMuted)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -263,7 +489,7 @@ private struct GeneralSettingsView: View {
                     appState.presentPermissionGuide(for: .accessibility)
                 }
 
-                ForEach(HotkeyAction.activeShortcutCases) { action in
+                ForEach(HotkeyAction.agentShortcutCases) { action in
                     SettingsRowDivider(palette: palette)
                     let binding = appState.hotkeyBindings[action] ?? HotkeySpec.defaultBindings[action]!
                     HStack {
@@ -702,26 +928,6 @@ private struct CapsuleSettingsCardView: View {
                 .tint(palette.homeSwitchAccent)
             }
 
-            SettingsRowDivider(palette: palette)
-
-            SettingsIconRow(
-                symbol: "rectangle.dashed.badge.record",
-                title: "屏幕共享时隐身",
-                subtitle: "共享屏幕或录屏时自动隐藏桌面悬浮胶囊",
-                palette: palette
-            ) {
-                Toggle("", isOn: Binding(
-                    get: { appState.isStealthEnabled },
-                    set: { enabled in
-                        if enabled != appState.isStealthEnabled {
-                            appState.toggleStealth()
-                        }
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(palette.homeSwitchAccent)
-            }
         }
     }
 }
