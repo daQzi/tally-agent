@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Publish from main after all checks pass (e.g. v2.0.0); leave blank for CI only'
+        description: 'Publish from main after all checks pass (e.g. v0.1.0); leave blank for CI only'
         required: false
         type: string
       build_flavor:
@@ -143,7 +143,7 @@ jobs:
     if: inputs.packages_run_id == ''
     name: macOS Host (Universal arm64+x64 DMG)
     needs: validate-shared
-    runs-on: macos-15
+    runs-on: macos-15-intel
     env:
       TALLY_IGNORE_LOCAL_ENDPOINTS: "1"
     steps:
@@ -262,8 +262,8 @@ jobs:
   build-ios:
     if: inputs.packages_run_id == ''
     name: iOS Client (Simulator + Unsigned IPA)
-    needs: [validate-shared, build-macos]
-    runs-on: macos-15
+    needs: validate-shared
+    runs-on: macos-15-intel
     env:
       TALLY_IGNORE_LOCAL_ENDPOINTS: "1"
     steps:

@@ -7,7 +7,7 @@
 Coding assistant notifications and remote control for macOS, Windows, iOS and Android. For transcription and live Q&A, see [Tally Meeting](https://github.com/daQzi/tally-meeting).
 
 <p>
-  <img src="https://img.shields.io/badge/version-v2.0.1-E8392B?style=flat-square" alt="Version v2.0.1" />
+  <img src="https://img.shields.io/badge/version-v0.1.0-E8392B?style=flat-square" alt="Version v0.1.0" />
   <img src="https://img.shields.io/badge/license-Apache%202.0-1E2022?style=flat-square" alt="License Apache 2.0" />
   <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Android%20%C2%B7%20iOS-141515?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/i18n-10%20Languages-4A4E52?style=flat-square" alt="10 Languages" />
@@ -21,7 +21,9 @@ Coding assistant notifications and remote control for macOS, Windows, iOS and An
 
 ---
 
-## Tally Agent v2.0.1
+## Tally Agent v0.1.0
+
+[Official installers](https://github.com/daQzi/tally-agent/releases/latest) connect to Tally Cloud and require sign-in on first use. Source builds have no cloud endpoint by default.
 
 | Product | Platforms | Highlights | Tier |
 | --- | --- | --- | --- |

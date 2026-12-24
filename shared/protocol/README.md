@@ -1,10 +1,10 @@
 # Tally Cross-Platform Transport & Control Protocol (v2.0)
 
-This specification defines the unified transport, pairing, media streaming, and extension control contract for the **Tally v2.0** dual-product family.
+This specification defines the unified transport, pairing, media streaming, and extension control contract for the **Tally** product family.
 
 ## 1. Dual-Product Family & Versioning
 
-Starting with **v2.0.0** (build `20000`), Tally ships two independent native products sharing the `Tally Cloud` account system and `Brushed Reel` design tokens:
+Tally ships two independent native products sharing the `Tally Cloud` account system and `Brushed Reel` design tokens:
 
 | Product | Platforms | Bundle / App IDs | Transport Core (`openuu-core`) | Tier |
 |---|---|---|---|---|

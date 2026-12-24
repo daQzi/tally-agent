@@ -345,7 +345,7 @@ def generate() -> Path:
         w("\t\t\t\tINFOPLIST_FILE = Resources/Info.plist;")
         w("\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;")
         w("\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (\"$(inherited)\", \"@executable_path/Frameworks\");")
-        w("\t\t\t\tMARKETING_VERSION = \"2.0.1\";")
+        w("\t\t\t\tMARKETING_VERSION = \"0.1.0\";")
         w("\t\t\t\tOTHER_LDFLAGS = (\"$(inherited)\", \"-lresolv\");")
         w("\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = app.tally.ios;")
         w("\t\t\t\tPRODUCT_NAME = Tally;")

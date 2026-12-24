@@ -7,7 +7,7 @@
 支持 macOS、Windows、iOS、Android 的编程助手通知与远程控制。会议纪要和实时问答已独立为 [Tally Meeting](https://github.com/daQzi/tally-meeting).
 
 <p>
-  <img src="https://img.shields.io/badge/version-v2.0.1-E8392B?style=flat-square" alt="Version v2.0.1" />
+  <img src="https://img.shields.io/badge/version-v0.1.0-E8392B?style=flat-square" alt="Version v0.1.0" />
   <img src="https://img.shields.io/badge/license-Apache%202.0-1E2022?style=flat-square" alt="License Apache 2.0" />
   <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Android%20%C2%B7%20iOS-141515?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/i18n-10%20Languages-4A4E52?style=flat-square" alt="10 Languages" />
@@ -21,7 +21,9 @@
 
 ---
 
-## Tally Agent v2.0.1
+## Tally Agent v0.1.0
+
+[官方安装包](https://github.com/daQzi/tally-agent/releases/latest)已配置云服务，首次使用请登录 Tally 账号。自行编译时，默认不连接官方云端。
 
 | 产品 | 支持平台 | 核心能力 | 权益说明 |
 | --- | --- | --- | --- |
