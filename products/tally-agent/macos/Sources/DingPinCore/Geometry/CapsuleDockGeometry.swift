@@ -480,4 +480,41 @@ public enum CapsuleDockGeometry {
     public static func defaultSideRatioAvoidingOverlap(occupiedRightMidBand: Bool) -> Double {
         occupiedRightMidBand ? 0.22 : 0.36
     }
+
+    /// Formats compact capsule numeric badges with a `99+` cap matching Windows.
+    public static func compactCountBadge(_ count: Int) -> String {
+        guard count > 0 else { return "" }
+        return count > 99 ? "99+" : "\(count)"
+    }
+
+    /// Decides whether an incoming Agent alert should surface the floating capsule.
+    /// Manual hide (`userVisiblePreference == false`) is respected unless `wakeOnAlertWhenHidden` is enabled.
+    public static func shouldWakeCapsuleForAlert(
+        isCurrentlyVisible: Bool,
+        userVisiblePreference: Bool,
+        wakeOnAlertWhenHidden: Bool
+    ) -> Bool {
+        if isCurrentlyVisible {
+            return true
+        }
+        return userVisiblePreference || wakeOnAlertWhenHidden
+    }
+
+    /// Decides whether closing the companion card or completing setup may persist initial onboarding completion,
+    /// ensuring open-source / self-hosted builds (without Cloud login) don't reopen the card on every launch.
+    public static func shouldMarkInitialSetupCompleted(
+        alreadyCompleted: Bool,
+        isShuttingDown: Bool,
+        canUseMainFeatures: Bool,
+        hasPendingLaunchUpdate: Bool,
+        requiresLoginGate: Bool,
+        hasPlayedLaunchIntro: Bool
+    ) -> Bool {
+        !alreadyCompleted
+            && !isShuttingDown
+            && canUseMainFeatures
+            && !hasPendingLaunchUpdate
+            && !requiresLoginGate
+            && hasPlayedLaunchIntro
+    }
 }

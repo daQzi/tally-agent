@@ -304,4 +304,111 @@ struct CapsuleDockGeometryTests {
         let sideTucked = CapsuleDockGeometry.capsuleSize(edge: .right, sizePreset: .mini, state: .tucked, unreadCount: 0)
         #expect(sideTucked == CGSize(width: 6, height: 32))
     }
+
+    @Test("Compact capsule count badges cap at 99+ and hide zero or negative values")
+    func compactCountBadgeCap() {
+        #expect(CapsuleDockGeometry.compactCountBadge(-3) == "")
+        #expect(CapsuleDockGeometry.compactCountBadge(0) == "")
+        #expect(CapsuleDockGeometry.compactCountBadge(1) == "1")
+        #expect(CapsuleDockGeometry.compactCountBadge(99) == "99")
+        #expect(CapsuleDockGeometry.compactCountBadge(100) == "99+")
+        #expect(CapsuleDockGeometry.compactCountBadge(512) == "99+")
+    }
+
+    @Test("Capsule alert wake policy respects manual hide unless wakeOnAlertWhenHidden is enabled")
+    func alertWakePolicyRespectsManualHide() {
+        // Fresh user manually hides capsule (studioCapsuleVisible=false, studioWakeOnAlertWhenHidden=false)
+        #expect(!CapsuleDockGeometry.shouldWakeCapsuleForAlert(
+            isCurrentlyVisible: false,
+            userVisiblePreference: false,
+            wakeOnAlertWhenHidden: false
+        ))
+
+        // Legacy or opt-in user wants alerts to wake a hidden capsule
+        #expect(CapsuleDockGeometry.shouldWakeCapsuleForAlert(
+            isCurrentlyVisible: false,
+            userVisiblePreference: false,
+            wakeOnAlertWhenHidden: true
+        ))
+
+        // User wants capsule visible even if not yet created at launch
+        #expect(CapsuleDockGeometry.shouldWakeCapsuleForAlert(
+            isCurrentlyVisible: false,
+            userVisiblePreference: true,
+            wakeOnAlertWhenHidden: false
+        ))
+
+        // Already visible capsule always stays surfaced for incoming alerts
+        #expect(CapsuleDockGeometry.shouldWakeCapsuleForAlert(
+            isCurrentlyVisible: true,
+            userVisiblePreference: false,
+            wakeOnAlertWhenHidden: false
+        ))
+    }
+
+    @Test("Initial setup completion unlocks for non-cloud builds while respecting gates and shutdown")
+    func initialSetupCompletionPolicy() {
+        #expect(CapsuleDockGeometry.shouldMarkInitialSetupCompleted(
+            alreadyCompleted: false,
+            isShuttingDown: false,
+            canUseMainFeatures: true,
+            hasPendingLaunchUpdate: false,
+            requiresLoginGate: false,
+            hasPlayedLaunchIntro: true
+        ))
+
+        #expect(!CapsuleDockGeometry.shouldMarkInitialSetupCompleted(
+            alreadyCompleted: true,
+            isShuttingDown: false,
+            canUseMainFeatures: true,
+            hasPendingLaunchUpdate: false,
+            requiresLoginGate: false,
+            hasPlayedLaunchIntro: true
+        ))
+
+        #expect(!CapsuleDockGeometry.shouldMarkInitialSetupCompleted(
+            alreadyCompleted: false,
+            isShuttingDown: true,
+            canUseMainFeatures: true,
+            hasPendingLaunchUpdate: false,
+            requiresLoginGate: false,
+            hasPlayedLaunchIntro: true
+        ))
+
+        #expect(!CapsuleDockGeometry.shouldMarkInitialSetupCompleted(
+            alreadyCompleted: false,
+            isShuttingDown: false,
+            canUseMainFeatures: true,
+            hasPendingLaunchUpdate: false,
+            requiresLoginGate: true,
+            hasPlayedLaunchIntro: true
+        ))
+
+        #expect(!CapsuleDockGeometry.shouldMarkInitialSetupCompleted(
+            alreadyCompleted: false,
+            isShuttingDown: false,
+            canUseMainFeatures: false,
+            hasPendingLaunchUpdate: false,
+            requiresLoginGate: false,
+            hasPlayedLaunchIntro: true
+        ))
+
+        #expect(!CapsuleDockGeometry.shouldMarkInitialSetupCompleted(
+            alreadyCompleted: false,
+            isShuttingDown: false,
+            canUseMainFeatures: true,
+            hasPendingLaunchUpdate: true,
+            requiresLoginGate: false,
+            hasPlayedLaunchIntro: true
+        ))
+
+        #expect(!CapsuleDockGeometry.shouldMarkInitialSetupCompleted(
+            alreadyCompleted: false,
+            isShuttingDown: false,
+            canUseMainFeatures: true,
+            hasPendingLaunchUpdate: false,
+            requiresLoginGate: false,
+            hasPlayedLaunchIntro: false
+        ))
+    }
 }

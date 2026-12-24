@@ -57,6 +57,7 @@ public final class AppState {
 
     private var didBootstrap = false
     private var isSmokeTestLaunch = false
+    private var isShuttingDown = false
     @ObservationIgnored private var quickPersistTask: Task<Void, Never>?
 
     public init() {
@@ -172,6 +173,7 @@ public final class AppState {
     }
 
     public func shutdown() {
+        isShuttingDown = true
         if let cmdCommaMonitor {
             NSEvent.removeMonitor(cmdCommaMonitor)
             self.cmdCommaMonitor = nil
@@ -228,6 +230,9 @@ public final class AppState {
 
         homeWindowController.onWindowVisibilityChanged = { [weak self] in
             self?.refreshDockActivationPolicy()
+        }
+        homeWindowController.onWindowClosed = { [weak self] in
+            self?.markInitialAgentSetupCompletedIfNeeded()
         }
         permissionGuideWindow.onWindowVisibilityChanged = { [weak self] in
             self?.refreshDockActivationPolicy()
@@ -477,9 +482,27 @@ public final class AppState {
         permissionGuideWindow.show(
             scenario: scenario,
             permissionManager: permissionManager,
-            onContinue: { onContinue?() },
+            onContinue: { [weak self] in
+                self?.markInitialAgentSetupCompletedIfNeeded(requireIntroPlayed: false)
+                onContinue?()
+            },
             onClose: {}
         )
+    }
+
+    public func markInitialAgentSetupCompletedIfNeeded(requireIntroPlayed: Bool = true) {
+        guard CapsuleDockGeometry.shouldMarkInitialSetupCompleted(
+            alreadyCompleted: persisted.hasCompletedInitialAgentSetup,
+            isShuttingDown: isShuttingDown,
+            canUseMainFeatures: canUseMainFeatures,
+            hasPendingLaunchUpdate: launchUpdate != nil,
+            requiresLoginGate: cloudAccount.requiresLoginGate,
+            hasPlayedLaunchIntro: !requireIntroPlayed || hasPlayedLaunchIntro
+        ) else {
+            return
+        }
+        persisted.hasCompletedInitialAgentSetup = true
+        schedulePersist()
     }
 
     public func dismissPermissionGuide() {
@@ -546,6 +569,13 @@ public final class AppState {
 
     public func ensureCapsuleVisibleForAlert() {
         guard !isSmokeTestLaunch else { return }
+        guard CapsuleDockGeometry.shouldWakeCapsuleForAlert(
+            isCurrentlyVisible: studioDrawerState.isVisible && studioDrawer != nil,
+            userVisiblePreference: persisted.studioCapsuleVisible,
+            wakeOnAlertWhenHidden: persisted.studioWakeOnAlertWhenHidden
+        ) else {
+            return
+        }
         if !studioDrawerState.isVisible || studioDrawer == nil {
             showStudioCapsuleCollapsed()
         } else {
@@ -609,10 +639,7 @@ public final class AppState {
             self.companionController?.applyCloudAuthContext(cloudURL: cloudURL, accessToken: token)
             if self.cloudAccount.isAuthenticated {
                 self.agentHooks.rescanIfNeeded()
-                if !self.persisted.hasCompletedInitialAgentSetup {
-                    self.persisted.hasCompletedInitialAgentSetup = true
-                    self.schedulePersist()
-                }
+                self.markInitialAgentSetupCompletedIfNeeded(requireIntroPlayed: false)
                 if self.persisted.studioCapsuleVisible {
                     self.showStudioCapsuleCollapsed()
                 }

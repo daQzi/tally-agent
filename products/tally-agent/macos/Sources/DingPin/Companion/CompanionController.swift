@@ -807,6 +807,7 @@ public final class CompanionController {
                     self.remoteDevice = RemoteAccess.deviceName(msg)
                     self.lastInputBundle = nil
                     self.openuuClientConnected = true
+                    self.appState?.markInitialAgentSetupCompletedIfNeeded(requireIntroPlayed: false)
                     self.refreshAccessNotice()
                     self.openuuCaptureManager?.setSessionGeneration(statusGeneration)
                     self.openuuCaptureManager?.setMobileFocusWindow(nil)

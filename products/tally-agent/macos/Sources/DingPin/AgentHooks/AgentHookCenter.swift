@@ -840,7 +840,7 @@ import Foundation
             host.dispatchExternalPush(alert: alert, pinID: nil)
         }
 
-        // Always wake the unified desktop capsule so agent hook alerts never disappear silently.
+        // Respect the user's manual capsule hide / wake preference; system notifications and menu bar badge still surface alerts.
         host.ensureCapsuleVisibleForAlert()
         host.refreshSpatialHUDs()
         host.companionController?.pushAgentHooksFeed()

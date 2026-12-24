@@ -34,6 +34,7 @@ public final class MainHomeWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private let uiState = MainHomeUIState()
     public var onWindowVisibilityChanged: (() -> Void)?
+    public var onWindowClosed: (() -> Void)?
     public var isOpen: Bool { window != nil && (window?.isVisible ?? false) }
     public var isKeyWindow: Bool { uiState.windowIsKey }
 
@@ -120,6 +121,7 @@ public final class MainHomeWindowController: NSObject, NSWindowDelegate {
         window = nil
         uiState.isFullWorkbench = false
         onWindowVisibilityChanged?()
+        onWindowClosed?()
         DiagnosticLogger.ui.debug("MainHomeWindow closed and released")
     }
 }

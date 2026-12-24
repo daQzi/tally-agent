@@ -139,53 +139,70 @@ struct StudioTopPillView: View {
 
     private func idleOrAgentPillContent(size: CGSize) -> some View {
         let compact = size.width < 96 || effectiveEdge.isVerticalSide
-        return HStack(spacing: effectiveEdge.isVerticalSide ? 2 : (compact ? 4 : 7)) {
-            Circle()
-                .fill(
-                    unreadCount > 0
-                        ? darkPaper.signal
-                        : (runningAgentCount > 0 ? darkPaper.chipSageInk : darkPaper.readoutDim)
-                )
-                .frame(width: compact ? 5 : 7, height: compact ? 5 : 7)
+        let dotColor: Color = unreadCount > 0
+            ? darkPaper.signal
+            : (runningAgentCount > 0 ? darkPaper.chipSageInk : darkPaper.readoutDim)
+        let activeCount = unreadCount > 0 ? unreadCount : runningAgentCount
+        let countText = CapsuleDockGeometry.compactCountBadge(activeCount)
 
-            if compact {
-                if unreadCount > 0 {
-                    Text("\(unreadCount)")
-                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(darkPaper.readout)
-                } else if runningAgentCount > 0 {
-                    Text("\(runningAgentCount)")
-                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(darkPaper.readout)
-                } else if !effectiveEdge.isVerticalSide {
-                    Text("T")
-                        .font(.system(size: 9, weight: .semibold, design: .serif))
-                        .foregroundStyle(darkPaper.readoutDim)
-                }
-            } else {
-                if unreadCount > 0 {
-                    Text("\(unreadCount) 待处理")
-                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(darkPaper.readout)
-                    if let first = activePeekEvent ?? appState.totalUnreadCapsuleAlerts.first {
-                        Text(first.source)
-                            .font(.system(size: 11))
-                            .foregroundStyle(darkPaper.readoutDim)
+        return Group {
+            if effectiveEdge.isVerticalSide {
+                VStack(spacing: 3) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 5, height: 5)
+                    if !countText.isEmpty {
+                        Text(countText)
+                            .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(darkPaper.readout)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
-                } else if runningAgentCount > 0 {
-                    Text("\(runningAgentCount) 个会话运行中")
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(darkPaper.readout)
-                        .lineLimit(1)
-                } else {
-                    Text("Tally Agent")
-                        .font(.system(size: 12.5, weight: .medium, design: .serif))
-                        .foregroundStyle(darkPaper.readout)
                 }
+                .padding(.horizontal, 1)
+            } else {
+                HStack(spacing: compact ? 4 : 7) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: compact ? 5 : 7, height: compact ? 5 : 7)
+
+                    if compact {
+                        if !countText.isEmpty {
+                            Text(countText)
+                                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(darkPaper.readout)
+                                .lineLimit(1)
+                        } else {
+                            Text("T")
+                                .font(.system(size: 9, weight: .semibold, design: .serif))
+                                .foregroundStyle(darkPaper.readoutDim)
+                        }
+                    } else {
+                        if unreadCount > 0 {
+                            Text("\(countText) 待处理")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(darkPaper.readout)
+                            if let first = activePeekEvent ?? appState.totalUnreadCapsuleAlerts.first {
+                                Text(first.source)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(darkPaper.readoutDim)
+                                    .lineLimit(1)
+                            }
+                        } else if runningAgentCount > 0 {
+                            Text("\(countText) 个会话运行中")
+                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(darkPaper.readout)
+                                .lineLimit(1)
+                        } else {
+                            Text("Tally Agent")
+                                .font(.system(size: 12.5, weight: .medium, design: .serif))
+                                .foregroundStyle(darkPaper.readout)
+                        }
+                    }
+                }
+                .padding(.horizontal, compact ? 6 : 10)
             }
         }
-        .padding(.horizontal, effectiveEdge.isVerticalSide ? 0 : (compact ? 6 : 10))
     }
 
     private var hoverStatusBar: some View {
