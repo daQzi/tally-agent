@@ -402,11 +402,15 @@
                                                   Content="单轮任务完成时提醒并推送（Stop / AfterAgent / session.idle）"
                                                   Margin="0,0,0,10"
                                                   Checked="OnAgentHookSettingChanged" Unchecked="OnAgentHookSettingChanged" />
-                                        <StackPanel x:Name="AgentHookRowsPanel" />
-                                        <WrapPanel Margin="0,8,0,0">
-                                            <Button Content="复制通用 CLI 命令" Style="{StaticResource FluidGhostButtonStyle}" Click="OnCopyCustomHookCommand" Margin="0,0,8,0" />
-                                            <TextBlock x:Name="AgentHookStatusLabel" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}" VerticalAlignment="Center" />
-                                        </WrapPanel>
+                                        <Expander Header="工具接入详情（19 个工具）" IsExpanded="False" Margin="0,6,0,0">
+                                            <StackPanel>
+                                                <StackPanel x:Name="AgentHookRowsPanel" />
+                                                <WrapPanel Margin="0,8,0,0">
+                                                    <Button Content="复制通用 CLI 命令" Style="{StaticResource FluidGhostButtonStyle}" Click="OnCopyCustomHookCommand" Margin="0,0,8,0" />
+                                                    <TextBlock x:Name="AgentHookStatusLabel" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}" VerticalAlignment="Center" />
+                                                </WrapPanel>
+                                            </StackPanel>
+                                        </Expander>
                                     </StackPanel>
                                 </Border>
 
