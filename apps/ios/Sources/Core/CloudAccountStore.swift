@@ -1224,7 +1224,8 @@ public final class CloudAccountStore {
     private func requestAuthorizedJSONWire<B: Encodable>(
         method: String,
         path: String,
-        body: B?
+        body: B?,
+        timeoutMs: Int = 15_000
     ) async -> (status: Int, body: String, error: String) {
         guard let token = accessToken, !token.isEmpty else {
             return (401, "", "登录状态已失效，请重新登录")
@@ -1241,7 +1242,8 @@ public final class CloudAccountStore {
             method: method,
             url: config.cloudURL + path,
             headers: headers,
-            body: bodyStr
+            body: bodyStr,
+            timeoutMs: timeoutMs
         )
         return (wire.status, wire.body, wire.error)
     }
@@ -1384,13 +1386,27 @@ public final class CloudAccountStore {
         return false
     }
 
-    public func fetchOfflineInboxAlerts() async -> [CloudInboxAlertItem] {
+    public func fetchOfflineInboxAlerts(
+        sinceMs: Int64 = 0,
+        waitSeconds: Int = 0,
+        phases: String = ""
+    ) async -> [CloudInboxAlertItem] {
         guard isCloudEnabled, isLoggedIn else { return [] }
         struct Resp: Decodable { let alerts: [CloudInboxAlertItem]? }
+        let clampedWait = max(0, min(30, waitSeconds))
+        var path = "/v1/tally/inbox-alerts?since_ms=\(max(0, sinceMs))&unread_only=true&limit=20"
+        if clampedWait > 0 {
+            path += "&wait_seconds=\(clampedWait)"
+        }
+        let cleanPhases = phases.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanPhases.isEmpty {
+            path += "&phases=\(cleanPhases)"
+        }
         let wire = await requestAuthorizedJSONWire(
             method: "GET",
-            path: "/v1/tally/inbox-alerts?unread_only=true&limit=20",
-            body: Optional<String>.none
+            path: path,
+            body: Optional<String>.none,
+            timeoutMs: clampedWait > 0 ? (clampedWait + 10) * 1000 : 15_000
         )
         guard (200..<300).contains(wire.status),
               let resp = try? JSONDecoder().decode(Resp.self, from: Data(wire.body.utf8))

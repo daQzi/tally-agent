@@ -1298,20 +1298,27 @@ import Foundation
         }
 
         // Respect the user's manual capsule hide / wake preference; system notifications and menu bar badge still surface alerts.
-        host.ensureCapsuleVisibleForAlert()
-        host.refreshSpatialHUDs()
+        if routing.updateCapsuleAndDock {
+            host.ensureCapsuleVisibleForAlert()
+            host.refreshSpatialHUDs()
+        }
         host.companionController?.pushAgentHooksFeed()
         let tsMs = Int64(obs.at.timeIntervalSince1970 * 1000)
-        host.companionController?.notifyMobileAgentAlert(
-            agentName: event.agent.displayName,
-            projectName: event.projectName,
-            headline: event.headline,
-            body: event.markdownText,
-            timestampMs: UInt64(max(0, tsMs))
-        )
-        // When no mobile peer is directly connected over P2P, forward a compact offline inbox alert
-        // to Tally Cloud so disconnected / backgrounded mobile devices still receive the push.
-        if !(host.companionController?.isClientConnected ?? false),
+        let mobileForegroundConnected = (host.companionController?.isClientConnected ?? false)
+            && !(host.companionController?.isMobileClientBackgrounded ?? false)
+        if mobileForegroundConnected {
+            host.companionController?.notifyMobileAgentAlert(
+                agentName: event.agent.displayName,
+                projectName: event.projectName,
+                headline: event.headline,
+                body: event.markdownText,
+                timestampMs: UInt64(max(0, tsMs))
+            )
+        }
+        // Forward a compact offline inbox alert to Tally Cloud whenever no mobile peer is
+        // actively connected in the foreground (avoids wasting quota/storage while foreground
+        // P2P is active, and closes the half-connected background freeze gap).
+        if !mobileForegroundConnected,
            host.cloudAccount.isFeatureEnabled,
            host.cloudAccount.isAuthenticated {
             let hide = host.persisted.watchNotificationHideDetails

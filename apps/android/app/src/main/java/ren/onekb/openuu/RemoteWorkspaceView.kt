@@ -347,6 +347,7 @@ fun RemoteWorkspaceView(
     var showKeyboardDock by rememberSaveable(activeWindowId) { mutableStateOf(false) }
     var snapFeedbackLabel by remember { mutableStateOf<String?>(null) }
     var imeRequested by rememberSaveable(activeWindowId) { mutableStateOf(false) }
+    var imeSecureField by rememberSaveable(activeWindowId) { mutableStateOf(false) }
     var imeRequestSeq by remember { mutableLongStateOf(0L) }
     var sawImeVisibleForRequest by remember { mutableStateOf(false) }
     var focusedInputNormY by remember { mutableFloatStateOf(0.88f) }
@@ -462,6 +463,9 @@ fun RemoteWorkspaceView(
         }
         if (fb.imeFocused) {
             focusedInputNormY = fb.normY.takeIf { it in 0.01f..0.99f } ?: focusedInputNormY
+            imeSecureField = fb.isSecure
+        } else {
+            imeSecureField = false
         }
         if (autoImeOnInputTap) {
             if (fb.imeFocused) {
@@ -1318,6 +1322,7 @@ fun RemoteWorkspaceView(
             visible = isKeyboardUiVisible,
             stickyModifiers = stickyModifiers,
             composingPreview = composingPreview,
+            isSecureField = imeSecureField,
             showRefocusInput = isKeyboardUiVisible && pan.y != 0f,
             onRefocusInput = { pan = Offset(pan.x, 0f) },
             onToggleStickyModifier = { bit -> viewModel.toggleStickyModifier(bit) },
@@ -1328,6 +1333,7 @@ fun RemoteWorkspaceView(
             onPasteClipboard = { viewModel.pushClipboardTextToHost() },
             onDismissKeyboard = {
                 imeRequested = false
+                imeSecureField = false
                 showKeyboardDock = false
                 sawImeVisibleForRequest = false
                 composingPreview = ""
@@ -1339,6 +1345,7 @@ fun RemoteWorkspaceView(
         DirectRemoteImeHost(
             imeRequested = imeRequested,
             imeRequestSeq = imeRequestSeq,
+            isSecureField = imeSecureField,
             onCommitText = { text -> viewModel.commitImeText(text) },
             onBackspace = { isRepeat -> viewModel.sendBackspace(isRepeat) },
             onKeyTap = { code, isRepeat -> viewModel.sendKeyTap(code, null, isRepeat) },
@@ -4146,6 +4153,7 @@ private const val IME_SENTINEL = "\u200B\u200B\u200B\u200B"
 private fun DirectRemoteImeHost(
     imeRequested: Boolean,
     imeRequestSeq: Long,
+    isSecureField: Boolean = false,
     onCommitText: (String) -> Unit,
     onBackspace: (isRepeat: Boolean) -> Unit,
     onKeyTap: (keyCode: Int, isRepeat: Boolean) -> Unit,
@@ -4178,6 +4186,7 @@ private fun DirectRemoteImeHost(
                 onBackspaceCallback = { currentOnBackspace(it) }
                 onKeyTapCallback = { code, rep -> currentOnKeyTap(code, rep) }
                 onComposingCallback = { currentOnComposing(it) }
+                applySecureMode(isSecureField)
                 hostEditText = this
             }
         },
@@ -4186,6 +4195,7 @@ private fun DirectRemoteImeHost(
             et.onBackspaceCallback = { currentOnBackspace(it) }
             et.onKeyTapCallback = { code, rep -> currentOnKeyTap(code, rep) }
             et.onComposingCallback = { currentOnComposing(it) }
+            et.applySecureMode(isSecureField)
 
             if (imeRequested) {
                 if (et.lastShownSeq != imeRequestSeq) {
@@ -4221,6 +4231,25 @@ private class DirectRemoteImeEditText(context: Context) : EditText(context) {
     var lastShownSeq: Long = -1L
     var wasRequested: Boolean = false
     private var internalMutation: Boolean = false
+    private var secureModeActive: Boolean = false
+
+    fun applySecureMode(secure: Boolean) {
+        if (secureModeActive == secure) return
+        secureModeActive = secure
+        if (secure) {
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
+                EditorInfo.IME_ACTION_NONE
+        } else {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
+        }
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.restartInput(this)
+    }
 
     init {
         background = null

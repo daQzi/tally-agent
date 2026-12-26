@@ -1805,6 +1805,7 @@ public struct DingPinPinsSnapshotExt: Codable, Sendable {
     public let hostScreenLocked: Bool
     public let hostDisplayAsleep: Bool?
     public let keepAwakeActive: Bool
+    public let wolMacAddress: String?
 }
 
 public struct DingPinThumbnailsExt: Codable, Sendable {
@@ -1933,7 +1934,10 @@ public struct DingPinTouchFeedback: Codable, Equatable, Sendable {
     public let normX: Float
     public let normY: Float
     public let imeFocused: Bool
+    public let isSecure: Bool?
     public let timestampMs: UInt64
+
+    public var isSecureField: Bool { isSecure == true }
 
     func applies(to activeID: UInt32) -> Bool {
         activeID != 0 && (windowId == nil || windowId == activeID)

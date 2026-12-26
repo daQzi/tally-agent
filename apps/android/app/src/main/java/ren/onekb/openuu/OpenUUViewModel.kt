@@ -151,6 +151,7 @@ data class DingPinTouchFeedback(
     val normX: Float = 0.5f,
     val normY: Float = 0.5f,
     val imeFocused: Boolean = false,
+    val isSecure: Boolean = false,
     val timestampMs: Long = 0L,
     val windowId: Long? = null
 ) {
@@ -259,7 +260,8 @@ data class DingPinWatchSnapshotPayload(
     val follows: List<FollowStatus>? = null,
     val hostScreenLocked: Boolean = false,
     val hostDisplayAsleep: Boolean = false,
-    val keepAwakeActive: Boolean = false
+    val keepAwakeActive: Boolean = false,
+    val wolMacAddress: String = ""
 )
 
 @Serializable
@@ -671,9 +673,21 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     val pendingOpenAgentSessionId: StateFlow<String?> = _pendingOpenAgentSessionId.asStateFlow()
 
     private val _offlinePushGuardEnabled = MutableStateFlow(
-        prefs.getBoolean(KEY_OFFLINE_PUSH_GUARD, false)
+        prefs.getBoolean(KEY_OFFLINE_PUSH_GUARD, true)
     )
     val offlinePushGuardEnabled: StateFlow<Boolean> = _offlinePushGuardEnabled.asStateFlow()
+
+    private val _offlineWakeBoostEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_OFFLINE_WAKE_BOOST, false)
+    )
+    val offlineWakeBoostEnabled: StateFlow<Boolean> = _offlineWakeBoostEnabled.asStateFlow()
+
+    private val _alertHideDetailsEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_ALERT_HIDE_DETAILS, false)
+    )
+    val alertHideDetailsEnabled: StateFlow<Boolean> = _alertHideDetailsEnabled.asStateFlow()
+
+    private var foregroundInboxPollJob: Job? = null
 
     private val _needsOnboardingPermissions = MutableStateFlow(
         !prefs.getBoolean(KEY_ONBOARDING_PERMISSIONS_DONE, false)
@@ -1176,9 +1190,30 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         cloudAccount.onSessionCleared = {
+            foregroundInboxPollJob?.cancel()
+            foregroundInboxPollJob = null
             app.dingpin.remote.core.notify.TallyAlertKeepAliveService.stop(appContext)
             if (runtimeHandle != 0L) {
                 OpenUUNativeBridge.setRuntimeRelayAuthJsonSafe(runtimeHandle, """{"clear_all":true}""")
+            }
+        }
+        viewModelScope.launch {
+            var lastLoggedIn = false
+            cloudAccount.state.collect { st ->
+                if (st.isLoggedIn != lastLoggedIn) {
+                    lastLoggedIn = st.isLoggedIn
+                    syncOfflinePushGuardService()
+                    updateForegroundInboxPolling()
+                }
+            }
+        }
+        viewModelScope.launch {
+            var lastConnected = false
+            _connectionPhase.collect { phase ->
+                if (phase.isConnected != lastConnected) {
+                    lastConnected = phase.isConnected
+                    updateForegroundInboxPolling()
+                }
             }
         }
         cloudAccount.onRelayTokenUpdated = { token ->
@@ -1578,16 +1613,143 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         prefs.edit().putBoolean(KEY_OFFLINE_PUSH_GUARD, enabled).apply()
         _offlinePushGuardEnabled.value = enabled
         syncOfflinePushGuardService()
+        updateForegroundInboxPolling()
+    }
+
+    fun setOfflineWakeBoostEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_OFFLINE_WAKE_BOOST, enabled).apply()
+        _offlineWakeBoostEnabled.value = enabled
+        syncOfflinePushGuardService()
+    }
+
+    fun setAlertHideDetailsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ALERT_HIDE_DETAILS, enabled).apply()
+        _alertHideDetailsEnabled.value = enabled
+    }
+
+    fun sendTestAgentNotification(): Boolean {
+        val sent = WatchAlertNotifier.sendTestNotification(
+            context = appContext,
+            hideDetails = _alertHideDetailsEnabled.value
+        )
+        if (sent) {
+            showToast("测试通知已发送，请查看顶部横幅或通知栏")
+        } else {
+            showToast("系统通知权限未开启，请先授权后再试")
+        }
+        return sent
+    }
+
+    private fun isKeepAliveServiceExpectedRunning(): Boolean {
+        if (!_offlinePushGuardEnabled.value) return false
+        if (!cloudAccount.state.value.isLoggedIn) return false
+        val cloudUrl = cloudAccount.currentCloudUrl()
+        val token = cloudAccount.currentAccessToken()
+        if (cloudUrl.isBlank() || token.isBlank()) return false
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                appContext,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!granted) return false
+        }
+        return true
     }
 
     private fun syncOfflinePushGuardService() {
-        val enabled = _offlinePushGuardEnabled.value
         val cloudUrl = cloudAccount.currentCloudUrl()
         val token = cloudAccount.currentAccessToken()
-        if (enabled && cloudUrl.isNotBlank() && token.isNotBlank() && cloudAccount.state.value.isLoggedIn) {
-            app.dingpin.remote.core.notify.TallyAlertKeepAliveService.start(appContext, cloudUrl, token)
+        if (isKeepAliveServiceExpectedRunning()) {
+            app.dingpin.remote.core.notify.TallyAlertKeepAliveService.start(
+                context = appContext,
+                cloudUrl = cloudUrl,
+                accessToken = token,
+                wakeBoost = _offlineWakeBoostEnabled.value
+            )
         } else {
             app.dingpin.remote.core.notify.TallyAlertKeepAliveService.stop(appContext)
+        }
+    }
+
+    private fun updateForegroundInboxPolling() {
+        val shouldPoll = appIsVisible &&
+            cloudAccount.state.value.isLoggedIn &&
+            !_connectionPhase.value.isConnected &&
+            !isKeepAliveServiceExpectedRunning()
+        if (!shouldPoll) {
+            foregroundInboxPollJob?.cancel()
+            foregroundInboxPollJob = null
+            return
+        }
+        if (foregroundInboxPollJob?.isActive == true) return
+        foregroundInboxPollJob = viewModelScope.launch(Dispatchers.IO) {
+            var cursorMs = System.currentTimeMillis() - 60_000L
+            while (isActive && appIsVisible && cloudAccount.state.value.isLoggedIn && !_connectionPhase.value.isConnected) {
+                val alerts = runCatching {
+                    cloudAccount.fetchOfflineInboxAlerts(sinceMs = cursorMs, waitSeconds = 20)
+                }.getOrDefault(emptyList())
+                if (alerts.isNotEmpty()) {
+                    val maxTs = alerts.maxOfOrNull { it.occurredAtMs } ?: cursorMs
+                    if (maxTs > cursorMs) cursorMs = maxTs
+                    deliverCloudInboxAlerts(alerts)
+                } else {
+                    delay(400L)
+                }
+            }
+        }
+    }
+
+    private suspend fun deliverCloudInboxAlerts(alerts: List<app.dingpin.remote.core.cloud.CloudInboxAlertItem>) {
+        if (alerts.isEmpty()) return
+        val ackIds = mutableListOf<String>()
+        val hideDetails = _alertHideDetailsEnabled.value
+        for (item in alerts) {
+            ackIds.add(item.id)
+            val title = listOf(item.agentName.ifBlank { "Tally Agent" }, item.projectName.ifBlank { item.hostName })
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(" · ")
+            val subtitle = item.title.ifBlank { "有新的编程助手提醒" }
+            val body = item.body.ifBlank { subtitle }
+            val dedupKey = "inbox:${item.id}"
+            if (seenNotificationKeys.add(dedupKey)) {
+                if (seenNotificationKeys.size > 256) seenNotificationKeys.remove(seenNotificationKeys.first())
+                if (appIsVisible) {
+                    val display = app.dingpin.remote.core.notify.PushDeliveryDiagnostics.formatAlertText(
+                        title = title,
+                        subtitle = subtitle,
+                        body = body,
+                        hideDetails = hideDetails
+                    )
+                    withContext(Dispatchers.Main.immediate) {
+                        showRemoteBanner(
+                            RemoteNotificationBanner(
+                                appBundleId = "app.tally.agent",
+                                title = display.title,
+                                subtitle = display.subtitle,
+                                body = display.body
+                            )
+                        )
+                    }
+                } else {
+                    WatchAlertNotifier.notifyAgentAlert(
+                        context = appContext,
+                        title = title,
+                        subtitle = subtitle,
+                        body = body,
+                        timestampMs = item.occurredAtMs,
+                        sessionId = item.sessionId,
+                        hideDetails = hideDetails
+                    )
+                }
+            }
+        }
+        cloudAccount.ackOfflineInboxAlerts(ackIds)
+    }
+
+    private fun sendMobilePresence(background: Boolean) {
+        if (_connectionPhase.value.isConnected && runtimeHandle != 0L) {
+            sendDingPinExt("mobile_presence", JSONObject().put("background", background).toString())
         }
     }
 
@@ -1598,43 +1760,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         if (!cloudAccount.state.value.isLoggedIn) return
         viewModelScope.launch(Dispatchers.IO) {
             val alerts = cloudAccount.fetchOfflineInboxAlerts(sinceMs = 0L)
-            if (alerts.isEmpty()) return@launch
-            val ackIds = mutableListOf<String>()
-            for (item in alerts) {
-                ackIds.add(item.id)
-                val title = listOf(item.agentName.ifBlank { "Tally Agent" }, item.projectName.ifBlank { item.hostName })
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                    .joinToString(" · ")
-                val subtitle = item.title.ifBlank { "有新的编程助手提醒" }
-                val body = item.body.ifBlank { subtitle }
-                val dedupKey = "inbox:${item.id}"
-                if (seenNotificationKeys.add(dedupKey)) {
-                    if (seenNotificationKeys.size > 256) seenNotificationKeys.remove(seenNotificationKeys.first())
-                    if (appIsVisible) {
-                        withContext(Dispatchers.Main.immediate) {
-                            showRemoteBanner(
-                                RemoteNotificationBanner(
-                                    appBundleId = "app.tally.agent",
-                                    title = title,
-                                    subtitle = subtitle,
-                                    body = body
-                                )
-                            )
-                        }
-                    } else {
-                        WatchAlertNotifier.notifyAgentAlert(
-                            context = appContext,
-                            title = title,
-                            subtitle = subtitle,
-                            body = body,
-                            timestampMs = item.occurredAtMs,
-                            sessionId = item.sessionId
-                        )
-                    }
-                }
-            }
-            cloudAccount.ackOfflineInboxAlerts(ackIds)
+            deliverCloudInboxAlerts(alerts)
         }
     }
 
@@ -1643,6 +1769,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         backgroundReleaseJob?.cancel()
         backgroundReleaseJob = null
         if (_connectionPhase.value.isConnected) {
+            sendMobilePresence(background = false)
             acquireLowLatencyWifiLock()
             val paused = pausedRemoteTargetForBackground
             if (paused != null) {
@@ -1653,11 +1780,16 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+        syncOfflinePushGuardService()
+        updateForegroundInboxPolling()
         startSavedDeviceMonitor()
     }
 
     fun onAppStopped() {
         appIsVisible = false
+        foregroundInboxPollJob?.cancel()
+        foregroundInboxPollJob = null
+        sendMobilePresence(background = true)
         savedDeviceMonitorJob?.cancel()
         savedDeviceMonitorJob = null
         finishNearbyDiscovery()
@@ -2821,6 +2953,47 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         }
         _hasSavedUnlockCredential.value = false
         showToast("已清除本机保存的指纹解锁密码")
+    }
+
+    private fun persistLearnedWolMacAddress(mac: String) {
+        val currentId = prefs.getString(KEY_LAST_DEVICE, "").orEmpty()
+        val entries = _deviceBook.value
+        val match = entries.firstOrNull {
+            (currentId.isNotBlank() && (it.id == currentId || it.remoteDeviceId == currentId || it.deviceCode == currentId || it.endpointId == currentId))
+        } ?: entries.firstOrNull {
+            val target = _savedTargetInput.value.trim()
+            target.isNotBlank() && (it.target == target || it.deviceCode == target)
+        } ?: return
+        if (match.wolMacAddress.equals(mac, ignoreCase = true)) return
+        val updated = deviceBookRepo.upsert(match.copy(wolMacAddress = mac))
+        _deviceBook.value = updated
+    }
+
+    fun wakeSavedDeviceOnLan(entry: DeviceBookEntry) {
+        val mac = app.dingpin.remote.core.network.WakeOnLanSender.normalizeMacAddress(entry.wolMacAddress)
+        if (mac.isNullOrBlank()) {
+            showToast("请先连上该电脑一次以自动记录网卡地址")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val sent = app.dingpin.remote.core.network.WakeOnLanSender.sendWakePacket(
+                macAddress = mac,
+                lanAddress = entry.lanAddress
+            )
+            withContext(Dispatchers.Main) {
+                if (sent) {
+                    showToast("已发送局域网唤醒包（WoL），等待电脑唤醒…")
+                } else {
+                    showToast("发送局域网唤醒包失败，请确认手机与电脑在同一 Wi-Fi")
+                }
+            }
+            if (sent) {
+                delay(3200L)
+                withContext(Dispatchers.Main) {
+                    probeSavedDevices()
+                }
+            }
+        }
     }
 
     fun unlockHostWithPassword(password: String, saveForBiometric: Boolean = false) {
@@ -4176,6 +4349,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 // Remote playback is disabled on Android. Local transcription is independent.
                 OpenUUNativeBridge.nativeSendAudioControl(runtimeHandle, enabled = false, muteHost = false)
                 sendCurrentStreamQuality()
+                sendMobilePresence(background = !appIsVisible)
+                updateForegroundInboxPolling()
                 requestDingPinSnapshot()
                 requestAgentHooksFeed()
                 pendingDeepLinkPinId?.let { deepPin ->
@@ -4459,7 +4634,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                             title = event.title,
                             subtitle = event.subtitle,
                             body = event.body,
-                            timestampMs = event.timestampMs
+                            timestampMs = event.timestampMs,
+                            hideDetails = _alertHideDetailsEnabled.value
                         )
                     }
                     if (isAgent) {
@@ -4846,6 +5022,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 workspaceSkills.keys.retainAll(snap.watchRules.keys)
                 _hostScreenLocked.value = snap.hostScreenLocked
                 refreshSavedUnlockCredential()
+                val learnedMac = app.dingpin.remote.core.network.WakeOnLanSender.normalizeMacAddress(snap.wolMacAddress)
+                if (!learnedMac.isNullOrBlank()) {
+                    persistLearnedWolMacAddress(learnedMac)
+                }
                 _hostDisplayAsleep.value = snap.hostDisplayAsleep
                 pendingVisit = pendingVisit?.takeIf { validVisit(it, it.pin, it.window) }
                 _keepAwakeActive.value = snap.keepAwakeActive
@@ -4962,7 +5142,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                                 subtitle = subtitle,
                                 body = body,
                                 timestampMs = freshlyAlertable.updatedAtMs,
-                                sessionId = freshlyAlertable.sessionId
+                                sessionId = freshlyAlertable.sessionId,
+                                hideDetails = _alertHideDetailsEnabled.value
                             )
                         }
                     }
@@ -5255,6 +5436,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         private const val KEY_SNUG_DENSITY = "snug_viewport_density"
         private const val KEY_SNUG_FOLLOW_ROTATION = "snug_follow_rotation"
         private const val KEY_OFFLINE_PUSH_GUARD = "offline_push_guard_enabled"
+        private const val KEY_OFFLINE_WAKE_BOOST = "offline_wake_boost_enabled"
+        private const val KEY_ALERT_HIDE_DETAILS = "alert_hide_details"
         private const val KEY_ONBOARDING_PERMISSIONS_DONE = "onboarding_permissions_done_v1"
 
         fun filterAppWindowPins(pins: List<CompanionPinSummary>): List<CompanionPinSummary> =

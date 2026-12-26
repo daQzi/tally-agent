@@ -8,6 +8,7 @@ private struct DirectDictationTextField: UIViewRepresentable {
     let placeholder: String
     @Binding var text: String
     let isFocused: Bool
+    let isSecure: Bool
     let textColor: UIColor
     let placeholderColor: UIColor
     let onCommitDirect: (String) -> Void
@@ -19,7 +20,11 @@ private struct DirectDictationTextField: UIViewRepresentable {
         tf.font = .systemFont(ofSize: 13.5)
         tf.textColor = textColor
         tf.returnKeyType = .send
-        tf.autocorrectionType = .default
+        tf.autocorrectionType = isSecure ? .no : .default
+        tf.spellCheckingType = isSecure ? .no : .default
+        tf.smartQuotesType = isSecure ? .no : .default
+        tf.smartDashesType = isSecure ? .no : .default
+        tf.isSecureTextEntry = isSecure
         tf.autocapitalizationType = .none
         tf.clearButtonMode = .whileEditing
         tf.attributedPlaceholder = NSAttributedString(
@@ -41,6 +46,13 @@ private struct DirectDictationTextField: UIViewRepresentable {
 
     func updateUIView(_ uiView: DictationAwareUITextField, context: Context) {
         uiView.textColor = textColor
+        uiView.autocorrectionType = isSecure ? .no : .default
+        uiView.spellCheckingType = isSecure ? .no : .default
+        uiView.smartQuotesType = isSecure ? .no : .default
+        uiView.smartDashesType = isSecure ? .no : .default
+        if uiView.isSecureTextEntry != isSecure {
+            uiView.isSecureTextEntry = isSecure
+        }
         uiView.attributedPlaceholder = NSAttributedString(
             string: placeholder,
             attributes: [.foregroundColor: placeholderColor]
@@ -155,6 +167,7 @@ public struct RemoteKeyboardStrip: View {
     public let palette: DingPinMobilePalette
     public var autoFocusInput: Bool = false
     public var focusRequestSeq: Int = 0
+    public var isSecureField: Bool = false
     public var showRefocusInput: Bool = false
     public var onRefocusInput: () -> Void = {}
     public var onDismiss: () -> Void
@@ -172,6 +185,7 @@ public struct RemoteKeyboardStrip: View {
         palette: DingPinMobilePalette,
         autoFocusInput: Bool = false,
         focusRequestSeq: Int = 0,
+        isSecureField: Bool = false,
         showRefocusInput: Bool = false,
         onRefocusInput: @escaping () -> Void = {},
         onDismiss: @escaping () -> Void
@@ -181,6 +195,7 @@ public struct RemoteKeyboardStrip: View {
         self.palette = palette
         self.autoFocusInput = autoFocusInput
         self.focusRequestSeq = focusRequestSeq
+        self.isSecureField = isSecureField
         self.showRefocusInput = showRefocusInput
         self.onRefocusInput = onRefocusInput
         self.onDismiss = onDismiss
@@ -221,36 +236,53 @@ public struct RemoteKeyboardStrip: View {
             }
 
             if showImeBox {
-                HStack(spacing: 6) {
-                    // Direct in-app Speech-to-Text microphone button
-                    Button {
-                        toggleVoiceCapture()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: voiceEngine.isRecording ? "stop.circle.fill" : "mic.fill")
-                                .font(.system(size: 13, weight: .semibold))
-                            if voiceEngine.isRecording {
-                                Circle()
-                                    .fill(Color.white)
-                                    .frame(width: 5, height: 5)
-                                    .scaleEffect(0.8 + CGFloat(voiceEngine.audioLevel) * 0.7)
-                            }
-                        }
-                        .foregroundStyle(voiceEngine.isRecording ? Color.white : palette.ink)
-                        .frame(width: voiceEngine.isRecording ? 44 : 32, height: 30)
-                        .background(
-                            voiceEngine.isRecording ? palette.vermilion : palette.recessed,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
+                if isSecureField {
+                    HStack(spacing: 5) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.muted)
+                        Text("密码安全输入 · 已关闭联想与听写")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.muted)
+                        Spacer()
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 10)
+                }
+                HStack(spacing: 6) {
+                    if !isSecureField {
+                        // Direct in-app Speech-to-Text microphone button
+                        Button {
+                            toggleVoiceCapture()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: voiceEngine.isRecording ? "stop.circle.fill" : "mic.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                                if voiceEngine.isRecording {
+                                    Circle()
+                                        .fill(Color.white)
+                                        .frame(width: 5, height: 5)
+                                        .scaleEffect(0.8 + CGFloat(voiceEngine.audioLevel) * 0.7)
+                                }
+                            }
+                            .foregroundStyle(voiceEngine.isRecording ? Color.white : palette.ink)
+                            .frame(width: voiceEngine.isRecording ? 44 : 32, height: 30)
+                            .background(
+                                voiceEngine.isRecording ? palette.vermilion : palette.recessed,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     DirectDictationTextField(
-                        placeholder: voiceEngine.isRecording
-                            ? l10n.t("mobile.agent.voice_listening")
-                            : l10n.t("ws.ime_placeholder"),
+                        placeholder: isSecureField
+                            ? "输入密码后点击发送…"
+                            : (voiceEngine.isRecording
+                                ? l10n.t("mobile.agent.voice_listening")
+                                : l10n.t("ws.ime_placeholder")),
                         text: $imeDraft,
                         isFocused: isImeFieldFocused,
+                        isSecure: isSecureField,
                         textColor: UIColor(palette.ink),
                         placeholderColor: UIColor(palette.muted),
                         onCommitDirect: { chunk in

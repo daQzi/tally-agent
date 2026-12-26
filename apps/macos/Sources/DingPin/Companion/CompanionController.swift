@@ -103,6 +103,9 @@ public final class CompanionController {
     private let server = CompanionServer()
     private let privacyCurtainManager = MacPrivacyCurtainManager()
     private let screenUnlocker = MacScreenUnlocker()
+    private let nativeFileDrop = NativeFileDropService()
+    public var isMobileClientBackgrounded: Bool = false
+    @ObservationIgnored private lazy var cachedWolMacAddress: String? = WakeOnLAN.primaryHardwareMACAddress()
 
     private var openuuBridge: OpenUUBridge?
     private var pendingCloudRelayToken: RelayTokenResponse?
@@ -519,6 +522,7 @@ public final class CompanionController {
         let hostScreenLocked: Bool
         let hostDisplayAsleep: Bool
         let keepAwakeActive: Bool
+        let wolMacAddress: String?
     }
 
     private struct OpenUUPowerStateExt: Encodable {
@@ -556,6 +560,7 @@ public final class CompanionController {
         let normX: Float
         let normY: Float
         let imeFocused: Bool
+        let isSecure: Bool
         let timestampMs: UInt64
     }
 
@@ -757,7 +762,7 @@ public final class CompanionController {
         openuuInjector.onCursorKindChanged = { [weak bridge] kind in
             bridge?.sendCursorUpdate(kind: kind)
         }
-        openuuInjector.onSmartTouchFeedback = { [weak self, weak bridge, weak capManager] id, snapped, label, role, nx, ny, imeFocused in
+        openuuInjector.onSmartTouchFeedback = { [weak self, weak bridge, weak capManager] id, snapped, label, role, nx, ny, imeFocused, isSecure in
             guard let self, let capManager, self.openuuCaptureManager === capManager,
                   self.openuuClientConnected, self.allowControl,
                   let target = capManager.touchFeedbackTarget(windowID: id, requiresMainWindow: role == "chatComposer") else { return }
@@ -769,6 +774,7 @@ public final class CompanionController {
                 normX: nx,
                 normY: ny,
                 imeFocused: imeFocused,
+                isSecure: isSecure,
                 timestampMs: UInt64(Date().timeIntervalSince1970 * 1000)
             )
             if let payloadJSON = Self.encodeJSONString(ext) {
@@ -812,6 +818,7 @@ public final class CompanionController {
                     if wasReplacingActive {
                         OpenUULogger.shared.info("REMOTE", "session replaced -> cleaning prior streams/windows")
                         self.openuuClientConnected = false
+                    self.isMobileClientBackgrounded = false
                         self.openuuCaptureManager?.stopAll()
                         let cleanup = Task { @MainActor in
                             guard !Task.isCancelled else { return }
@@ -831,6 +838,7 @@ public final class CompanionController {
                     self.layout = WindowLayoutSequence()
                     self.resetLayoutFocus(0)
                     self.openuuClientConnected = true
+                    self.isMobileClientBackgrounded = false
                     self.appState?.markInitialAgentSetupCompletedIfNeeded(requireIntroPlayed: false)
                     self.refreshAccessNotice()
                     self.openuuCaptureManager?.setSessionGeneration(statusGeneration)
@@ -858,6 +866,7 @@ public final class CompanionController {
                     self.openuuStatusText = msg.replacingOccurrences(of: "openuu", with: "Tally", options: .caseInsensitive)
                     self.openuuInjector.releaseRemoteInput()
                     self.openuuClientConnected = false
+                    self.isMobileClientBackgrounded = false
                     self.appListPushTask?.cancel()
                     self.appListPushTask = nil
                     self.appListPushPending = false
@@ -873,7 +882,7 @@ public final class CompanionController {
                     self.openuuCaptureManager?.linkRTTMs = 0
                     self.openuuCaptureManager?.clientQuality = .default
                     self.openuuClipboard.stop()
-                    self.openuuSleepPreventer.setEnabled(false)
+                    self.openuuSleepPreventer.scheduleIdleRelease(after: 30.0)
                     self.appState?.cloudAccount.isActivelyStreamingVideo = false
                     self.openuuCaptureManager?.stopAll()
                     guard self.openuuBridge === bridge,
@@ -1192,13 +1201,22 @@ public final class CompanionController {
         openuuCaptureManager?.setHighFPSAllowed(appState?.isCloudHighFPSAllowed ?? true)
     }
 
+    public func copyDiagAITroubleshootPrompt(scenario: String, error: String) {
+        Task { @MainActor [weak self] in
+            guard let appState = self?.appState else { return }
+            _ = await appState.copyAITroubleshootPrompt(scenario: scenario, error: error)
+            self?.linkDiagnosticsCoordinator.copiedBadgeText = "已复制脱敏排障信息给 AI"
+        }
+    }
+
     public func pushHostStatusSnapshot() {
         guard openuuClientConnected, let bridge = openuuBridge else { return }
         let ext = OpenUUHostStateExt(
             allowControl: allowControl,
             hostScreenLocked: appState?.isHostScreenLocked ?? false,
             hostDisplayAsleep: appState?.isHostDisplayAsleep ?? false,
-            keepAwakeActive: appState?.isKeepAwakeActive ?? false
+            keepAwakeActive: appState?.isKeepAwakeActive ?? false,
+            wolMacAddress: cachedWolMacAddress
         )
         if let json = Self.encodeJSONString(ext) {
             _ = bridge.sendDingPinExt(kind: "watch_pins_snapshot", payloadJSON: json)
@@ -1809,7 +1827,16 @@ public final class CompanionController {
 
         case "file_drop":
             if let path = evt.local_path, !path.isEmpty {
-                enqueueOpenUUDroppedFile(windowID: evt.window_id ?? 0, fileURL: URL(fileURLWithPath: path))
+                let dropNorm: CGPoint? = if let x = evt.x, let y = evt.y, x > 0 || y > 0 {
+                    CGPoint(x: CGFloat(x), y: CGFloat(y))
+                } else {
+                    nil
+                }
+                enqueueOpenUUDroppedFile(
+                    windowID: evt.window_id ?? 0,
+                    fileURL: URL(fileURLWithPath: path),
+                    normalizedPoint: dropNorm
+                )
             }
 
         case "dingpin_ext":
@@ -1817,6 +1844,7 @@ public final class CompanionController {
 
         default:
             guard allowControl else { return }
+            openuuSleepPreventer.touchActivity()
             if let id = evt.window_id, let bundle = sharedTargets[id], bundle != lastInputBundle {
                 lastInputBundle = bundle
                 refreshAccessNotice()
@@ -2036,12 +2064,19 @@ public final class CompanionController {
                 openuuInjector.macNativeGesturesEnabled = nativeGestures
             }
 
+        case "mobile_presence":
+            if let data = payloadJSON.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let bg = obj["background"] as? Bool {
+                isMobileClientBackgrounded = bg
+            }
+
         default:
             break
         }
     }
 
-    private func enqueueOpenUUDroppedFile(windowID: UInt32, fileURL: URL) {
+    private func enqueueOpenUUDroppedFile(windowID: UInt32, fileURL: URL, normalizedPoint: CGPoint? = nil) {
         openuuPendingDroppedFiles[windowID, default: []].append(fileURL)
         openuuPendingDropTasks[windowID]?.cancel()
         openuuPendingDropTasks[windowID] = Task { @MainActor [weak self] in
@@ -2052,12 +2087,14 @@ public final class CompanionController {
             if windowID == 0 {
                 self.openuuClipboard.applyRemoteClipboardFiles(urls)
             } else {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.writeObjects(urls as [NSURL])
-                self.openuuClipboard.ignoreCurrentPasteboardChange(forFiles: urls)
-                self.openuuInjector.pasteDroppedFiles(windowID: CGWindowID(windowID), fileURLs: urls)
-                self.lastActionToast = "已将 \(urls.count) 个文件注入远控窗口"
+                _ = await self.nativeFileDrop.deliverFiles(
+                    urls,
+                    toWindowID: windowID,
+                    normalizedPoint: normalizedPoint,
+                    injector: self.openuuInjector,
+                    clipboard: self.openuuClipboard
+                )
+                self.lastActionToast = "已将 \(urls.count) 个文件直拖进远控窗口"
             }
         }
     }

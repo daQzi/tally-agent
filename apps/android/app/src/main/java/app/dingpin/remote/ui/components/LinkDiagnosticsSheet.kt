@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.dingpin.remote.core.diagnostics.AiTroubleshootPromptBuilder
 import app.dingpin.remote.core.diagnostics.DiagHealthLevel
 import app.dingpin.remote.core.diagnostics.EvaluatedLinkDiagnosis
 import app.dingpin.remote.core.diagnostics.LinkDiagReport
@@ -367,6 +368,28 @@ fun LinkDiagnosticsSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val prompt = AiTroubleshootPromptBuilder.copyToClipboard(
+                            context = context,
+                            scenario = "链路诊断（${report.linkMode} · RTT ${report.rttAvgMs}ms）",
+                            error = evaluated.heroSummary,
+                            extraStatusLines = listOf(
+                                "protocol=${report.transportProtocol}, loss=${report.lossPercent}%, jitter=${report.jitterMs}ms"
+                            )
+                        )
+                        copyText(prompt)
+                    },
+                    border = BorderStroke(1.dp, colors.border),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "复制脱敏排障信息给 AI",
+                        color = colors.ink,
+                        fontSize = 11.5.sp
+                    )
                 }
                 Spacer(Modifier.height(4.dp))
             }

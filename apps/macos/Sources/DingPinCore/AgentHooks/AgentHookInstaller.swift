@@ -58,7 +58,7 @@ public struct AgentHookInstaller: Sendable {
         case .workBuddy:
             return ["PermissionRequest", "Notification", "Stop", "StopFailure"]
         case .deepSeekHarness:
-            return ["Stop"]
+            return ["Notification", "Stop"]
         case .antigravity:
             return ["PreToolUse", "Stop"]
         case .geminiCLI:
@@ -157,9 +157,26 @@ public struct AgentHookInstaller: Sendable {
                     return .needsUpdate
                 }
             } else if kind == .deepSeekHarness {
-                let patchText = (try? String(contentsOf: dshCordisPatchURL, encoding: .utf8)) ?? ""
-                if !patchText.contains("tally-agent-hooks") || !patchText.contains(primary.path) {
-                    return .needsUpdate
+                let dshProfiles = dshHookPluginProfilePatchURLs()
+                if !dshProfiles.isEmpty {
+                    let allProfilesConfigured = dshProfiles.allSatisfy { patchURL in
+                        let patchText = (try? String(contentsOf: patchURL, encoding: .utf8)) ?? ""
+                        return patchText.contains(Self.tomlBeginMarker)
+                            && patchText.contains("@will2zhaoyc/dsh-hooks")
+                            && patchText.contains(hookBinaryPath)
+                            && patchText.contains("--event Notification")
+                            && patchText.contains("--event Stop")
+                    }
+                    let globalPatchText = (try? String(contentsOf: dshCordisPatchURL, encoding: .utf8)) ?? ""
+                    let hasLegacyGlobalBlock = globalPatchText.contains("tally-agent-hooks")
+                    if !allProfilesConfigured || hasLegacyGlobalBlock {
+                        return .needsUpdate
+                    }
+                } else {
+                    let patchText = (try? String(contentsOf: dshCordisPatchURL, encoding: .utf8)) ?? ""
+                    if !patchText.contains("tally-agent-hooks") || !patchText.contains(primary.path) || patchText.contains("# >>> tally-agent-hook >>>") {
+                        return .needsUpdate
+                    }
                 }
             }
             guard text.contains(hookBinaryPath) else {
@@ -298,12 +315,21 @@ public struct AgentHookInstaller: Sendable {
                 at: hooksURL,
                 agent: .deepSeekHarness,
                 events: [
+                    ("Notification", "permission_prompt|question|error"),
                     ("Stop", nil)
                 ],
                 includeTimeout: false,
                 useEventNamePrefix: false
             )
-            try installDeepSeekCordisPatch(at: dshCordisPatchURL, hooksFilePath: hooksURL.path)
+            let dshProfiles = dshHookPluginProfilePatchURLs()
+            if !dshProfiles.isEmpty {
+                for patchURL in dshProfiles {
+                    try installDeepSeekDshHooksPatch(at: patchURL)
+                }
+                try removeManagedTOMLBlock(at: dshCordisPatchURL)
+            } else {
+                try installDeepSeekCordisPatch(at: dshCordisPatchURL, hooksFilePath: hooksURL.path)
+            }
         case .geminiCLI:
             try installMatcherHooksJSON(
                 at: primaryConfigURL(for: .geminiCLI),
@@ -411,6 +437,9 @@ public struct AgentHookInstaller: Sendable {
             try removeManagedTOMLBlock(at: codexConfigTomlURL)
         case .deepSeekHarness:
             try removeManagedTOMLBlock(at: dshCordisPatchURL)
+            for patchURL in allDshProfilePatchURLs() {
+                try removeManagedTOMLBlock(at: patchURL)
+            }
             let hooksURL = primaryConfigURL(for: .deepSeekHarness)
             if FileManager.default.fileExists(atPath: hooksURL.path) {
                 try FileManager.default.removeItem(at: hooksURL)
@@ -445,6 +474,42 @@ public struct AgentHookInstaller: Sendable {
 
     private var dshCordisPatchURL: URL {
         homeDirectory.appendingPathComponent(".dsh", isDirectory: true).appendingPathComponent("cordis.patch.yml")
+    }
+
+    private func allDshProfilePatchURLs() -> [URL] {
+        let profilesDir = homeDirectory
+            .appendingPathComponent(".dsh", isDirectory: true)
+            .appendingPathComponent("profiles", isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: profilesDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        return entries.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { dir in
+            let isDir = (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            guard isDir else { return nil }
+            return dir.appendingPathComponent("cordis.patch.yml", isDirectory: false)
+        }
+    }
+
+    private func dshHookPluginProfilePatchURLs() -> [URL] {
+        let fm = FileManager.default
+        return allDshProfilePatchURLs().filter { patchURL in
+            let profileDir = patchURL.deletingLastPathComponent()
+            let pluginDir = profileDir
+                .appendingPathComponent("node_modules/@will2zhaoyc/dsh-hooks", isDirectory: true)
+            if fm.fileExists(atPath: pluginDir.path) {
+                return true
+            }
+            let pkgURL = profileDir.appendingPathComponent("package.json", isDirectory: false)
+            if let pkgText = try? String(contentsOf: pkgURL, encoding: .utf8),
+               pkgText.contains("@will2zhaoyc/dsh-hooks") {
+                return true
+            }
+            return false
+        }
     }
 
     public func configDirectoryURL(for kind: AgentKind) -> URL {
@@ -958,6 +1023,45 @@ public struct AgentHookInstaller: Sendable {
         }
     }
 
+    private func installDeepSeekDshHooksPatch(at url: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let existing = fm.fileExists(atPath: url.path) ? (try String(contentsOf: url, encoding: .utf8)) : ""
+        try backupIfNeeded(url)
+
+        var cleaned = stripManagedBlock(existing)
+        let notifCmd = commandString(agent: .deepSeekHarness, event: "Notification")
+            .replacingOccurrences(of: "'", with: "''")
+        let stopCmd = commandString(agent: .deepSeekHarness, event: "Stop")
+            .replacingOccurrences(of: "'", with: "''")
+        let block = """
+        \(Self.tomlBeginMarker)
+        - id: dsh-hooks
+          name: '@will2zhaoyc/dsh-hooks'
+          config:
+            enabled: true
+            hooks:
+              Notification:
+                - matcher: 'permission_prompt|question|error'
+                  hooks:
+                    - type: command
+                      command: '\(notifCmd)'
+                      timeout: 10
+                      async: true
+              Stop:
+                - matcher: '*'
+                  hooks:
+                    - type: command
+                      command: '\(stopCmd)'
+                      timeout: 10
+                      async: true
+        \(Self.tomlEndMarker)
+        """
+        let suffix = (cleaned.isEmpty || cleaned.hasSuffix("\n")) ? "" : "\n"
+        cleaned += "\(suffix)\(block)\n"
+        try cleaned.write(to: url, atomically: true, encoding: .utf8)
+    }
+
     private func installDeepSeekCordisPatch(at url: URL, hooksFilePath: String) throws {
         let fm = FileManager.default
         let existing = fm.fileExists(atPath: url.path) ? (try String(contentsOf: url, encoding: .utf8)) : ""
@@ -1055,17 +1159,26 @@ public struct AgentHookInstaller: Sendable {
         }
     }
 
+    private static let legacyBeginMarkers: Set<String> = [
+        tomlBeginMarker,
+        "# >>> tally-agent-hook >>>"
+    ]
+    private static let legacyEndMarkers: Set<String> = [
+        tomlEndMarker,
+        "# <<< tally-agent-hook <<<"
+    ]
+
     private func stripManagedBlock(_ content: String) -> String {
         let lines = content.components(separatedBy: .newlines)
         var kept: [String] = []
         var skipping = false
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed == Self.tomlBeginMarker {
+            if Self.legacyBeginMarkers.contains(trimmed) {
                 skipping = true
                 continue
             }
-            if trimmed == Self.tomlEndMarker {
+            if Self.legacyEndMarkers.contains(trimmed) {
                 skipping = false
                 continue
             }

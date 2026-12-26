@@ -52,6 +52,8 @@
     </array>
     <key>NSScreenCaptureUsageDescription</key>
     <string>Tally Agent uses Screen Recording to stream your desktop or selected window to your connected phone during remote control.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Tally Agent uses Speech Recognition only when you dictate voice replies or text input for your coding agents and remote sessions.</string>
     <key>SUFeedURL</key>
     <string>https://github.com/daQzi/tally-agent/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key>

@@ -1,10 +1,19 @@
 package app.dingpin.remote.ui.screens
 
+import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import app.dingpin.remote.core.diagnostics.AiTroubleshootPromptBuilder
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,6 +44,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
@@ -43,6 +53,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -210,6 +221,8 @@ fun MobileSettingsScreen(
     val quality by viewModel.streamQualityPreset.collectAsState()
     val autoReconnect by viewModel.autoReconnectLastMac.collectAsState()
     val offlinePushGuard by viewModel.offlinePushGuardEnabled.collectAsState()
+    val offlineWakeBoost by viewModel.offlineWakeBoostEnabled.collectAsState()
+    val alertHideDetails by viewModel.alertHideDetailsEnabled.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
     val appLanguage by viewModel.appLanguage.collectAsState()
     val updateChannel by viewModel.updateChannel.collectAsState()
@@ -227,8 +240,16 @@ fun MobileSettingsScreen(
 
     var route by rememberSaveable { mutableStateOf(SettingsRoute.ROOT) }
     var showDiagSheet by rememberSaveable { mutableStateOf(false) }
+    var showPushSelfCheckSheet by rememberSaveable { mutableStateOf(false) }
     var showOperations by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
+    var permRefreshTick by remember { mutableStateOf(0) }
+    val batchPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        permRefreshTick++
+        viewModel.showToast("权限状态已更新")
+    }
 
     BackHandler(enabled = route != SettingsRoute.ROOT) {
         route = SettingsRoute.ROOT
@@ -343,23 +364,37 @@ fun MobileSettingsScreen(
                                 title = tr("settings.group_general"),
                                 colors = colors
                             ) {
+                                val pushHealth = remember(permRefreshTick, offlinePushGuard, cloudUi.isLoggedIn) {
+                                    app.dingpin.remote.core.notify.PushDeliveryDiagnostics.inspect(
+                                        context = context,
+                                        guardServiceEnabled = offlinePushGuard,
+                                        loggedIn = cloudUi.isLoggedIn
+                                    )
+                                }
                                 SettingsToggleRow(
                                     icon = Icons.Rounded.Notifications,
                                     iconTint = colors.stateOk,
                                     title = "离线后台推送守护",
-                                    subtitle = "断开电脑连接时仍实时接收 Agent 完成与待确认提醒",
+                                    subtitle = "事件驱动长连，锁屏或断开电脑后仍实时接收 Agent 提醒",
                                     checked = offlinePushGuard,
                                     colors = colors,
-                                    onCheckedChange = { viewModel.setOfflinePushGuardEnabled(it) }
+                                    onCheckedChange = {
+                                        viewModel.setOfflinePushGuardEnabled(it)
+                                        permRefreshTick++
+                                    }
                                 )
                                 SettingsRowDivider(colors)
                                 SettingsNavigationRow(
                                     icon = Icons.Rounded.Notifications,
-                                    iconTint = colors.ink,
-                                    title = "系统通知与悬浮横幅设置",
-                                    value = "前往系统",
+                                    iconTint = if (pushHealth.readyCount == pushHealth.totalChecks) colors.stateOk else colors.stateAlert,
+                                    title = "通知与保活自检",
+                                    value = if (pushHealth.readyCount == pushHealth.totalChecks) {
+                                        "${pushHealth.readyCount}/${pushHealth.totalChecks} 就绪"
+                                    } else {
+                                        "待优化 · ${pushHealth.readyCount}/${pushHealth.totalChecks}"
+                                    },
                                     colors = colors,
-                                    onClick = { app.dingpin.remote.core.voice.AndroidVoiceInputEngine.openNotificationSettings(context) }
+                                    onClick = { showPushSelfCheckSheet = true }
                                 )
                                 val hasSavedUnlock by viewModel.hasSavedUnlockCredential.collectAsState()
                                 if (hasSavedUnlock) {
@@ -398,6 +433,53 @@ fun MobileSettingsScreen(
                                 title = tr("mobile.settings.section_advanced"),
                                 colors = colors
                             ) {
+                                val permSummary = remember(permRefreshTick) {
+                                    val notifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                                    val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                    val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                                    val keepAliveOk = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+                                    val readyCount = listOf(notifOk, micOk, camOk, keepAliveOk).count { it }
+                                    "$readyCount/4 已就绪"
+                                }
+                                SettingsNavigationRow(
+                                    icon = Icons.Rounded.Bolt,
+                                    iconTint = colors.ink,
+                                    title = "权限与后台保活",
+                                    value = permSummary,
+                                    colors = colors,
+                                    onClick = {
+                                        val missing = buildList {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                            ) add(Manifest.permission.POST_NOTIFICATIONS)
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                                add(Manifest.permission.RECORD_AUDIO)
+                                            }
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                                                add(Manifest.permission.CAMERA)
+                                            }
+                                        }
+                                        if (missing.isNotEmpty()) {
+                                            batchPermLauncher.launch(missing.toTypedArray())
+                                        } else {
+                                            runCatching {
+                                                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                            }.onFailure {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                            data = Uri.parse("package:${context.packageName}")
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            permRefreshTick++
+                                        }
+                                    }
+                                )
+                                SettingsRowDivider(colors)
                                 SettingsNavigationRow(
                                     icon = Icons.Rounded.Speed,
                                     iconTint = colors.ink,
@@ -405,6 +487,28 @@ fun MobileSettingsScreen(
                                     value = "",
                                     colors = colors,
                                     onClick = { showDiagSheet = true }
+                                )
+                                SettingsRowDivider(colors)
+                                SettingsNavigationRow(
+                                    icon = Icons.Rounded.AutoAwesome,
+                                    iconTint = colors.ink,
+                                    title = "复制排障信息给 AI",
+                                    value = "已脱敏",
+                                    colors = colors,
+                                    onClick = {
+                                        val link = viewModel.linkQuality.value
+                                        val connErr = (viewModel.connectionPhase.value as? ren.onekb.openuu.ConnectionPhase.Error)?.reason.orEmpty()
+                                        AiTroubleshootPromptBuilder.copyToClipboard(
+                                            context = context,
+                                            scenario = "Android 权限、推送或远控连接排查",
+                                            error = connErr,
+                                            extraStatusLines = listOf(
+                                                "连接状态: ${viewModel.connectionPhase.value}, link=${link.linkMode.ifBlank { "idle" }}, rttMs=${link.rttMs}",
+                                                "已保存电脑数: ${deviceBook.size}, 后台推送保活=$offlinePushGuard"
+                                            )
+                                        )
+                                        viewModel.showToast("已复制脱敏排障信息，可直接粘贴给 AI")
+                                    }
                                 )
                                 SettingsRowDivider(colors)
                                 SettingsNavigationRow(
@@ -631,6 +735,30 @@ fun MobileSettingsScreen(
                 showDiagSheet = true
             },
             onDismiss = { showOperations = false }
+        )
+    }
+
+    if (showPushSelfCheckSheet) {
+        PushDeliverySelfCheckSheet(
+            viewModel = viewModel,
+            offlinePushGuard = offlinePushGuard,
+            offlineWakeBoost = offlineWakeBoost,
+            alertHideDetails = alertHideDetails,
+            isLoggedIn = cloudUi.isLoggedIn,
+            refreshTick = permRefreshTick,
+            onRequestRefresh = { permRefreshTick++ },
+            onRequestPostNotif = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    batchPermLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                } else {
+                    app.dingpin.remote.core.voice.AndroidVoiceInputEngine.openNotificationSettings(context)
+                    permRefreshTick++
+                }
+            },
+            onDismiss = {
+                permRefreshTick++
+                showPushSelfCheckSheet = false
+            }
         )
     }
 
@@ -1073,5 +1201,286 @@ private fun SettingsCheckOptionRow(
                 modifier = Modifier.size(18.dp)
             )
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PushDeliverySelfCheckSheet(
+    viewModel: OpenUUViewModel,
+    offlinePushGuard: Boolean,
+    offlineWakeBoost: Boolean,
+    alertHideDetails: Boolean,
+    isLoggedIn: Boolean,
+    refreshTick: Int,
+    onRequestRefresh: () -> Unit,
+    onRequestPostNotif: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = LocalDingPinColors.current
+    val health = remember(refreshTick, offlinePushGuard, isLoggedIn) {
+        app.dingpin.remote.core.notify.PushDeliveryDiagnostics.inspect(
+            context = context,
+            guardServiceEnabled = offlinePushGuard,
+            loggedIn = isLoggedIn
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surface,
+        contentColor = colors.ink
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "通知与保活自检",
+                        color = colors.ink,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "已就绪 ${health.readyCount}/${health.totalChecks} 项 · ${health.oemGuide.brandName}",
+                        color = if (health.readyCount == health.totalChecks) colors.stateOk else colors.muted,
+                        fontSize = 12.5.sp
+                    )
+                }
+                TextButton(onClick = onRequestRefresh) {
+                    Text("重新检测", color = colors.azure, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Surface(
+                color = colors.canvas,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.6.dp, colors.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    PushCheckItemRow(
+                        title = "系统通知权限与总开关",
+                        subtitle = if (health.notificationsReady) {
+                            "已允许推送通知"
+                        } else {
+                            "未开启通知权限，锁屏和后台都无法弹出提醒"
+                        },
+                        passed = health.notificationsReady,
+                        actionLabel = if (health.notificationsReady) "查看" else "去开启",
+                        colors = colors,
+                        onAction = {
+                            if (!health.postPermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                onRequestPostNotif()
+                            } else {
+                                app.dingpin.remote.core.voice.AndroidVoiceInputEngine.openNotificationSettings(context)
+                                onRequestRefresh()
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = colors.border, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
+                    PushCheckItemRow(
+                        title = "高优提醒通道（横幅 / 声音）",
+                        subtitle = when {
+                            !health.alertChannelEnabled -> "「盯屏与 AI 提醒」通道已被关闭，请前往开启"
+                            !health.alertChannelHighPriority -> "当前被系统降级为静音或折叠，建议设为高优先级"
+                            else -> "高优先级横幅与声音正常"
+                        },
+                        passed = health.channelReady,
+                        actionLabel = if (health.channelReady) "设置" else "去修复",
+                        colors = colors,
+                        onAction = {
+                            app.dingpin.remote.core.notify.WatchAlertNotifier.openAlertChannelSettings(context)
+                            onRequestRefresh()
+                        }
+                    )
+                    HorizontalDivider(color = colors.border, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
+                    PushCheckItemRow(
+                        title = "忽略电池优化（后台存活）",
+                        subtitle = if (health.ignoringBatteryOptimizations) {
+                            "已加入电池白名单，降低被系统清理概率"
+                        } else {
+                            "锁屏后系统可能冻结后台网络，建议改为「无限制」"
+                        },
+                        passed = health.ignoringBatteryOptimizations,
+                        actionLabel = if (health.ignoringBatteryOptimizations) "查看" else "去设置",
+                        colors = colors,
+                        onAction = {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            }.onFailure {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                            data = Uri.parse("package:${context.packageName}")
+                                        }
+                                    )
+                                }
+                            }
+                            onRequestRefresh()
+                        }
+                    )
+                    HorizontalDivider(color = colors.border, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
+                    PushCheckItemRow(
+                        title = "离线后台长连守护",
+                        subtitle = when {
+                            !health.loggedIn -> "请先登录 Tally 云端账号以启用离线收件箱"
+                            !health.guardServiceEnabled -> "已关闭，仅在打开 App 时接收离线提醒"
+                            else -> "事件驱动低功耗待命中，Mac 离线或切后台也能收到"
+                        },
+                        passed = health.guardReady,
+                        actionLabel = if (health.guardServiceEnabled) "已开" else "开启",
+                        colors = colors,
+                        onAction = {
+                            if (!health.guardServiceEnabled) {
+                                viewModel.setOfflinePushGuardEnabled(true)
+                                onRequestRefresh()
+                            }
+                        }
+                    )
+                }
+            }
+
+            // Extra toggles: 1-hour wake boost & lock-screen privacy
+            Surface(
+                color = colors.canvas,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.6.dp, colors.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SettingsToggleRow(
+                        icon = Icons.Rounded.Bolt,
+                        iconTint = colors.azure,
+                        title = "锁屏加强接收（最长 1 小时）",
+                        subtitle = "挂重要长任务时开启，防止深度休眠延迟推送，1 小时自动恢复省电",
+                        checked = offlineWakeBoost,
+                        colors = colors,
+                        onCheckedChange = { viewModel.setOfflineWakeBoostEnabled(it) }
+                    )
+                    HorizontalDivider(color = colors.border, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
+                    SettingsToggleRow(
+                        icon = Icons.Rounded.VisibilityOff,
+                        iconTint = colors.ink,
+                        title = "锁屏通知隐藏具体内容",
+                        subtitle = "仅提示「有新的编程助手动态」，防止锁屏暴露项目或指令细节",
+                        checked = alertHideDetails,
+                        colors = colors,
+                        onCheckedChange = { viewModel.setAlertHideDetailsEnabled(it) }
+                    )
+                }
+            }
+
+            // 1-tap test notification button
+            Button(
+                onClick = { viewModel.sendTestAgentNotification() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Notifications,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("发送一条测试通知", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            // OEM-specific keep-alive instructions
+            Surface(
+                color = colors.canvas,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.6.dp, colors.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "${health.oemGuide.brandName} · 防杀后台建议",
+                        color = colors.ink,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    health.oemGuide.steps.forEachIndexed { idx, step ->
+                        Text(
+                            text = "${idx + 1}. $step",
+                            color = colors.muted,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = Uri.parse("package:${context.packageName}")
+                                    }
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("打开系统「应用信息」页面", color = colors.ink, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PushCheckItemRow(
+    title: String,
+    subtitle: String,
+    passed: Boolean,
+    actionLabel: String,
+    colors: DingPinColors,
+    onAction: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onAction)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = if (passed) Icons.Rounded.Check else Icons.Rounded.ErrorOutline,
+            contentDescription = null,
+            tint = if (passed) colors.stateOk else colors.stateAlert,
+            modifier = Modifier.size(20.dp)
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(text = title, color = colors.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(text = subtitle, color = colors.muted, fontSize = 11.5.sp, lineHeight = 16.sp)
+        }
+        Text(
+            text = actionLabel,
+            color = if (passed) colors.muted else colors.azure,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }

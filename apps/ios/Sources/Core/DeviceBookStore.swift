@@ -18,6 +18,7 @@ public struct DeviceBookEntry: Codable, Identifiable, Equatable, Sendable {
     var certFingerprint: String?
     public var endpointId: String?
     public var cloudHostId: String?
+    public var wolMacAddress: String?
 
     public var resolvedEndpointId: String {
         let ep = (endpointId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -79,7 +80,8 @@ public struct DeviceBookEntry: Codable, Identifiable, Equatable, Sendable {
         deviceCode: String = "",
         lastConnectedMs: UInt64 = 0,
         endpointId: String? = nil,
-        cloudHostId: String? = nil
+        cloudHostId: String? = nil,
+        wolMacAddress: String? = nil
     ) {
         self.id = id
         self.alias = alias
@@ -93,6 +95,7 @@ public struct DeviceBookEntry: Codable, Identifiable, Equatable, Sendable {
         self.lastConnectedMs = lastConnectedMs
         self.endpointId = endpointId
         self.cloudHostId = cloudHostId
+        self.wolMacAddress = wolMacAddress
     }
 
     @MainActor
@@ -258,6 +261,9 @@ public final class DeviceBookStore {
         }
         if merged.resolvedCloudHostId.isEmpty && !prev.resolvedCloudHostId.isEmpty {
             merged.cloudHostId = prev.resolvedCloudHostId
+        }
+        if (merged.wolMacAddress ?? "").isEmpty && !(prev.wolMacAddress ?? "").isEmpty {
+            merged.wolMacAddress = prev.wolMacAddress
         }
         if merged.tailscaleAddress.isEmpty { merged.tailscaleAddress = prev.tailscaleAddress }
         if (merged.lanAddress ?? "").isEmpty { merged.lanAddress = prev.lanAddress }

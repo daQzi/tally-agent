@@ -625,6 +625,9 @@ fun PairingScreen(viewModel: OpenUUViewModel) {
                                                 }
                                             },
                                             onCancel = viewModel::disconnect,
+                                            onWakeLan = if (!isFrozen && probe?.online == false && entry.wolMacAddress.isNotBlank()) {
+                                                { viewModel.wakeSavedDeviceOnLan(entry) }
+                                            } else null,
                                             onOptions = { editingDeviceId = entry.id }
                                         )
                                     }
@@ -920,6 +923,7 @@ private fun DeviceDeckCard(
     metal: BrushedReelTokens.Palette,
     onConnect: () -> Unit,
     onCancel: () -> Unit,
+    onWakeLan: (() -> Unit)? = null,
     onOptions: (() -> Unit)?
 ) {
     val requester = remember { BringIntoViewRequester() }
@@ -1086,6 +1090,23 @@ private fun DeviceDeckCard(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+                }
+
+                if (!online && !connecting && onWakeLan != null) {
+                    Surface(
+                        onClick = onWakeLan,
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isDark) cardColors.recessed else metal.well,
+                        border = BorderStroke(0.6.dp, if (isDark) cardColors.stageHairline else cardColors.border)
+                    ) {
+                        Text(
+                            text = "局域网唤醒",
+                            color = metal.ink,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        )
                     }
                 }
 

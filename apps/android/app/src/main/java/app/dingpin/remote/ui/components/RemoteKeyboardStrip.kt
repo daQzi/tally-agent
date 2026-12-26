@@ -74,6 +74,7 @@ fun RemoteKeyboardStrip(
     visible: Boolean,
     stickyModifiers: Int,
     composingPreview: String,
+    isSecureField: Boolean = false,
     showRefocusInput: Boolean = false,
     onRefocusInput: () -> Unit = {},
     onToggleStickyModifier: (Int) -> Unit,
@@ -154,7 +155,25 @@ fun RemoteKeyboardStrip(
                 .fillMaxWidth()
                 .background(colors.surface)
         ) {
-            if (voiceState.errorMessage != null || voiceState.suggestKeyboardMicFallback) {
+            if (isSecureField) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.recessed)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "密码框安全输入 · 已自动关闭输入法联想与听写",
+                        color = colors.muted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (!isSecureField && (voiceState.errorMessage != null || voiceState.suggestKeyboardMicFallback)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -189,7 +208,7 @@ fun RemoteKeyboardStrip(
                 }
             }
 
-            if (showVoiceBar) {
+            if (showVoiceBar && !isSecureField) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

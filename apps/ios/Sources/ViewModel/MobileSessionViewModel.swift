@@ -81,6 +81,8 @@ public final class MobileSessionViewModel {
     // Cloud Account & Agent Companion State
     public let cloudAccount = CloudAccountStore()
     public var agentHookSessions: [MobileAgentHookSession] = []
+    public var alertHideDetails: Bool = UserDefaults.standard.bool(forKey: "tally.ios.alert_hide_details")
+    @ObservationIgnored private var foregroundInboxPollTask: Task<Void, Never>?
 
     // Privacy & Adapt State
     public var privacyCurtainEnabled: Bool = false
@@ -464,6 +466,10 @@ public final class MobileSessionViewModel {
                 await self?.syncOfflineInboxAlerts()
             }
         }
+        if connectionPhase.isConnected {
+            sendMobilePresence(background: false)
+        }
+        updateForegroundInboxPolling()
         if let target = pendingWatchTarget, !connectionPhase.isConnected && !connectionPhase.isConnecting {
             openWatchNotification(target)
         }
@@ -493,6 +499,11 @@ public final class MobileSessionViewModel {
 
     public func handleSceneDidEnterBackground() {
         sceneIsForeground = false
+        foregroundInboxPollTask?.cancel()
+        foregroundInboxPollTask = nil
+        if connectionPhase.isConnected {
+            sendMobilePresence(background: true)
+        }
         finishNearbyDiscovery()
         guard route == .remote && connectionPhase.isConnected else { return }
         cancelBackgroundReleaseTask()
@@ -1204,6 +1215,7 @@ public final class MobileSessionViewModel {
         pausedRemoteTargetForBackground = nil
         cancelBackgroundReleaseTask()
         endConnection(retrying: false)
+        updateForegroundInboxPolling()
     }
 
     private func endConnection(retrying: Bool) {
@@ -1492,8 +1504,87 @@ public final class MobileSessionViewModel {
         }
     }
 
+    public func setAlertHideDetails(_ enabled: Bool) {
+        alertHideDetails = enabled
+        UserDefaults.standard.set(enabled, forKey: "tally.ios.alert_hide_details")
+    }
+
+    public func sendTestAgentNotification() {
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { [weak self] settings in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch settings.authorizationStatus {
+                case .authorized, .provisional, .ephemeral:
+                    self.postAgentSystemNotification(
+                        identifier: "tally-test-\(Int(Date().timeIntervalSince1970))",
+                        title: "Tally Agent · 推送测试",
+                        subtitle: "通知通道正常，锁屏与前台提醒已就绪",
+                        body: "当 Mac 上的编程助手完成任务或等待确认时，你会在这里收到提醒。",
+                        sessionID: nil
+                    )
+                    self.showToast("测试通知已发送，请留意顶部横幅")
+                case .notDetermined:
+                    center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            if granted {
+                                self.sendTestAgentNotification()
+                            } else {
+                                self.showToast("未授予通知权限，请前往系统设置开启")
+                            }
+                        }
+                    }
+                default:
+                    self.showToast("系统通知已关闭，请先在系统设置中开启")
+                }
+            }
+        }
+    }
+
+    private func sendMobilePresence(background: Bool) {
+        guard connectionPhase.isConnected else { return }
+        sendExt("mobile_presence", payload: ["background": background])
+    }
+
+    private func updateForegroundInboxPolling() {
+        let shouldPoll = sceneIsForeground &&
+            cloudAccount.isCloudEnabled &&
+            cloudAccount.isLoggedIn &&
+            !connectionPhase.isConnected
+        guard shouldPoll else {
+            foregroundInboxPollTask?.cancel()
+            foregroundInboxPollTask = nil
+            return
+        }
+        if foregroundInboxPollTask != nil { return }
+        foregroundInboxPollTask = Task { @MainActor [weak self] in
+            var cursorMs = Int64(Date().timeIntervalSince1970 * 1000) - 60_000
+            while let self, !Task.isCancelled, self.sceneIsForeground,
+                  self.cloudAccount.isLoggedIn, !self.connectionPhase.isConnected {
+                let items = await self.cloudAccount.fetchOfflineInboxAlerts(
+                    sinceMs: cursorMs,
+                    waitSeconds: 20
+                )
+                guard !Task.isCancelled else { break }
+                if !items.isEmpty {
+                    let maxTs = items.compactMap(\.occurred_at_ms).max() ?? cursorMs
+                    if maxTs > cursorMs { cursorMs = maxTs }
+                    await self.deliverOfflineInboxAlerts(items)
+                } else {
+                    try? await Task.sleep(for: .milliseconds(400))
+                }
+            }
+            self?.foregroundInboxPollTask = nil
+        }
+    }
+
     public func syncOfflineInboxAlerts() async {
         let items = await cloudAccount.fetchOfflineInboxAlerts()
+        await deliverOfflineInboxAlerts(items)
+    }
+
+    private func deliverOfflineInboxAlerts(_ items: [CloudAccountStore.CloudInboxAlertItem]) async {
         guard !items.isEmpty else { return }
         var ackIDs: [String] = []
         for item in items {
@@ -1506,9 +1597,46 @@ public final class MobileSessionViewModel {
             let ctx = (item.project_name?.isEmpty == false ? item.project_name! : (item.host_name ?? ""))
             let title = ctx.isEmpty || ctx == agent ? agent : "\(agent) · \(ctx)"
             let subtitle = (item.title?.isEmpty == false ? item.title! : "有新的编程助手提醒")
-            showToast("\(title)：\(subtitle)")
+            let body = (item.body?.isEmpty == false ? item.body! : subtitle)
+            postAgentSystemNotification(
+                identifier: "inbox-\(item.id)",
+                title: title,
+                subtitle: subtitle,
+                body: body,
+                sessionID: item.session_id
+            )
+            if alertHideDetails {
+                showToast("Tally Agent：有新的编程助手动态")
+            } else {
+                showToast("\(title)：\(subtitle)")
+            }
         }
         await cloudAccount.ackOfflineInboxAlerts(ackIDs)
+    }
+
+    private func postAgentSystemNotification(
+        identifier: String,
+        title: String,
+        subtitle: String,
+        body: String,
+        sessionID: String?
+    ) {
+        let content = UNMutableNotificationContent()
+        if alertHideDetails {
+            content.title = "Tally Agent"
+            content.subtitle = "有新的编程助手动态"
+            content.body = "已隐藏详细内容，请打开 Tally 查看"
+        } else {
+            content.title = title
+            content.subtitle = subtitle
+            content.body = body
+        }
+        content.sound = .default
+        if let sessionID, !sessionID.isEmpty {
+            content.userInfo = ["agentSessionID": sessionID]
+        }
+        let req = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
     }
 
     public func openAgentSessionRemote(_ session: MobileAgentHookSession) {
@@ -1573,6 +1701,8 @@ public final class MobileSessionViewModel {
             }
         }
         cloudAccount.onSessionCleared = { [weak self] in
+            self?.foregroundInboxPollTask?.cancel()
+            self?.foregroundInboxPollTask = nil
             _ = self?.bridge?.setRuntimeRelayAuth(nil, clearAll: true)
         }
         cloudAccount.onRelayTokenUpdated = { [weak self] token in
@@ -1746,6 +1876,136 @@ public final class MobileSessionViewModel {
             BiometricHostVault.clearPassword(for: key)
         }
         hasSavedUnlockCredential = false
+    }
+
+    private func persistLearnedWolMacAddress(_ rawMac: String) {
+        guard let normalized = Self.normalizeWolMAC(rawMac) else { return }
+        let lastID = bookStore.lastDeviceID
+        guard let idx = savedDevices.firstIndex(where: {
+            (!lastID.isEmpty && ($0.id == lastID || $0.remoteDeviceId == lastID || $0.deviceCode == lastID || $0.resolvedEndpointId == lastID))
+        }) else { return }
+        if savedDevices[idx].wolMacAddress?.caseInsensitiveCompare(normalized) == .orderedSame { return }
+        var updated = savedDevices[idx]
+        updated.wolMacAddress = normalized
+        savedDevices = bookStore.upsert(updated)
+    }
+
+    public func copyAITroubleshootPrompt(scenario: String, error: String = "") {
+        let phaseError: String = {
+            if case .error(let msg) = connectionPhase { return msg }
+            return ""
+        }()
+        let rawError = error.isEmpty ? phaseError : error
+        let redactPatterns: [(String, String)] = [
+            (#"(?i)\b(Bearer\s+)[A-Za-z0-9._\-+/=]{8,}"#, "$1<redacted>"),
+            (#"(?i)\b((?:access_|refresh_|relay_|auth_|session_)?token\s*[=:]\s*)[^\s&'"`,;)\]]+"#, "$1<redacted>"),
+            (#"(?i)\b((?:password|passwd|pwd|pin|secret|apikey|api_key)\s*[=:]\s*)[^\s&'"`,;)\]]+"#, "$1<redacted>"),
+            (#"(?i)(Authorization\s*:\s*)[^\r\n]+"#, "$1<redacted>")
+        ]
+        func redact(_ text: String) -> String {
+            var out = text
+            for (pat, rep) in redactPatterns {
+                if let rx = try? NSRegularExpression(pattern: pat) {
+                    let r = NSRange(out.startIndex..<out.endIndex, in: out)
+                    out = rx.stringByReplacingMatches(in: out, options: [], range: r, withTemplate: rep)
+                }
+            }
+            return out
+        }
+        let sysVer = UIDevice.current.systemVersion
+        let model = UIDevice.current.model
+        var lines = [
+            "请帮我排查 Tally Agent (iOS) 遇到的以下问题（已自动脱敏）：",
+            "平台: iOS \(sysVer) (\(model))",
+            "版本: Tally Agent v\(AppUpdateService.currentVersion)",
+            "场景: \(redact(scenario))"
+        ]
+        let cleanErr = redact(rawError.trimmingCharacters(in: .whitespacesAndNewlines))
+        if !cleanErr.isEmpty {
+            lines.append("现象/错误: \(cleanErr)")
+        }
+        lines.append("运行状态:")
+        lines.append("- 连接状态: \(connectionPhase), link=\(linkQuality.linkMode.isEmpty ? "idle" : linkQuality.linkMode), rttMs=\(linkQuality.rttMs)")
+        lines.append("- 已保存电脑数: \(savedDevices.count), hostScreenLocked=\(hostScreenLocked)")
+        lines.append("参考文档: https://github.com/daQzi/tally-agent#readme")
+        UIPasteboard.general.string = lines.joined(separator: "\n")
+        showToast("已复制脱敏排障信息，可直接粘贴给 AI")
+    }
+
+    public func wakeSavedDeviceOnLan(_ entry: DeviceBookEntry) {
+        guard let mac = Self.normalizeWolMAC(entry.wolMacAddress ?? "") else {
+            showToast("请先连上该电脑一次以自动记录网卡地址")
+            return
+        }
+        let lanAddr = entry.lanAddress ?? ""
+        Task.detached(priority: .userInitiated) {
+            let sent = Self.sendWolMagicPacket(macAddress: mac, lanAddress: lanAddr)
+            await MainActor.run { [weak self] in
+                if sent {
+                    self?.showToast("已发送局域网唤醒包（WoL），等待电脑唤醒…")
+                } else {
+                    self?.showToast("发送局域网唤醒包失败，请确认与电脑在同一 Wi-Fi")
+                }
+            }
+            if sent {
+                try? await Task.sleep(for: .milliseconds(3200))
+                await MainActor.run { [weak self] in
+                    self?.probeSavedDevicesOnline()
+                }
+            }
+        }
+    }
+
+    nonisolated private static func normalizeWolMAC(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(whereSeparator: { $0 == ":" || $0 == "-" })
+        guard parts.count == 6 else { return nil }
+        let bytes = parts.compactMap { $0.count == 2 ? UInt8($0, radix: 16) : nil }
+        guard bytes.count == 6,
+              !bytes.allSatisfy({ $0 == 0x00 }),
+              !bytes.allSatisfy({ $0 == 0xFF }) else { return nil }
+        return bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
+    }
+
+    nonisolated private static func sendWolMagicPacket(macAddress: String, lanAddress: String, port: UInt16 = 9) -> Bool {
+        let octets = macAddress.split(separator: ":").compactMap { UInt8($0, radix: 16) }
+        guard octets.count == 6 else { return false }
+        var packet = Data(capacity: 102)
+        packet.append(contentsOf: repeatElement(UInt8(0xFF), count: 6))
+        for _ in 0..<16 { packet.append(contentsOf: octets) }
+
+        var targets = ["255.255.255.255"]
+        let host = lanAddress.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":").first.map(String.init) ?? ""
+        let ipParts = host.split(separator: ".").compactMap { UInt8($0) }
+        if ipParts.count == 4 {
+            targets.append("\(ipParts[0]).\(ipParts[1]).\(ipParts[2]).255")
+        }
+
+        let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var broadcastFlag: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &broadcastFlag, socklen_t(MemoryLayout<Int32>.size))
+
+        var sentAny = false
+        for target in targets {
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = port.bigEndian
+            guard inet_pton(AF_INET, target, &addr.sin_addr) == 1 else { continue }
+            let sent = packet.withUnsafeBytes { raw -> ssize_t in
+                guard let base = raw.baseAddress else { return -1 }
+                return withUnsafePointer(to: &addr) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        Darwin.sendto(fd, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+            }
+            if sent == packet.count { sentAny = true }
+        }
+        return sentAny
     }
 
     public func unlockHostWithPassword(_ password: String, saveForBiometric: Bool = false) {
@@ -2646,6 +2906,8 @@ public final class MobileSessionViewModel {
             connectionProgress = nil
             relayProPrompt = nil
             connectionPhase = .connected(resolvedAlias)
+            updateForegroundInboxPolling()
+            sendMobilePresence(background: !sceneIsForeground)
             sendCurrentStreamQuality()
             finishNearbyDiscovery()
             Logger(subsystem: "app.dingpin.remote", category: "video").info("Transport connected")
@@ -3351,6 +3613,9 @@ public final class MobileSessionViewModel {
                 otherUnread[bookStore.lastDeviceID] = nil
                 hostScreenLocked = snap.hostScreenLocked
                 refreshSavedUnlockCredential()
+                if let learnedMac = snap.wolMacAddress, !learnedMac.isEmpty {
+                    persistLearnedWolMacAddress(learnedMac)
+                }
                 if let visit = pendingVisit, !validVisit(visit, pin: visit.pin, window: visit.window) { pendingVisit = nil }
                 keepAwakeActive = snap.keepAwakeActive
                 resolveWatchNotification()

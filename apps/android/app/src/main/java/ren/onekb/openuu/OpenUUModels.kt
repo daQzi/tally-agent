@@ -774,7 +774,8 @@ data class DeviceBookEntry(
     val lanAddress: String = "",
     val certFingerprint: String = "",
     val endpointId: String = "",
-    val cloudHostId: String = ""
+    val cloudHostId: String = "",
+    val wolMacAddress: String = ""
 ) {
     val connectionTarget: String get() = if (connectionMode == ConnectionMode.TAILSCALE) tailscaleAddress else target
     val peerHint: String get() = remoteDeviceId.ifBlank { endpointId }.ifBlank { deviceCode }
@@ -840,6 +841,7 @@ data class DeviceBookEntry(
         put("certFingerprint", certFingerprint)
         put("endpointId", endpointId)
         put("cloudHostId", cloudHostId)
+        put("wolMacAddress", wolMacAddress)
     }
 
     companion object {
@@ -861,7 +863,8 @@ data class DeviceBookEntry(
             lanAddress = obj.optString("lanAddress"),
             certFingerprint = obj.optString("certFingerprint"),
             endpointId = obj.optString("endpointId", ""),
-            cloudHostId = obj.optString("cloudHostId", "")
+            cloudHostId = obj.optString("cloudHostId", ""),
+            wolMacAddress = obj.optString("wolMacAddress", "")
         )
     }
 }

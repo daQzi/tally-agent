@@ -175,6 +175,43 @@ struct SettingsRootView: View {
                     .padding(.vertical, 8)
                 }
                 SettingsRowDivider(palette: palette)
+                toggleRow(
+                    symbol: "lock.open.desktopcomputer",
+                    title: "锁屏远程解锁服务",
+                    isOn: Binding(
+                        get: { appState.unlockDaemonStatus.isRegistered },
+                        set: { appState.setUnlockDaemonEnabled($0) }
+                    )
+                )
+                .disabled(appState.unlockDaemonStatus == .notInApplications)
+                if appState.unlockDaemonStatus == .requiresApproval || appState.unlockDaemonStatus == .notInApplications || appState.unlockDaemonError != nil {
+                    SettingsRowDivider(palette: palette)
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(appState.unlockDaemonStatus == .requiresApproval ? .orange : palette.homeMuted)
+                        Text(
+                            appState.unlockDaemonError ?? (
+                                appState.unlockDaemonStatus == .requiresApproval
+                                    ? "请在「系统设置 → 通用 → 登录项与扩展」中批准 Tally 后台解锁服务"
+                                    : "将 Tally Agent.app 拖入「应用程序 (/Applications)」文件夹后即可启用锁屏解锁"
+                            )
+                        )
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.homeMuted)
+                        .lineLimit(2)
+                        Spacer(minLength: 4)
+                        if appState.unlockDaemonStatus == .requiresApproval {
+                            Button("打开登录项设置") {
+                                appState.openLoginItemsSettings()
+                            }
+                            .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                }
+                SettingsRowDivider(palette: palette)
                 HStack(spacing: 9) {
                     Image(systemName: "circle.lefthalf.filled")
                         .font(.system(size: 12, weight: .medium))
@@ -470,6 +507,9 @@ private struct GeneralSettingsView: View {
         accessibilityTrusted: false,
         postEventPreflight: false
     )
+    @State private var notifState: SimplePermissionState = .notDetermined
+    @State private var speechState: SimplePermissionState = .notDetermined
+    @State private var copiedAIDiag = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -546,6 +586,77 @@ private struct GeneralSettingsView: View {
                 permissionStatusRow("辅助功能（手机远控操控与跳回窗口）", granted: passthroughStatus.isFullyVerified) {
                     appState.presentPermissionGuide(for: .accessibility)
                 }
+                SettingsRowDivider(palette: palette)
+                permissionStatusRow("系统通知（Agent 待确认/完成提醒）", granted: notifState == .authorized) {
+                    Task { @MainActor in
+                        _ = await appState.requestNotificationPermission()
+                        notifState = await appState.notificationPermissionState()
+                    }
+                }
+                SettingsRowDivider(palette: palette)
+                permissionStatusRow("语音识别（远控与回复语音转文字）", granted: speechState == .authorized) {
+                    Task { @MainActor in
+                        _ = await appState.requestSpeechRecognitionPermission()
+                        speechState = appState.speechRecognitionPermissionState()
+                    }
+                }
+                SettingsRowDivider(palette: palette)
+                HStack {
+                    Image(systemName: appState.unlockDaemonStatus == .enabled ? "checkmark.circle.fill" : "lock.open.desktopcomputer")
+                        .foregroundStyle(appState.unlockDaemonStatus == .enabled ? Color.green : palette.homeMuted)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("锁屏远程解锁服务（突破系统锁屏安全输入）")
+                            .font(.system(size: 12.5))
+                        if appState.unlockDaemonStatus == .notInApplications {
+                            Text("需先将 Tally Agent.app 放入 /Applications 目录")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(palette.homeMuted)
+                        } else if appState.unlockDaemonStatus == .requiresApproval {
+                            Text("已在系统注册，请在「登录项与扩展」中批准")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    Spacer()
+                    if appState.unlockDaemonStatus == .requiresApproval {
+                        Button("去批准") { appState.openLoginItemsSettings() }
+                            .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+                    } else {
+                        Toggle("", isOn: Binding(
+                            get: { appState.unlockDaemonStatus.isRegistered },
+                            set: { appState.setUnlockDaemonEnabled($0) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(palette.homeSwitchAccent)
+                        .disabled(appState.unlockDaemonStatus == .notInApplications)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8.5)
+                SettingsRowDivider(palette: palette)
+                HStack {
+                    Button("打开全量权限清单") {
+                        appState.showStartupCorePermissionGuideIfNeeded(force: true)
+                    }
+                    .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+                    Spacer()
+                    Button(copiedAIDiag ? "已复制脱敏排障信息" : "复制排障信息给 AI") {
+                        Task { @MainActor in
+                            _ = await appState.copyAITroubleshootPrompt(
+                                scenario: "macOS 权限、解锁服务或连接异常",
+                                error: appState.unlockDaemonError ?? ""
+                            )
+                            copiedAIDiag = true
+                            try? await Task.sleep(for: .seconds(2.2))
+                            copiedAIDiag = false
+                        }
+                    }
+                    .buttonStyle(DingPinButtonStyle(.subtle, size: .compact, palette: palette))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8.5)
 
                 ForEach(HotkeyAction.agentShortcutCases) { action in
                     SettingsRowDivider(palette: palette)
@@ -609,6 +720,11 @@ private struct GeneralSettingsView: View {
     private func refreshPermissionStates() {
         hasScreenPermission = appState.hasScreenRecordingPermission()
         passthroughStatus = appState.passthroughPermissionStatus()
+        speechState = appState.speechRecognitionPermissionState()
+        appState.refreshLaunchAtLoginStatus()
+        Task { @MainActor in
+            notifState = await appState.notificationPermissionState()
+        }
     }
 
     private func beginRecording(_ action: HotkeyAction) {

@@ -86,6 +86,7 @@ public final class PowerManager {
     nonisolated(unsafe) private var tokens: [NSObjectProtocol] = []
     nonisolated(unsafe) private var distributedTokens: [NSObjectProtocol] = []
     private let assertionBox = AssertionBox()
+    private var lastWakeDeclaredAt: CFAbsoluteTime = 0
 
     public private(set) var isKeepAwakeActive: Bool = false
     public private(set) var isScreenLocked: Bool = false
@@ -238,7 +239,11 @@ public final class PowerManager {
         }
     }
 
-    public func wakeDisplayIfNeeded() {
+    public func wakeDisplayIfNeeded(minInterval: TimeInterval = 1.0) {
+        let now = CFAbsoluteTimeGetCurrent()
+        if minInterval > 0 && (now - lastWakeDeclaredAt) < minInterval {
+            return
+        }
         var activityID: IOPMAssertionID = 0
         let status = IOPMAssertionDeclareUserActivity(
             "Tally Remote Wake" as CFString,
@@ -246,6 +251,7 @@ public final class PowerManager {
             &activityID
         )
         if status == kIOReturnSuccess {
+            lastWakeDeclaredAt = now
             DiagnosticLogger.power.info("Declared user activity to wake display cleanly")
             if activityID != 0 {
                 Task.detached {

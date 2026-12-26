@@ -126,6 +126,7 @@ class DeviceBookRepository(filesDir: File) {
             tailscaleAddress = next.tailscaleAddress.ifBlank { prev.tailscaleAddress },
             lanAddress = next.lanAddress.ifBlank { prev.lanAddress },
             certFingerprint = next.certFingerprint.ifBlank { prev.certFingerprint },
+            wolMacAddress = next.wolMacAddress.ifBlank { prev.wolMacAddress },
             dingPinAvailable = prev.dingPinAvailable || next.dingPinAvailable,
             lastConnectedMs = maxOf(prev.lastConnectedMs, next.lastConnectedMs)
         )

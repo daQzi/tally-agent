@@ -14,6 +14,8 @@ public final class AppState {
     public var isStealthEnabled: Bool = false
     public var launchAtLogin: Bool = false
     public var loginItemStatus: LoginItemStatus = .disabled
+    public var unlockDaemonStatus: PrivilegedUnlockDaemonStatus = .disabled
+    public var unlockDaemonError: String?
     public var languageRevision: Int = 0
     public var isDockVisible: Bool = false
     public var updateCheckOutcome: UpdateCheckOutcome?
@@ -89,6 +91,7 @@ public final class AppState {
         self.hotkeyBindings = HotkeySpec.deserializeBindings(loaded.hotkeyBindings)
         self.loginItemStatus = loginItemManager.status
         self.launchAtLogin = loginItemManager.isEnabled
+        self.unlockDaemonStatus = PrivilegedUnlockService.shared.status
     }
 
     public func bootstrapIfNeeded(launchArguments: [String] = CommandLine.arguments) {
@@ -353,10 +356,30 @@ public final class AppState {
     public func refreshLaunchAtLoginStatus() {
         loginItemStatus = loginItemManager.status
         launchAtLogin = loginItemManager.isEnabled
+        unlockDaemonStatus = PrivilegedUnlockService.shared.status
+    }
+
+    public func refreshUnlockDaemonStatus() {
+        unlockDaemonStatus = PrivilegedUnlockService.shared.status
     }
 
     public func openLoginItemsSettings() {
         loginItemManager.openLoginItemsSettings()
+    }
+
+    public func setUnlockDaemonEnabled(_ enabled: Bool) {
+        unlockDaemonError = nil
+        do {
+            let next = try PrivilegedUnlockService.shared.setEnabled(enabled)
+            unlockDaemonStatus = next
+            if next == .requiresApproval {
+                PrivilegedUnlockService.shared.openLoginItemsSettings()
+            }
+        } catch {
+            unlockDaemonStatus = PrivilegedUnlockService.shared.status
+            unlockDaemonError = error.localizedDescription
+            DiagnosticLogger.app.warning("Unlock daemon toggle failed: \(error.localizedDescription)")
+        }
     }
 
     public func setAutoStartRemoteHost(_ enabled: Bool) {
@@ -368,6 +391,9 @@ public final class AppState {
         do {
             try loginItemManager.setEnabled(enabled)
             refreshLaunchAtLoginStatus()
+            if loginItemStatus == .requiresApproval {
+                loginItemManager.openLoginItemsSettings()
+            }
         } catch {
             refreshLaunchAtLoginStatus()
             DiagnosticLogger.app.warning("Launch at login update failed: \(error.localizedDescription)")
@@ -475,6 +501,74 @@ public final class AppState {
         }
     }
 
+    public func requestAllPromptablePermissions() async {
+        await permissionManager.requestAllPromptablePermissions()
+    }
+
+    public func notificationPermissionState() async -> SimplePermissionState {
+        await permissionManager.notificationPermissionState()
+    }
+
+    public func speechRecognitionPermissionState() -> SimplePermissionState {
+        permissionManager.speechRecognitionPermissionState()
+    }
+
+    @discardableResult
+    public func requestNotificationPermission() async -> Bool {
+        await permissionManager.requestNotificationAccess()
+    }
+
+    @discardableResult
+    public func requestSpeechRecognitionPermission() async -> Bool {
+        await permissionManager.requestSpeechRecognitionAccess()
+    }
+
+    public func triggerLocalNetworkPermission() {
+        permissionManager.triggerLocalNetworkPromptIfNeeded()
+    }
+
+    @discardableResult
+    public func copyAITroubleshootPrompt(scenario: String, error: String = "") async -> String {
+        refreshLaunchAtLoginStatus()
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        #if arch(arm64)
+        let arch = "arm64"
+        #else
+        let arch = "x86_64"
+        #endif
+        let shortVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "unknown"
+        let buildVer = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "0"
+        let screenOK = permissionManager.hasScreenRecordingAccess()
+        let ax = permissionManager.passthroughPermissionStatus()
+        let notifState = await permissionManager.notificationPermissionState()
+        let speechState = permissionManager.speechRecognitionPermissionState()
+        let inApps = PrivilegedUnlockService.shared.isInstalledInApplications
+        let daemonReachable = await Task.detached(priority: .utility) {
+            PrivilegedUnlockService.shared.isSocketReachable
+        }.value
+
+        var statusLines: [String] = [
+            "屏幕录制: \(screenOK ? "已授权" : "未授权")",
+            "辅助功能: trusted=\(ax.accessibilityTrusted), postEvent=\(ax.postEventPreflight)",
+            "系统通知: \(notifState.rawValue), 语音识别: \(speechState.rawValue)",
+            "开机自启: \(loginItemStatus), 锁屏解锁服务: \(unlockDaemonStatus.rawValue) (socket=\(daemonReachable), inApplications=\(inApps))"
+        ]
+        if let comp = companionController {
+            statusLines.append("远控服务: running=\(comp.isRunning), connected=\(comp.openuuClientConnected), link=\(comp.openuuLinkMode.isEmpty ? "idle" : comp.openuuLinkMode), rttMs=\(comp.openuuLinkRTTMs)")
+        }
+        let snapshot = DiagnosticPromptBuilder.Snapshot(
+            platform: "macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion) (\(arch))",
+            appVersion: "Tally Agent \(shortVer) (\(buildVer))",
+            scenario: scenario,
+            error: error,
+            statusLines: statusLines
+        )
+        let prompt = DiagnosticPromptBuilder.buildPrompt(snapshot, chinese: true)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(prompt, forType: .string)
+        return prompt
+    }
+
     public func presentPermissionGuide(
         for scenario: PermissionGuideScenario,
         onContinue: (() -> Void)? = nil
@@ -484,6 +578,7 @@ public final class AppState {
         permissionGuideWindow.show(
             scenario: scenario,
             permissionManager: permissionManager,
+            appState: self,
             onContinue: { [weak self] in
                 self?.markInitialAgentSetupCompletedIfNeeded(requireIntroPlayed: false)
                 onContinue?()

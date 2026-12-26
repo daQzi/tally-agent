@@ -22,12 +22,25 @@ public enum RemoteTextInput {
                                   valueSettable: Bool, supportsSelection: Bool) -> Bool {
         guard enabled != false, editable != false else { return false }
         switch role {
-        case "AXComboBox", "AXSearchField": return true
+        case "AXComboBox", "AXSearchField", "AXSecureTextField": return true
         case "AXTextArea", "AXTextField": return editable == true || valueSettable
         case "AXGroup", "AXGenericElement", "AXUnknown":
             return editable == true || (valueSettable && supportsSelection)
         default: return false
         }
+    }
+
+    /// Identifies password / secure text inputs so mobile clients disable autocorrect,
+    /// predictive learning, and accidental voice dictation.
+    public static func isSecureField(
+        role: String,
+        subrole: String?,
+        secureEventInputActive: Bool = false
+    ) -> Bool {
+        if role == "AXSecureTextField" || subrole == "AXSecureTextField" {
+            return true
+        }
+        return secureEventInputActive
     }
 
     /// Restrict the I-beam fallback to the composer of a chat client with opaque controls.

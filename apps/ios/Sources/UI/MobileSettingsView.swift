@@ -95,8 +95,50 @@ public struct MobileSettingsView: View {
                                     }
                                 }
 
-                                // Group 2: General
+                                // Group 2: General & Notifications
                                 PrecisionSettingsGroup(title: l10n.t("settings.group_general", default: "通用"), palette: palette) {
+                                    Toggle(
+                                        isOn: Binding(
+                                            get: { viewModel.alertHideDetails },
+                                            set: { viewModel.setAlertHideDetails($0) }
+                                        )
+                                    ) {
+                                        settingsIconLabel("eye.slash", "锁屏通知隐藏具体内容", palette: palette)
+                                    }
+                                    .tint(palette.stateOk)
+
+                                    Divider().overlay(palette.border)
+
+                                    Button {
+                                        viewModel.sendTestAgentNotification()
+                                    } label: {
+                                        settingsNavRow(
+                                            icon: "bell.badge",
+                                            title: "发送一条测试通知",
+                                            value: "即时验证",
+                                            palette: palette
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Divider().overlay(palette.border)
+
+                                    Button {
+                                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                                            UIApplication.shared.open(url)
+                                        }
+                                    } label: {
+                                        settingsNavRow(
+                                            icon: "bell",
+                                            title: "系统通知与横幅设置",
+                                            value: "前往系统",
+                                            palette: palette
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Divider().overlay(palette.border)
+
                                     NavigationLink {
                                         AppearanceModePickerSubView(viewModel: viewModel, palette: palette)
                                     } label: {
@@ -131,6 +173,20 @@ public struct MobileSettingsView: View {
                                             icon: "speedometer",
                                             title: l10n.t("tab.link_diagnostics"),
                                             value: "",
+                                            palette: palette
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Divider().overlay(palette.border)
+
+                                    Button {
+                                        viewModel.copyAITroubleshootPrompt(scenario: "iOS 远控或推送异常排查")
+                                    } label: {
+                                        settingsNavRow(
+                                            icon: "sparkles",
+                                            title: "复制排障信息给 AI",
+                                            value: "已脱敏",
                                             palette: palette
                                         )
                                     }

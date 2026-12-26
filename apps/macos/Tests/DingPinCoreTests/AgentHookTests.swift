@@ -1262,4 +1262,92 @@ struct AgentHookTests {
         ))
         #expect(!(String(data: hiddenWecomReq.body, encoding: .utf8) ?? "").contains("尾部标记_END"))
     }
+
+    @Test("DeepSeek Harness installer writes @will2zhaoyc/dsh-hooks profile patch and strips legacy duplicate blocks")
+    func deepSeekHarnessDshHooksProfileInstall() throws {
+        let fm = FileManager.default
+        let tempHome = fm.temporaryDirectory.appendingPathComponent("tally-dsh-hooks-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempHome, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempHome) }
+
+        let dshDir = tempHome.appendingPathComponent(".dsh", isDirectory: true)
+        let desktopDir = dshDir.appendingPathComponent("profiles/desktop", isDirectory: true)
+        let pluginDir = desktopDir.appendingPathComponent("node_modules/@will2zhaoyc/dsh-hooks", isDirectory: true)
+        try fm.createDirectory(at: pluginDir, withIntermediateDirectories: true)
+
+        let globalPatchURL = dshDir.appendingPathComponent("cordis.patch.yml")
+        try """
+        # >>> orca-managed-dsh-hooks >>>
+        - insert:
+            - id: orca-agent-hooks
+              name: '@deepseek-ai/dsh-hooks-claude-code'
+        # <<< orca-managed-dsh-hooks <<<
+        # >>> tally-agent-hook >>>
+        - insert:
+            - id: tally-agent-hooks
+              name: '@deepseek-ai/dsh-hooks-claude-code'
+              config:
+                configPath: '/old/dead/path.json'
+        # <<< tally-agent-hook <<<
+        """.write(to: globalPatchURL, atomically: true, encoding: .utf8)
+
+        let desktopPatchURL = desktopDir.appendingPathComponent("cordis.patch.yml")
+        try """
+        - id: agent-default-model
+          config:
+            model: "demo"
+        """.write(to: desktopPatchURL, atomically: true, encoding: .utf8)
+
+        let installer = AgentHookInstaller(
+            homeDirectory: tempHome,
+            hookBinaryPath: "/Applications/Tally Agent.app/Contents/MacOS/tally-hook",
+            executableExists: { _ in false }
+        )
+
+        #expect(installer.detectStatus(for: .deepSeekHarness) == .available)
+        try installer.install(.deepSeekHarness)
+        #expect(installer.detectStatus(for: .deepSeekHarness) == .installed)
+
+        let desktopText = try String(contentsOf: desktopPatchURL, encoding: .utf8)
+        #expect(desktopText.contains("agent-default-model"))
+        #expect(desktopText.contains("@will2zhaoyc/dsh-hooks"))
+        #expect(desktopText.contains("--event Notification"))
+        #expect(desktopText.contains("--event Stop"))
+        #expect(desktopText.contains("async: true"))
+
+        let globalText = try String(contentsOf: globalPatchURL, encoding: .utf8)
+        #expect(globalText.contains("orca-agent-hooks"))
+        #expect(!globalText.contains("tally-agent-hooks"))
+
+        try installer.uninstall(.deepSeekHarness)
+        let cleanedDesktop = try String(contentsOf: desktopPatchURL, encoding: .utf8)
+        #expect(cleanedDesktop.contains("agent-default-model"))
+        #expect(!cleanedDesktop.contains("@will2zhaoyc/dsh-hooks"))
+    }
+
+    @Test func alertPresenceRouterRespectsAlwaysExternalPushWhenWindowFocused() {
+        let focusedDefault = PresenceSnapshot(
+            isScreenLocked: false,
+            idleSeconds: 2,
+            isTargetWindowFocused: true,
+            hasConnectedMobile: false,
+            alwaysExternalPush: false,
+            alertsPaused: false
+        )
+        #expect(AlertPresenceRouter.route(focusedDefault, allowRemote: true, externalPushConfigured: true) == .silent)
+
+        let focusedAlwaysPush = PresenceSnapshot(
+            isScreenLocked: false,
+            idleSeconds: 2,
+            isTargetWindowFocused: true,
+            hasConnectedMobile: false,
+            alwaysExternalPush: true,
+            alertsPaused: false
+        )
+        let decision = AlertPresenceRouter.route(focusedAlwaysPush, allowRemote: true, externalPushConfigured: true)
+        #expect(decision.showDesktopBanner == false)
+        #expect(decision.updateCapsuleAndDock == false)
+        #expect(decision.pushOnlineMobile == true)
+        #expect(decision.dispatchExternalWebhook == true)
+    }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import CoreGraphics
 import DingPinCore
 import Foundation
@@ -39,6 +40,7 @@ final class InputInjector: @unchecked Sendable {
     private var isRemoteMouseButtonDown: Bool = false
     private var heldMouseButton: CGMouseButton?
     private var pendingLeftClickWindowID: CGWindowID?
+    private var pendingFullDesktopLeftClick: Bool = false
     private var heldKeys: [CGKeyCode: pid_t] = [:]
     private var lastMouseDownPostedAt: CFAbsoluteTime = 0
     private var lastMouseEventPoint: CGPoint?
@@ -63,7 +65,7 @@ final class InputInjector: @unchecked Sendable {
     var onInputActivity: (@Sendable (UInt32) -> Void)?
     var onWindowLeftClickReleased: (@Sendable (_ windowID: UInt32, _ uptime: TimeInterval) -> Void)?
     var onDragOutFilesDetected: (@Sendable ([URL]) -> Void)?
-    var onSmartTouchFeedback: (@MainActor @Sendable (_ windowID: UInt32, _ snapped: Bool, _ label: String, _ role: String, _ normX: Float, _ normY: Float, _ imeFocused: Bool) -> Void)?
+    var onSmartTouchFeedback: (@MainActor @Sendable (_ windowID: UInt32, _ snapped: Bool, _ label: String, _ role: String, _ normX: Float, _ normY: Float, _ imeFocused: Bool, _ isSecure: Bool) -> Void)?
 
     static func hasAccessibilityPermission(prompt: Bool = false) -> Bool {
         if prompt {
@@ -242,6 +244,7 @@ final class InputInjector: @unchecked Sendable {
 
     private func releaseMouseOnQueue() {
         pendingLeftClickWindowID = nil
+        pendingFullDesktopLeftClick = false
         guard let button = heldMouseButton else { return }
         let type: CGEventType = button == .right ? .rightMouseUp : (button == .center ? .otherMouseUp : .leftMouseUp)
         if let point = lastMouseEventPoint ?? CGEvent(source: nil)?.location {
@@ -672,7 +675,7 @@ final class InputInjector: @unchecked Sendable {
                             let ny = Float((snap.center.y - mainBounds.minY) / max(1, mainBounds.height))
                             if let feedback = onSmartTouchFeedback {
                                 Task { @MainActor in
-                                    feedback(desktopWinID, snap.isCompactSnap, snap.label, snap.role, nx, ny, snap.isTextInput)
+                                    feedback(desktopWinID, snap.isCompactSnap, snap.label, snap.role, nx, ny, snap.isTextInput, false)
                                 }
                             }
                         }
@@ -703,7 +706,9 @@ final class InputInjector: @unchecked Sendable {
                 heldMouseButton = cgButton
                 isRemoteMouseButtonDown = true
                 lastMouseEventPoint = point
+                pendingFullDesktopLeftClick = (cgButton == .left)
             } else if type == 3 {
+                pendingFullDesktopLeftClick = false
                 if let prev = lastMouseEventPoint {
                     dx = Int64((point.x - prev.x).rounded())
                     dy = Int64((point.y - prev.y).rounded())
@@ -727,6 +732,12 @@ final class InputInjector: @unchecked Sendable {
                 }
                 ev.flags = flags
                 ev.post(tap: .cghidEventTap)
+                if type == 2, cgButton == .left, pendingFullDesktopLeftClick {
+                    pendingFullDesktopLeftClick = false
+                    if isAXTrustedCached() {
+                        scheduleFullDesktopFocusProbe(point: point, displayBounds: mainBounds)
+                    }
+                }
             }
             if type == 0 || type == 1 || type == 2 {
                 inspectAndEmitCursorShape()
@@ -1236,7 +1247,7 @@ final class InputInjector: @unchecked Sendable {
                     let ny = Float((snap.center.y - prepared.contentFrame.minY) / max(1, prepared.contentFrame.height))
                     if let feedback = onSmartTouchFeedback {
                         Task { @MainActor in
-                            feedback(windowID, snap.isCompactSnap, snap.label, snap.role, nx, ny, snap.isTextInput)
+                            feedback(windowID, snap.isCompactSnap, snap.label, snap.role, nx, ny, snap.isTextInput, false)
                         }
                     }
                 }
@@ -1389,9 +1400,10 @@ final class InputInjector: @unchecked Sendable {
         guard let feedback = onSmartTouchFeedback, pid > 0 else { return }
         bootstrapEnhancedUIIfNeeded(pid: pid)
         let composer = RemoteTextInput.isChatComposer(bundleID: resolvedBundleID(for: pid), point: point, frame: frame)
+        pendingFocusProbe?.cancel()
         pendingFocusProbe = Task.detached(priority: .userInitiated) { [weak self] in
             // Check twice before reporting a miss: web/Qt focus can lag mouseUp by several frames.
-            for delay in [65, 95] {
+            for delay in [45, 95] {
                 do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
                 let checkCursor = composer && self?.topmostWindowAtPoint(point)?.windowID == windowID
                 let iBeam = await MainActor.run {
@@ -1403,12 +1415,41 @@ final class InputInjector: @unchecked Sendable {
                 let match = Self.probeFocusedTextInputInfo(pid: pid, windowID: windowID, at: point,
                                                             windowFrame: frame, iBeam: iBeam)
                 guard !Task.isCancelled else { return }
-                if match == nil && delay == 65 { continue }
-                let nx = Float(max(0, min(1, (point.x - frame.minX) / max(1, frame.width))))
-                let ny = Float(max(0, min(1, (point.y - frame.minY) / max(1, frame.height))))
+                if match == nil && delay == 45 { continue }
+                let anchor = match?.center ?? point
+                let nx = Float(max(0, min(1, (anchor.x - frame.minX) / max(1, frame.width))))
+                let ny = Float(max(0, min(1, (anchor.y - frame.minY) / max(1, frame.height))))
+                let isSecure = match != nil && (match!.isSecure || IsSecureEventInputEnabled())
                 await MainActor.run {
                     guard !Task.isCancelled else { return }
-                    feedback(windowID, false, match?.label ?? "", match?.role ?? "", nx, ny, match != nil)
+                    feedback(windowID, false, match?.label ?? "", match?.role ?? "", nx, ny, match != nil, isSecure)
+                }
+                return
+            }
+        }
+    }
+
+    private func scheduleFullDesktopFocusProbe(point: CGPoint, displayBounds: CGRect) {
+        guard let feedback = onSmartTouchFeedback else { return }
+        let desktopWinID: UInt32 = 0xFFFF_FFFF
+        let hitWin = topmostWindowAtPoint(point)
+        if let pid = hitWin?.pid, pid > 0 {
+            bootstrapEnhancedUIIfNeeded(pid: pid)
+        }
+        pendingFocusProbe?.cancel()
+        pendingFocusProbe = Task.detached(priority: .userInitiated) {
+            for delay in [45, 95] {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                let match = Self.probeSystemFocusedTextInput(at: point, fallbackPID: hitWin?.pid ?? 0)
+                guard !Task.isCancelled else { return }
+                if match == nil && delay == 45 { continue }
+                let anchor = match?.center ?? point
+                let nx = Float(max(0, min(1, (anchor.x - displayBounds.minX) / max(1, displayBounds.width))))
+                let ny = Float(max(0, min(1, (anchor.y - displayBounds.minY) / max(1, displayBounds.height))))
+                let isSecure = match != nil && (match!.isSecure || IsSecureEventInputEnabled())
+                await MainActor.run {
+                    guard !Task.isCancelled else { return }
+                    feedback(desktopWinID, false, match?.label ?? "", match?.role ?? "", nx, ny, match != nil, isSecure)
                 }
                 return
             }
@@ -1428,7 +1469,7 @@ final class InputInjector: @unchecked Sendable {
     ]
 
     private static let snapTextInputRoles: Set<String> = [
-        "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"
+        "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField"
     ]
 
     private static let editableGroupRoles: Set<String> = [
@@ -1575,7 +1616,14 @@ final class InputInjector: @unchecked Sendable {
         )
     }
 
-    private static func findEditableAncestor(_ start: AXUIElement, maxDepth: Int = 3) -> (element: AXUIElement, label: String, role: String)? {
+    private struct TextFocusMatch: Sendable {
+        let label: String
+        let role: String
+        let isSecure: Bool
+        let center: CGPoint?
+    }
+
+    private static func findEditableAncestor(_ start: AXUIElement, maxDepth: Int = 3) -> (element: AXUIElement, label: String, role: String, isSecure: Bool)? {
         var current: AXUIElement? = start
         for _ in 0...maxDepth {
             guard let el = current else { break }
@@ -1584,11 +1632,16 @@ final class InputInjector: @unchecked Sendable {
                 break
             }
             if isGenuinelyEditable(el, role: role) {
-                let label = (axStringAttribute(el, attribute: kAXPlaceholderValueAttribute as CFString)
-                    ?? axStringAttribute(el, attribute: kAXTitleAttribute as CFString)
-                    ?? axStringAttribute(el, attribute: kAXDescriptionAttribute as CFString)
-                    ?? "输入框").trimmingCharacters(in: .whitespacesAndNewlines)
-                return (el, label.isEmpty ? "输入框" : String(label.prefix(24)), role)
+                let subrole = axStringAttribute(el, attribute: kAXSubroleAttribute as CFString)
+                let isSecure = RemoteTextInput.isSecureField(role: role, subrole: subrole)
+                let rawLabel = isSecure
+                    ? "密码框"
+                    : (axStringAttribute(el, attribute: kAXPlaceholderValueAttribute as CFString)
+                        ?? axStringAttribute(el, attribute: kAXTitleAttribute as CFString)
+                        ?? axStringAttribute(el, attribute: kAXDescriptionAttribute as CFString)
+                        ?? "输入框")
+                let label = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (el, label.isEmpty ? "输入框" : String(label.prefix(24)), role, isSecure)
             }
             var parentRef: CFTypeRef?
             guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
@@ -1601,8 +1654,42 @@ final class InputInjector: @unchecked Sendable {
         return nil
     }
 
+    private static func probeSystemFocusedTextInput(at point: CGPoint, fallbackPID: pid_t) -> TextFocusMatch? {
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, 0.08)
+
+        var focusedRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+           let focusedRef, CFGetTypeID(focusedRef) == AXUIElementGetTypeID() {
+            let el = focusedRef as! AXUIElement
+            if let field = findEditableAncestor(el) {
+                let frame = AXWindowLookup.frame(of: field.element)
+                let center: CGPoint? = frame.flatMap {
+                    ($0.width > 4 && $0.height > 4) ? CGPoint(x: $0.midX, y: $0.midY) : nil
+                }
+                return TextFocusMatch(label: field.label, role: field.role, isSecure: field.isSecure, center: center)
+            }
+        }
+
+        guard fallbackPID > 0 else { return nil }
+        let app = AXUIElementCreateApplication(fallbackPID)
+        AXUIElementSetMessagingTimeout(app, 0.08)
+        var hit: AXUIElement?
+        if AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
+           let hit,
+           let field = findEditableAncestor(hit),
+           axBoolAttribute(field.element, attribute: kAXFocusedAttribute as CFString) != false {
+            let frame = AXWindowLookup.frame(of: field.element)
+            let center: CGPoint? = frame.flatMap {
+                ($0.width > 4 && $0.height > 4) ? CGPoint(x: $0.midX, y: $0.midY) : nil
+            }
+            return TextFocusMatch(label: field.label, role: field.role, isSecure: field.isSecure, center: center)
+        }
+        return nil
+    }
+
     private static func probeFocusedTextInputInfo(pid: pid_t, windowID: UInt32, at point: CGPoint,
-                                                  windowFrame: CGRect, iBeam: Bool) -> (label: String, role: String)? {
+                                                  windowFrame: CGRect, iBeam: Bool) -> TextFocusMatch? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.08)
         if let focusedID = AXWindowLookup.focusedWindowID(pid: pid), focusedID != windowID { return nil }
@@ -1612,21 +1699,23 @@ final class InputInjector: @unchecked Sendable {
         if nonTextControlRoles.contains(hitRole) { return nil }
         if let hit, let hitID = AXWindowLookup.windowID(of: hit), hitID != windowID { return nil }
 
-        func match(_ element: AXUIElement, fromFocus: Bool) -> (label: String, role: String)? {
+        func match(_ element: AXUIElement, fromFocus: Bool) -> TextFocusMatch? {
             guard let field = findEditableAncestor(element) else { return nil }
             if let id = AXWindowLookup.windowID(of: field.element), id != windowID { return nil }
             if !fromFocus && axBoolAttribute(field.element, attribute: kAXFocusedAttribute as CFString) == false {
                 return nil
             }
+            var center: CGPoint?
             if let frame = AXWindowLookup.frame(of: field.element), frame.width > 4, frame.height > 4 {
                 if field.role != "AXTextArea" && frame.width >= windowFrame.width * 0.96 &&
                     frame.height >= windowFrame.height * 0.85 { return nil }
                 guard frame.insetBy(dx: -3, dy: -3).contains(point) else { return nil }
+                center = CGPoint(x: frame.midX, y: frame.midY)
             } else {
                 // Monaco and xterm may focus a hidden, zero-size textarea.
                 guard fromFocus, field.role == "AXTextArea" else { return nil }
             }
-            return (field.label, field.role)
+            return TextFocusMatch(label: field.label, role: field.role, isSecure: field.isSecure, center: center)
         }
 
         var focused: CFTypeRef?
@@ -1637,7 +1726,7 @@ final class InputInjector: @unchecked Sendable {
         // Qt WeChat can return AXNotImplemented for hit testing and no focused element.
         // Require the text cursor at this exact point, never a selectable message or disabled field.
         if iBeam, ["", "AXWindow", "AXGroup", "AXUnknown", "AXGenericElement"].contains(hitRole) {
-            return ("输入框", "chatComposer")
+            return TextFocusMatch(label: "输入框", role: "chatComposer", isSecure: false, center: nil)
         }
         return nil
     }

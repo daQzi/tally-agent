@@ -469,6 +469,9 @@ public struct PairingView: View {
                 }
             },
             onCancel: { viewModel.disconnect() },
+            onWakeLan: (!isFrozen && probe?.online == false && !(entry.wolMacAddress ?? "").isEmpty)
+                ? { viewModel.wakeSavedDeviceOnLan(entry) }
+                : nil,
             onOptions: { editingDevice = entry }
         )
         .id(entry.id)
@@ -1239,6 +1242,7 @@ private struct DeviceDeckCard: View {
     let metal: BrushedReelTokens.Palette
     let onConnect: () -> Void
     let onCancel: () -> Void
+    var onWakeLan: (() -> Void)? = nil
     let onOptions: (() -> Void)?
 
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -1364,6 +1368,21 @@ private struct DeviceDeckCard: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !online, !connecting, let onWakeLan {
+                    Button {
+                        onWakeLan()
+                    } label: {
+                        Text("局域网唤醒")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(metal.ink)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(metal.well, in: Capsule())
+                            .overlay(Capsule().strokeBorder(metal.hairlineSoft, lineWidth: 0.6))
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 machinedConnectKey
             }

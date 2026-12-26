@@ -80,8 +80,17 @@ public enum AlertPresenceRouter {
             )
         }
 
-        // User is actively looking at the target window right now: stay completely quiet.
+        // User is actively looking at the target window right now: stay completely quiet
+        // unless the user explicitly opted into always dispatching external / mobile pushes.
         if snapshot.isTargetWindowFocused {
+            if snapshot.alwaysExternalPush {
+                return AlertRoutingDecision(
+                    showDesktopBanner: false,
+                    updateCapsuleAndDock: false,
+                    pushOnlineMobile: allowRemote,
+                    dispatchExternalWebhook: externalPushConfigured
+                )
+            }
             return .silent
         }
 

@@ -3,8 +3,11 @@ package app.dingpin.remote
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -34,9 +37,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -139,8 +144,8 @@ class MainActivity : ComponentActivity() {
                     lastIsDarkTheme = colors.isDark
                     applySystemBars(immersive = shouldHideSystemBars, isDark = colors.isDark)
                 }
-                LaunchedEffect(canUseApp) {
-                    if (canUseApp && !hasCheckedNotifPermission) {
+                LaunchedEffect(canUseApp, needsOnboardingPermissions) {
+                    if (canUseApp && !needsOnboardingPermissions && !hasCheckedNotifPermission) {
                         hasCheckedNotifPermission = true
                         maybeRequestPostNotifications()
                     }
@@ -249,23 +254,26 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // 1-screen First-Login Permission Warm-up (Lovable pattern: Notification + Microphone)
+                    // 1-screen Unified First-Launch Permission Checklist: Notification + Mic + Camera + Battery Keep-Alive
                     val missingNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                     val missingMic = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                    val missingCamera = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                    val powerManager = remember { getSystemService(POWER_SERVICE) as? PowerManager }
+                    val needsBatteryWhitelist = powerManager?.isIgnoringBatteryOptimizations(packageName) == false
                     if (!showLaunchIntro && canUseApp && !cloudUiState.requiresLoginGate &&
-                        needsOnboardingPermissions && (missingNotif || missingMic)
+                        needsOnboardingPermissions && (missingNotif || missingMic || missingCamera || needsBatteryWhitelist)
                     ) {
                         AlertDialog(
                             onDismissRequest = { viewModel.markOnboardingPermissionsDone() },
-                            title = { Text("开启核心权限，不错过 Agent 进度") },
+                            title = { Text("一次性开启 Tally 核心权限") },
                             text = {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
                                         Icon(Icons.Rounded.Notifications, contentDescription = null, tint = colors.stateOk, modifier = Modifier.size(18.dp))
                                         Column {
                                             Text("消息通知", fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                                            Text("Agent 完成或等待确认时第一时间叫你。", fontSize = 12.sp, color = colors.muted)
+                                            Text("Agent 完成、待确认或异常时第一时间推送提醒。", fontSize = 12.sp, color = colors.muted)
                                         }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
@@ -273,6 +281,36 @@ class MainActivity : ComponentActivity() {
                                         Column {
                                             Text("麦克风", fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                                             Text("在 Agent 回复与远程终端中直接语音输入指令。", fontSize = 12.sp, color = colors.muted)
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+                                        Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = colors.azure, modifier = Modifier.size(18.dp))
+                                        Column {
+                                            Text("相机扫码", fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                                            Text("扫电脑端二维码一步配对直连，不作他用。", fontSize = 12.sp, color = colors.muted)
+                                        }
+                                    }
+                                    if (needsBatteryWhitelist) {
+                                        Surface(
+                                            onClick = { openBatteryKeepAliveSettings() },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = colors.recessed,
+                                            border = BorderStroke(0.6.dp, colors.border)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(Icons.Rounded.Bolt, contentDescription = null, tint = colors.amber, modifier = Modifier.size(16.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("后台消息保活（推荐）", fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, color = colors.ink)
+                                                    Text("允许忽略电池优化，锁屏也能稳定收到 Agent 提醒。", fontSize = 11.sp, color = colors.muted)
+                                                }
+                                                Text("去设置", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = colors.azure)
+                                            }
                                         }
                                     }
                                 }
@@ -286,14 +324,19 @@ class MainActivity : ComponentActivity() {
                                         if (missingMic) {
                                             add(Manifest.permission.RECORD_AUDIO)
                                         }
+                                        if (missingCamera) {
+                                            add(Manifest.permission.CAMERA)
+                                        }
                                     }
                                     if (perms.isNotEmpty()) {
+                                        hasCheckedNotifPermission = true
                                         requestOnboardingPermissions.launch(perms.toTypedArray())
                                     } else {
+                                        if (needsBatteryWhitelist) openBatteryKeepAliveSettings()
                                         viewModel.markOnboardingPermissionsDone()
                                     }
                                 }) {
-                                    Text("一键开启")
+                                    Text("一键全部开启")
                                 }
                             },
                             dismissButton = {
@@ -406,6 +449,20 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         viewModel.handleIncomingIntent(intent)
+    }
+
+    private fun openBatteryKeepAliveSettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }.onFailure {
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                )
+            }
+        }
     }
 
     private fun maybeRequestPostNotifications() {

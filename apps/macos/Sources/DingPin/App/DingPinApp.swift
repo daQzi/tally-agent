@@ -93,7 +93,6 @@ private final class DockMenuActionHandler: NSObject {
     }
 }
 
-@main
 struct DingPinApp: App {
     @NSApplicationDelegateAdaptor(DingPinAppDelegate.self) private var delegate
 

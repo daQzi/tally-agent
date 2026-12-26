@@ -123,8 +123,8 @@ struct CompactCompanionHomeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if let permission = missingPermission {
-                permissionBar(permission)
+            if hasMissingCorePermission {
+                inlinePermissionsBanner
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
             }
@@ -390,44 +390,103 @@ struct CompactCompanionHomeView: View {
         return parts.suffix(2).joined(separator: "/")
     }
 
-    private enum MissingPermission {
-        case screenRecording
-        case accessibility
+    private var hasMissingCorePermission: Bool {
+        !appState.hasScreenRecordingPermission() || !appState.passthroughPermissionStatus().isFullyVerified
     }
 
-    private var missingPermission: MissingPermission? {
-        if !appState.hasScreenRecordingPermission() { return .screenRecording }
-        if !appState.passthroughPermissionStatus().isFullyVerified { return .accessibility }
-        return nil
-    }
+    private var inlinePermissionsBanner: some View {
+        let screenOK = appState.hasScreenRecordingPermission()
+        let axStatus = appState.passthroughPermissionStatus()
+        let axOK = axStatus.isFullyVerified
 
-    private func permissionBar(_ permission: MissingPermission) -> some View {
-        Button {
-            switch permission {
-            case .screenRecording: appState.presentPermissionGuide(for: .startupCore)
-            case .accessibility: appState.presentPermissionGuide(for: .accessibility)
-            }
-        } label: {
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle")
+                Image(systemName: "hand.raised.fill")
                     .font(.system(size: 10.5, weight: .semibold))
-                Text(L10n.tr(
-                    permission == .screenRecording ? "agent.compact.permission_screen" : "agent.compact.permission_accessibility",
-                    default: permission == .screenRecording ? "还差屏幕录制权限，点此一步开启" : "还差辅助功能权限，点此一步开启"
-                ))
-                .font(.system(size: 11, weight: .medium))
-                .lineLimit(1)
-                Spacer(minLength: 2)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .opacity(0.75)
+                    .foregroundStyle(paper.chipButterInk)
+                Text("完成以下两项授权即可正常远控与定位会话")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(paper.ink)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button("完整清单") {
+                    appState.showStartupCorePermissionGuideIfNeeded(force: true)
+                }
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(paper.chipButterInk)
+                .buttonStyle(.plain)
             }
-            .foregroundStyle(paper.chipButterInk)
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .background(paper.chipButter, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            VStack(spacing: 5) {
+                inlinePermissionRow(
+                    symbol: "macwindow",
+                    title: "屏幕录制",
+                    granted: screenOK,
+                    actionLabel: "去开启",
+                    primary: !screenOK
+                ) {
+                    _ = appState.requestScreenRecordingPermission()
+                }
+                inlinePermissionRow(
+                    symbol: "hand.tap.fill",
+                    title: "辅助功能",
+                    granted: axOK,
+                    actionLabel: axStatus.needsRelaunchForPostEventCache ? "重启生效" : "去开启",
+                    primary: screenOK && !axOK
+                ) {
+                    if axStatus.needsRelaunchForPostEventCache {
+                        appState.relaunchApplication()
+                    } else {
+                        _ = appState.requestEventPassthroughPermission()
+                    }
+                }
+            }
         }
-        .buttonStyle(.plain)
+        .padding(10)
+        .background(paper.chipButter.opacity(0.62), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(paper.chipButterInk.opacity(0.28), lineWidth: 0.75)
+        )
+    }
+
+    private func inlinePermissionRow(
+        symbol: String,
+        title: String,
+        granted: Bool,
+        actionLabel: String,
+        primary: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(granted ? paper.chipSageInk : paper.secondary)
+                .frame(width: 16)
+            Text(title)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(paper.ink)
+            Spacer()
+            if granted {
+                Label("已授权", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(paper.chipSageInk)
+            } else {
+                Button(actionLabel, action: action)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(primary ? paper.onInk : paper.ink)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(primary ? paper.ink : paper.surface, in: Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(primary ? Color.clear : paper.hairlineSoft, lineWidth: 0.6)
+                    )
+                    .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(paper.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 

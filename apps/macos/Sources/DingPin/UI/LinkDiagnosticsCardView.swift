@@ -278,6 +278,15 @@ public struct LinkDiagnosticsCardView: View {
                         .foregroundStyle(.green)
                 }
                 Spacer()
+                Button("复制排障给 AI") {
+                    companion.copyDiagAITroubleshootPrompt(
+                        scenario: "链路诊断（\(report.link_mode) · RTT \(report.rtt_avg_ms)ms）",
+                        error: eval.heroSummary
+                    )
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+
                 Button(L10n.tr("diag.copy_report_btn", default: "Copy Report")) {
                     companion.copyDiagFullReport()
                 }

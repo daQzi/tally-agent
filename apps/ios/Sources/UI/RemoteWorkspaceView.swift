@@ -36,6 +36,7 @@ public struct RemoteWorkspaceView: View {
     @State private var showDiagSheet: Bool = false
     @State private var showKeyboardDock: Bool = false
     @State private var autoOpenedKeyboard: Bool = false
+    @State private var imeSecureField: Bool = false
     @State private var keyboardFocusSeq: Int = 0
     @State private var hudExpanded: Bool = true
     @State private var hudAutoHideTask: Task<Void, Never>? = nil
@@ -180,11 +181,13 @@ public struct RemoteWorkspaceView: View {
                         palette: palette,
                         autoFocusInput: autoOpenedKeyboard,
                         focusRequestSeq: keyboardFocusSeq,
+                        isSecureField: imeSecureField,
                         showRefocusInput: showKeyboardDock && pan.height != 0,
                         onRefocusInput: { pan = CGSize(width: pan.width, height: 0) },
                         onDismiss: {
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                                 autoOpenedKeyboard = false
+                                imeSecureField = false
                                 showKeyboardDock = false
                             }
                         }
@@ -237,11 +240,15 @@ public struct RemoteWorkspaceView: View {
                     if fb.normY > 0.01 && fb.normY < 0.99 {
                         focusedInputNormY = CGFloat(fb.normY)
                     }
+                    imeSecureField = fb.isSecureField
                     autoOpenedKeyboard = true
                     showKeyboardDock = true
                 } else if autoOpenedKeyboard {
+                    imeSecureField = false
                     autoOpenedKeyboard = false
                     showKeyboardDock = false
+                } else {
+                    imeSecureField = false
                 }
             }
         }

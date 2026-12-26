@@ -165,6 +165,9 @@ final class MultiWindowCaptureManager {
     }
 
     func touchFeedbackTarget(windowID: UInt32, requiresMainWindow: Bool) -> UInt32? {
+        if windowID == Self.fullDesktopWindowID && isSharingFullDesktop {
+            return windowID
+        }
         guard let item = lastTopology.first(where: { $0.window_id == windowID }) else { return nil }
         if requiresMainWindow && (item.kind != 0 || item.parent_window_id != 0) { return nil }
         let target = item.kind == 2 ? item.parent_window_id : windowID

@@ -11,6 +11,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -97,13 +98,69 @@ object WatchAlertNotifier {
         }
     }
 
+    fun inspectAlertChannel(context: Context): Pair<Boolean, Boolean> {
+        ensureChannel(context)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return true to true
+        }
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return true to true
+        val ch = nm.getNotificationChannel(CHANNEL_ID) ?: return true to true
+        val enabled = ch.importance != NotificationManager.IMPORTANCE_NONE
+        val highPriority = ch.importance >= NotificationManager.IMPORTANCE_HIGH
+        return enabled to highPriority
+    }
+
+    fun openAlertChannelSettings(context: Context) {
+        ensureChannel(context)
+        val launched = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL_ID)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            }.isSuccess
+        } else {
+            false
+        }
+        if (!launched) {
+            app.dingpin.remote.core.voice.AndroidVoiceInputEngine.openNotificationSettings(context)
+        }
+    }
+
+    fun sendTestNotification(context: Context, hideDetails: Boolean = false): Boolean {
+        ensureChannel(context)
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return false
+        }
+        notifyAgentAlert(
+            context = context,
+            title = "Tally Agent · 推送测试",
+            subtitle = "通知通道正常，锁屏与后台提醒已就绪",
+            body = "当 Mac 上的编程助手完成任务或等待确认时，你会在这里第一时间收到提醒。",
+            timestampMs = System.currentTimeMillis(),
+            sessionId = "",
+            hideDetails = hideDetails
+        )
+        return true
+    }
+
     fun notifyAgentAlert(
         context: Context,
         title: String,
         subtitle: String,
         body: String,
         timestampMs: Long,
-        sessionId: String = ""
+        sessionId: String = "",
+        hideDetails: Boolean = false
     ) {
         ensureChannel(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -114,9 +171,15 @@ object WatchAlertNotifier {
             if (!granted) return
         }
 
-        val cleanTitle = title.trim().ifBlank { "Tally Agent" }
-        val cleanSubtitle = subtitle.trim()
-        val cleanBody = body.trim()
+        val display = PushDeliveryDiagnostics.formatAlertText(
+            title = title,
+            subtitle = subtitle,
+            body = body,
+            hideDetails = hideDetails
+        )
+        val cleanTitle = display.title
+        val cleanSubtitle = display.subtitle
+        val cleanBody = display.body
         val collapsedText = cleanSubtitle.ifBlank { cleanBody.lineSequence().firstOrNull().orEmpty() }
         val fullText = buildString {
             if (cleanSubtitle.isNotEmpty() && cleanSubtitle != cleanBody) {
@@ -157,6 +220,10 @@ object WatchAlertNotifier {
             .setContentText(collapsedText)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(
+                if (hideDetails) NotificationCompat.VISIBILITY_PRIVATE
+                else NotificationCompat.VISIBILITY_PUBLIC
+            )
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .setStyle(

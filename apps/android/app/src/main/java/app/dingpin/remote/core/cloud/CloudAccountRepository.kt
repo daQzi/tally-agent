@@ -1004,7 +1004,8 @@ class CloudAccountRepository(
         path: String,
         body: String? = null,
         authorized: Boolean = true,
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 15_000
     ): Triple<Int, String, String> = withContext(Dispatchers.IO) {
         val headersObj = JSONObject()
         if (body != null) {
@@ -1021,7 +1022,7 @@ class CloudAccountRepository(
             .put("method", method)
             .put("url", _state.value.config.normalizedUrl + path)
             .put("headers", headersObj)
-            .put("timeout_ms", 15_000)
+            .put("timeout_ms", timeoutMs.coerceIn(1_000, 60_000))
         if (body != null) {
             reqObj.put("body", body)
         }
@@ -1068,12 +1069,25 @@ class CloudAccountRepository(
         }
     }
 
-    suspend fun fetchOfflineInboxAlerts(sinceMs: Long = 0L): List<CloudInboxAlertItem> {
+    suspend fun fetchOfflineInboxAlerts(
+        sinceMs: Long = 0L,
+        waitSeconds: Int = 0,
+        phases: String = ""
+    ): List<CloudInboxAlertItem> {
         if (!_state.value.isCloudEnabled || !_state.value.isLoggedIn) return emptyList()
+        val clampedWait = waitSeconds.coerceIn(0, 30)
+        val query = buildString {
+            append("/v1/tally/inbox-alerts?since_ms=").append(sinceMs.coerceAtLeast(0L))
+            append("&unread_only=true&limit=30")
+            if (clampedWait > 0) append("&wait_seconds=").append(clampedWait)
+            val cleanPhases = phases.trim()
+            if (cleanPhases.isNotEmpty()) append("&phases=").append(cleanPhases)
+        }
         val (code, resp, _) = cloudRequest(
             "GET",
-            "/v1/tally/inbox-alerts?since_ms=$sinceMs&unread_only=true&limit=30",
-            authorized = true
+            query,
+            authorized = true,
+            timeoutMs = if (clampedWait > 0) (clampedWait + 10) * 1000 else 15_000
         )
         if (code !in 200..299) return emptyList()
         return runCatching {
@@ -1183,22 +1197,52 @@ class CloudAccountRepository(
         prefs.edit().putString("sec_$name", stored).apply()
     }
 
-    private fun loadSecret(name: String): String? {
-        val stored = prefs.getString("sec_$name", null) ?: return null
-        if (stored.startsWith("raw:")) return stored.removePrefix("raw:")
-        if (stored.startsWith("gcm:")) {
-            val parts = stored.split(":")
-            if (parts.size == 3) {
-                val key = getOrCreateKey() ?: return null
-                return runCatching {
-                    val iv = Base64.decode(parts[1], Base64.NO_WRAP)
-                    val ct = Base64.decode(parts[2], Base64.NO_WRAP)
-                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-                    String(cipher.doFinal(ct), StandardCharsets.UTF_8)
-                }.getOrNull()
+    private fun loadSecret(name: String): String? =
+        decryptStoredSecret(prefs.getString("sec_$name", null))
+
+    companion object {
+        private const val CLOUD_PREFS_NAME = "tally_cloud_session_v1"
+        private const val KEYSTORE_ALIAS = "tally_cloud_secret_key_v1"
+
+        private fun existingKey(): SecretKey? = runCatching {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+        }.getOrNull()
+
+        private fun decryptStoredSecret(stored: String?): String? {
+            if (stored.isNullOrEmpty()) return null
+            if (stored.startsWith("raw:")) return stored.removePrefix("raw:")
+            if (stored.startsWith("gcm:")) {
+                val parts = stored.split(":")
+                if (parts.size == 3) {
+                    val key = existingKey() ?: return null
+                    return runCatching {
+                        val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+                        val ct = Base64.decode(parts[2], Base64.NO_WRAP)
+                        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                        String(cipher.doFinal(ct), StandardCharsets.UTF_8)
+                    }.getOrNull()
+                }
             }
+            return null
         }
-        return null
+
+        /**
+         * Reads the persisted access token directly from Keystore-backed SharedPreferences so
+         * background services (e.g. `START_STICKY` restarts of `TallyAlertKeepAliveService`) can
+         * recover cleanly even when Android restarts them with a null Intent.
+         */
+        fun readPersistedAccessToken(context: Context): String {
+            val p = context.getSharedPreferences(CLOUD_PREFS_NAME, Context.MODE_PRIVATE)
+            return decryptStoredSecret(p.getString("sec_access_token", null)).orEmpty().trim()
+        }
+
+        fun readPersistedCloudUrl(): String {
+            val raw = OpenUUNativeBridge.getCloudConfigJsonSafe()
+            return runCatching {
+                JSONObject(raw).optString("cloud_url", "").trim().trimEnd('/')
+            }.getOrDefault("")
+        }
     }
 }

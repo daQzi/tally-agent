@@ -47,11 +47,18 @@ final class MacScreenUnlocker {
             return UnlockOutcome(ok: true, reason: "already_unlocked", message: "电脑已处于解锁状态")
         }
 
-        guard AXIsProcessTrusted() else {
+        // Prefer embedded root SMAppService.daemon when active — root HID injection bypasses
+        // macOS Aqua user-space lock-screen isolation cleanly.
+        let daemonStatus = PrivilegedUnlockService.shared.status
+        let daemonReachable = await Task.detached(priority: .userInitiated) {
+            PrivilegedUnlockService.shared.isSocketReachable
+        }.value
+
+        if !daemonReachable && !AXIsProcessTrusted() {
             return UnlockOutcome(
                 ok: false,
                 reason: "accessibility_required",
-                message: "Mac 尚未授予「辅助功能」权限，请在系统设置 → 隐私与安全性 → 辅助功能 中开启 Tally"
+                message: "Mac 尚未授予「辅助功能」权限或启用「锁屏远程解锁服务」，请在 Tally 偏好设置中开启"
             )
         }
 
@@ -63,27 +70,40 @@ final class MacScreenUnlocker {
         //    Escape immediately puts the display back to sleep!
         let woke = await ensureDisplayAwake()
         Self.spawnCaffeinateWake()
-        try? await Task.sleep(for: .milliseconds(700))
+        try? await Task.sleep(for: .milliseconds(daemonReachable ? 350 : 700))
 
         let secureInputActive = IsSecureEventInputEnabled()
         OpenUULogger.shared.info(
             "UNLOCK",
-            "attempting macOS lock-screen unlock woke=\(woke) secureInput=\(secureInputActive)"
+            "attempting macOS lock-screen unlock woke=\(woke) daemon=\(daemonReachable) daemonStatus=\(daemonStatus.rawValue) secureInput=\(secureInputActive)"
         )
 
-        // 2. Wake lock-screen UI via harmless mouse nudge + Shift tap (no Escape!), then type
-        //    hardware US ANSI keycodes with explicit Shift keyDown/keyUp on a background queue.
+        // 2. Dispatch unlock keystrokes via root daemon when available, otherwise fall back to user-space.
         let pwdCopy = password
-        await Task.detached(priority: .userInitiated) {
-            Self.typePasswordIntoLockScreen(pwdCopy)
-        }.value
+        let usedPrivilegedDaemon: Bool
+        if daemonReachable {
+            let reply = await Task.detached(priority: .userInitiated) {
+                PrivilegedUnlockService.shared.sendUnlock(password: pwdCopy)
+            }.value
+            usedPrivilegedDaemon = reply?.ok == true
+            if !usedPrivilegedDaemon && AXIsProcessTrusted() {
+                await Task.detached(priority: .userInitiated) {
+                    Self.typePasswordIntoLockScreen(pwdCopy)
+                }.value
+            }
+        } else {
+            usedPrivilegedDaemon = false
+            await Task.detached(priority: .userInitiated) {
+                Self.typePasswordIntoLockScreen(pwdCopy)
+            }.value
+        }
 
         // 3. Poll lock state up to 3.6 seconds to confirm unlock succeeded.
         for _ in 0..<24 {
             try? await Task.sleep(for: .milliseconds(150))
             if !isScreenLocked() {
                 failedAttemptTimestamps.removeAll()
-                OpenUULogger.shared.info("UNLOCK", "macOS screen unlocked cleanly")
+                OpenUULogger.shared.info("UNLOCK", "macOS screen unlocked cleanly via=\(usedPrivilegedDaemon ? "daemon" : "userspace")")
                 return UnlockOutcome(ok: true, reason: "unlocked", message: "电脑已解锁，正在恢复画面…")
             }
         }
@@ -91,26 +111,49 @@ final class MacScreenUnlocker {
         let postSecureInput = IsSecureEventInputEnabled()
         OpenUULogger.shared.info(
             "UNLOCK",
-            "macOS still locked after attempt preSecure=\(secureInputActive) postSecure=\(postSecureInput)"
+            "macOS still locked after attempt via=\(usedPrivilegedDaemon ? "daemon" : "userspace") preSecure=\(secureInputActive) postSecure=\(postSecureInput)"
         )
         failedAttemptTimestamps.append(Date())
 
-        if secureInputActive || postSecureInput {
+        if !usedPrivilegedDaemon {
+            let daemonHint: String
+            switch daemonStatus {
+            case .requiresApproval:
+                daemonHint = "锁屏远程解锁服务待批准，请在 Mac「系统设置 → 通用 → 登录项与扩展」中允许 Tally 后重试。"
+            case .notInApplications:
+                daemonHint = "将 Tally Agent.app 移入「应用程序」并在设置中开启「锁屏远程解锁服务」即可突破系统锁屏拦截。"
+            case .disabled, .enabled:
+                daemonHint = "请在 Mac 版 Tally 的「权限与设置」中开启「锁屏远程解锁服务」，或离席时改用「电脑防窥」。"
+            }
+            if secureInputActive || postSecureInput {
+                return UnlockOutcome(
+                    ok: false,
+                    reason: "secure_input_blocked",
+                    message: "macOS 锁屏安全输入已拦截普通按键；\(daemonHint)"
+                )
+            }
             return UnlockOutcome(
                 ok: false,
-                reason: "secure_input_blocked",
-                message: "macOS 当前处于系统锁屏「安全输入保护」模式，已拦截用户态模拟按键；离席需要远程操作时建议改用「电脑防窥（黑屏保护）」代替系统锁屏。"
+                reason: "still_locked",
+                message: "未能自动解锁：请核对电脑密码；若系统锁屏拦截按键，\(daemonHint)"
             )
         }
         return UnlockOutcome(
             ok: false,
             reason: "still_locked",
-            message: "未能自动解锁：请核对电脑密码，或确认系统设置 → 辅助功能中 Tally 已重新勾选；若系统锁屏拦截了输入，离席建议改用「电脑防窥」。"
+            message: "已通过锁屏解锁服务提交密码，但电脑仍处于锁屏状态，请核对 Mac 登录密码是否正确"
         )
     }
 
     func lockScreen() -> Bool {
+        if PrivilegedUnlockService.shared.sendLock()?.ok == true {
+            return true
+        }
         guard AXIsProcessTrusted() else { return false }
+        return Self.postLockScreenShortcut()
+    }
+
+    nonisolated static func postLockScreenShortcut() -> Bool {
         let src = CGEventSource(stateID: .hidSystemState)
         guard let qDown = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_Q), keyDown: true),
               let qUp = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_Q), keyDown: false) else {
@@ -133,7 +176,7 @@ final class MacScreenUnlocker {
         try? proc.run()
     }
 
-    nonisolated private static func typePasswordIntoLockScreen(_ password: String) {
+    nonisolated static func typePasswordIntoLockScreen(_ password: String) {
         let src = CGEventSource(stateID: .hidSystemState)
 
         // 1. Gently nudge the cursor & tap Shift (non-printing) to wake the password field

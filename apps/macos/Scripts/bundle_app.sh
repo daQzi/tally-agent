@@ -139,6 +139,14 @@ if [[ -f "$PROJECT_DIR/Resources/AppIcon.icns" ]]; then
 fi
 cp -R "$PROJECT_DIR/Resources/"*.lproj "$RESOURCES_DIR/"
 
+if [[ -d "$PROJECT_DIR/Resources/LaunchDaemons" ]]; then
+  mkdir -p "$CONTENTS_DIR/Library/LaunchDaemons"
+  cp "$PROJECT_DIR/Resources/LaunchDaemons/"*.plist "$CONTENTS_DIR/Library/LaunchDaemons/"
+  for daemon_plist in "$CONTENTS_DIR/Library/LaunchDaemons/"*.plist; do
+    plutil -lint "$daemon_plist" >/dev/null
+  done
+fi
+
 plutil -lint "$CONTENTS_DIR/Info.plist"
 for lproj in "$RESOURCES_DIR/"*.lproj/*.strings; do
   plutil -lint "$lproj" >/dev/null
