@@ -2,7 +2,7 @@
 
 # Tally Agent
 
-**重要窗口，亮灯叫你 · 把电脑装进口袋。**
+**代码等你，手机接手。**
 
 支持 macOS、Windows、iOS、Android 的编程助手通知与远程控制。会议纪要和实时问答已独立为 [Tally Meeting](https://github.com/daQzi/tally-meeting).
 
@@ -17,7 +17,7 @@
 
 </div>
 
-![Tally 产品设计总览 — 重要窗口亮灯叫你，把电脑装进口袋](assets/showcase/zh/01-hero.jpg)
+![Tally Agent 产品设计总览 — 代码等你，手机接手。](assets/showcase/zh/01-hero.jpg)
 
 ---
 

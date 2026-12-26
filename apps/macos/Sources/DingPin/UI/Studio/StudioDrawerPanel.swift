@@ -302,13 +302,17 @@ public final class StudioDrawerPanel: NSPanel {
                 state.seenAlertEventIDs.formUnion(newEvents.map(\.id))
                 state.previewSampleEvent = nil
                 state.activePeekEventID = newest.id
-                state.isAlertPeeking = true
                 state.isTucked = false
                 state.showsHoverSummary = false
                 autoTuckTask?.cancel()
                 autoTuckTask = nil
                 hoverSummaryTask?.cancel()
-                scheduleAlertAutoDismiss()
+                if appState.persisted.studioCapsuleAlertPeekEnabled && appState.persisted.studioCapsuleAlertPeekSeconds > 0 {
+                    state.isAlertPeeking = true
+                    scheduleAlertAutoDismiss()
+                } else {
+                    state.isAlertPeeking = false
+                }
                 onNewAlertArrived?(newest.pinID)
             }
         }
@@ -355,7 +359,7 @@ public final class StudioDrawerPanel: NSPanel {
         state.containerLayout = layout
 
         let target = layout.panelFrame
-        minSize = NSSize(width: min(10, target.width), height: min(16, target.height))
+        minSize = NSSize(width: min(8, target.width), height: min(8, target.height))
         maxSize = NSSize(width: max(480, target.width), height: max(260, target.height))
 
         let oldFrame = frame
@@ -364,7 +368,10 @@ public final class StudioDrawerPanel: NSPanel {
            abs(oldFrame.size.width - target.size.width) >= 1 ||
            abs(oldFrame.size.height - target.size.height) >= 1 {
             snapTask?.cancel()
-            setFrame(target, display: false)
+            snapTask = nil
+            setFrame(target, display: true)
+            capsuleView.needsLayout = true
+            capsuleView.layoutSubtreeIfNeeded()
         }
         publishCapsuleGeometry()
     }
@@ -384,13 +391,13 @@ public final class StudioDrawerPanel: NSPanel {
             presState = .alertPeek
         } else if effectiveUnreadCount > 0 {
             presState = .unread
-        } else if hasRunningAgent {
-            presState = .active
         } else if state.isTucked
                     && state.dockAnchor.edge != .floating
                     && appState.persisted.studioCapsuleAutoTuck
                     && !state.isCapsuleHovered {
             presState = .tucked
+        } else if hasRunningAgent {
+            presState = .active
         } else {
             presState = .resting
         }
@@ -411,9 +418,9 @@ public final class StudioDrawerPanel: NSPanel {
         let accessorySize: CGSize?
         if activeEvent != nil {
             let m = sizePreset.metrics
-            accessorySize = CGSize(width: max(280, m.alertCardWidth), height: max(96, m.alertCardHeight + 16))
+            accessorySize = CGSize(width: max(228, m.alertCardWidth), height: max(34, m.alertCardHeight))
         } else if state.showsHoverSummary {
-            accessorySize = CGSize(width: 236, height: 34)
+            accessorySize = CGSize(width: 212, height: 30)
         } else {
             accessorySize = nil
         }
@@ -498,7 +505,6 @@ public final class StudioDrawerPanel: NSPanel {
         guard appState.persisted.studioCapsuleAutoTuck,
               state.isMinimized,
               state.dockAnchor.edge != .floating,
-              !appState.agentHooks.sessions.values.contains(where: { $0.phase == .working }),
               !state.isTucked,
               !state.isDragging,
               !state.isCapsuleHovered,
@@ -509,13 +515,12 @@ public final class StudioDrawerPanel: NSPanel {
         }
         autoTuckTask = Task { @MainActor [weak self] in
             defer { self?.autoTuckTask = nil }
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
             guard let self,
                   !Task.isCancelled,
                   self.appState.persisted.studioCapsuleAutoTuck,
                   self.state.isMinimized,
                   self.state.dockAnchor.edge != .floating,
-                  !self.appState.agentHooks.sessions.values.contains(where: { $0.phase == .working }),
                   !self.state.isDragging,
                   !self.state.isCapsuleHovered,
                   !self.state.isAlertPeeking,
@@ -531,11 +536,12 @@ public final class StudioDrawerPanel: NSPanel {
     private func handleHeaderDragChanged(_ translation: CGSize) {
         guard transitionTask == nil else { return }
         let pointer = NSEvent.mouseLocation
-        let targetDisplay = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? targetScreen()
+        let targetDisplay = screenContainingOrNearest(pointer: pointer) ?? targetScreen()
         let visible = targetDisplay?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
 
         if dragStartCapsuleCenter == nil {
             snapTask?.cancel()
+            snapTask = nil
             autoTuckTask?.cancel()
             hoverSummaryTask?.cancel()
             alertDismissTask?.cancel()
@@ -572,7 +578,11 @@ public final class StudioDrawerPanel: NSPanel {
                     visibleFrame: visible
                 )
                 state.containerLayout = startLayout
-                setFrame(startLayout.panelFrame, display: false)
+                minSize = NSSize(width: min(8, startLayout.panelFrame.width), height: min(8, startLayout.panelFrame.height))
+                maxSize = NSSize(width: max(480, startLayout.panelFrame.width), height: max(260, startLayout.panelFrame.height))
+                setFrame(startLayout.panelFrame, display: true)
+                capsuleView.needsLayout = true
+                capsuleView.layoutSubtreeIfNeeded()
                 dragStartCapsuleCenter = CGPoint(x: startLayout.capsuleScreenFrame.midX, y: startLayout.capsuleScreenFrame.midY)
                 dragStartPanelOrigin = startLayout.panelFrame.origin
                 dragCapsuleLocalRect = startLayout.capsuleLocalRect
@@ -650,7 +660,7 @@ public final class StudioDrawerPanel: NSPanel {
         }
 
         let pointer = NSEvent.mouseLocation
-        let targetDisplay = NSScreen.screens.first(where: { $0.frame.contains(pointer) })
+        let targetDisplay = screenContainingOrNearest(pointer: pointer)
             ?? NSScreen.screens.first(where: { $0.frame.intersects(frame) })
             ?? NSScreen.main
         let visible = targetDisplay?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -663,25 +673,36 @@ public final class StudioDrawerPanel: NSPanel {
             allowFreeFloat: appState.persisted.studioCapsuleAllowFreeFloat
         )
         state.dockAnchor = resolvedAnchor
+        state.isTucked = false
         onDockAnchorChanged?(resolvedAnchor)
 
         let targetLayout = computeCollapsedContainerLayout(in: visible)
         let targetPanelFrame = targetLayout.panelFrame
         state.containerLayout = targetLayout
+        minSize = NSSize(width: min(8, targetPanelFrame.width), height: min(8, targetPanelFrame.height))
+        maxSize = NSSize(width: max(480, targetPanelFrame.width), height: max(260, targetPanelFrame.height))
 
         snapTask?.cancel()
+        snapTask = nil
         if ThemeManager.shouldReduceMotion {
-            setFrame(targetPanelFrame, display: false)
+            setFrame(targetPanelFrame, display: true)
+            capsuleView.needsLayout = true
+            capsuleView.layoutSubtreeIfNeeded()
+            orderFrontRegardless()
             publishCapsuleGeometry()
             scheduleAutoTuckIfNeeded()
         } else {
             let startOrigin = CGPoint(
-                x: (currentCap.midX - targetPanelFrame.width * 0.5).rounded(),
-                y: (currentCap.midY - targetPanelFrame.height * 0.5).rounded()
+                x: min(max((currentCap.midX - targetPanelFrame.width * 0.5).rounded(), visible.minX), visible.maxX - targetPanelFrame.width),
+                y: min(max((currentCap.midY - targetPanelFrame.height * 0.5).rounded(), visible.minY), visible.maxY - targetPanelFrame.height)
             )
-            setFrame(CGRect(origin: startOrigin, size: targetPanelFrame.size), display: false)
+            ignoresMouseEvents = false
+            setFrame(CGRect(origin: startOrigin, size: targetPanelFrame.size), display: true)
+            capsuleView.needsLayout = true
+            capsuleView.layoutSubtreeIfNeeded()
             let targetOrigin = targetPanelFrame.origin
             snapTask = Task { @MainActor [weak self] in
+                defer { self?.snapTask = nil }
                 for step in 1...8 {
                     try? await Task.sleep(for: .milliseconds(12))
                     guard let self, !Task.isCancelled else { return }
@@ -692,7 +713,11 @@ public final class StudioDrawerPanel: NSPanel {
                     self.setFrameOrigin(CGPoint(x: x, y: y))
                 }
                 guard let self, !Task.isCancelled else { return }
-                self.setFrameOrigin(targetOrigin)
+                self.setFrame(targetPanelFrame, display: true)
+                self.capsuleView.needsLayout = true
+                self.capsuleView.layoutSubtreeIfNeeded()
+                self.orderFrontRegardless()
+                self.snapTask = nil
                 self.publishCapsuleGeometry()
                 self.scheduleAutoTuckIfNeeded()
             }
@@ -704,6 +729,34 @@ public final class StudioDrawerPanel: NSPanel {
     private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
         let currentEdge = state.dockAnchor.edge
+
+        if appState.totalUnreadCapsuleCount > 0 {
+            let jumpItem = NSMenuItem(
+                title: "定位到最近会话",
+                action: #selector(CapsuleContextMenuHandler.jumpLatestSession(_:)),
+                keyEquivalent: ""
+            )
+            jumpItem.target = contextMenuHandler
+            menu.addItem(jumpItem)
+
+            let readAllItem = NSMenuItem(
+                title: "全部标记已读",
+                action: #selector(CapsuleContextMenuHandler.markAllRead(_:)),
+                keyEquivalent: ""
+            )
+            readAllItem.target = contextMenuHandler
+            menu.addItem(readAllItem)
+            menu.addItem(.separator())
+        }
+
+        let muteTitle = appState.isAlertsMutedEffective ? "恢复提醒" : "暂停提醒 30 分钟"
+        let muteItem = NSMenuItem(
+            title: muteTitle,
+            action: #selector(CapsuleContextMenuHandler.toggleMuteAlerts(_:)),
+            keyEquivalent: ""
+        )
+        muteItem.target = contextMenuHandler
+        menu.addItem(muteItem)
 
         let homeItem = NSMenuItem(
             title: "打开 Tally 伴侣",
@@ -747,6 +800,14 @@ public final class StudioDrawerPanel: NSPanel {
         stealthItem.state = appState.isStealthEnabled ? .on : .off
         menu.addItem(stealthItem)
 
+        let settingsItem = NSMenuItem(
+            title: "打开设置…",
+            action: #selector(CapsuleContextMenuHandler.openCapsuleSettings(_:)),
+            keyEquivalent: ","
+        )
+        settingsItem.target = contextMenuHandler
+        menu.addItem(settingsItem)
+
         menu.addItem(.separator())
 
         let hideItem = NSMenuItem(
@@ -759,6 +820,28 @@ public final class StudioDrawerPanel: NSPanel {
         menu.addItem(hideItem)
 
         return menu
+    }
+
+    fileprivate func handleContextMenuJumpLatest() {
+        appState.jumpToLatestCapsuleAlert()
+    }
+
+    fileprivate func handleContextMenuMarkAllRead() {
+        alertDismissTask?.cancel()
+        state.isAlertPeeking = false
+        state.isAlertCardHovered = false
+        state.activePeekEventID = nil
+        appState.markAllCapsuleAlertsRead()
+        relayoutCollapsedFrame(animated: true)
+        scheduleAutoTuckIfNeeded()
+    }
+
+    fileprivate func handleContextMenuToggleMute() {
+        if appState.isAlertsMutedEffective {
+            appState.resumeAlerts()
+        } else {
+            appState.muteAlertsFor(minutes: 30)
+        }
     }
 
     fileprivate func handleContextMenuEdge(_ edge: CapsuleDockEdge) {
@@ -829,12 +912,14 @@ public final class StudioDrawerPanel: NSPanel {
     }
 
     private func updateCapsuleHover() {
-        guard state.isVisible, state.isMinimized, transitionTask == nil, !isDraggingWindow else { return }
+        guard state.isVisible, state.isMinimized, transitionTask == nil, snapTask == nil, !isDraggingWindow else { return }
         let mouse = NSEvent.mouseLocation
         let capScreen = state.containerLayout?.capsuleScreenFrame ?? frame
         let accScreen = state.containerLayout?.accessoryScreenFrame
 
-        let overCapsule = capScreen.insetBy(dx: -6, dy: -6).contains(mouse)
+        let hitPadX: CGFloat = state.dockAnchor.edge.isVerticalSide ? -12 : -6
+        let hitPadY: CGFloat = state.dockAnchor.edge.isVerticalSide ? -10 : -8
+        let overCapsule = capScreen.insetBy(dx: hitPadX, dy: hitPadY).contains(mouse)
         let overAccessory = accScreen?.insetBy(dx: -6, dy: -8).contains(mouse) ?? false
         let interactive = overCapsule || overAccessory
 
@@ -851,11 +936,7 @@ public final class StudioDrawerPanel: NSPanel {
                     state.isTucked = false
                     relayoutCollapsedFrame(animated: true)
                 }
-                if appState.totalUnreadCapsuleCount > 0 && !state.isAlertPeeking {
-                    state.activePeekEventID = appState.totalUnreadCapsuleAlerts.first?.id
-                    state.isAlertPeeking = true
-                    relayoutCollapsedFrame(animated: true)
-                } else {
+                if !state.isAlertPeeking {
                     scheduleHoverSummaryIfNeeded()
                 }
             } else {
@@ -863,6 +944,10 @@ public final class StudioDrawerPanel: NSPanel {
                 if state.showsHoverSummary {
                     state.showsHoverSummary = false
                     relayoutCollapsedFrame(animated: true)
+                }
+                // Never leave an alert peek stuck on screen after pointer leaves.
+                if state.isAlertPeeking || state.previewSampleEvent != nil {
+                    scheduleAlertAutoDismiss(minimumSeconds: 1)
                 }
                 scheduleAutoTuckIfNeeded()
             }
@@ -876,22 +961,42 @@ public final class StudioDrawerPanel: NSPanel {
               state.previewSampleEvent == nil else {
             return
         }
-        let delayMs = appState.persisted.studioHoverPeekDelayMs
+        let delayMs = max(250, appState.persisted.studioHoverPeekDelayMs)
         hoverSummaryTask = Task { @MainActor [weak self] in
-            if delayMs > 0 {
-                do { try await Task.sleep(for: .milliseconds(delayMs)) } catch { return }
-            }
+            do { try await Task.sleep(for: .milliseconds(delayMs)) } catch { return }
             guard let self,
                   !Task.isCancelled,
                   self.state.isCapsuleHovered,
                   !self.state.isAlertPeeking,
                   self.state.previewSampleEvent == nil else { return }
-            self.state.showsHoverSummary = true
-            self.relayoutCollapsedFrame(animated: true)
+            if self.appState.totalUnreadCapsuleCount > 0 {
+                self.state.activePeekEventID = self.appState.totalUnreadCapsuleAlerts.first?.id
+                self.state.isAlertPeeking = true
+                self.relayoutCollapsedFrame(animated: true)
+                self.scheduleAlertAutoDismiss(minimumSeconds: 3)
+            } else {
+                self.state.showsHoverSummary = true
+                self.relayoutCollapsedFrame(animated: true)
+            }
         }
     }
 
     // MARK: - Screen Helpers
+
+    /// Matches the screen containing `pointer` inclusively along maxX/maxY borders
+    /// (`CGRect.contains` is half-open and returns false when dragging right up to the right/top bezel).
+    private func screenContainingOrNearest(pointer: CGPoint) -> NSScreen? {
+        if let hit = NSScreen.screens.first(where: { $0.frame.insetBy(dx: -2, dy: -2).contains(pointer) }) {
+            return hit
+        }
+        return NSScreen.screens.min(by: { lhs, rhs in
+            let dx1 = max(lhs.frame.minX - pointer.x, 0, pointer.x - lhs.frame.maxX)
+            let dy1 = max(lhs.frame.minY - pointer.y, 0, pointer.y - lhs.frame.maxY)
+            let dx2 = max(rhs.frame.minX - pointer.x, 0, pointer.x - rhs.frame.maxX)
+            let dy2 = max(rhs.frame.minY - pointer.y, 0, pointer.y - rhs.frame.maxY)
+            return (dx1 * dx1 + dy1 * dy1) < (dx2 * dx2 + dy2 * dy2)
+        })
+    }
 
     private func targetScreen() -> NSScreen? {
         if let storedID = state.dockAnchor.displayID,
@@ -942,6 +1047,18 @@ private final class CapsuleContextMenuHandler: NSObject {
 
     @objc func openCapsuleSettings(_ sender: NSMenuItem) {
         owner?.handleContextMenuOpenSettings()
+    }
+
+    @objc func jumpLatestSession(_ sender: NSMenuItem) {
+        owner?.handleContextMenuJumpLatest()
+    }
+
+    @objc func markAllRead(_ sender: NSMenuItem) {
+        owner?.handleContextMenuMarkAllRead()
+    }
+
+    @objc func toggleMuteAlerts(_ sender: NSMenuItem) {
+        owner?.handleContextMenuToggleMute()
     }
 
     @objc func hideCapsule(_ sender: NSMenuItem) {

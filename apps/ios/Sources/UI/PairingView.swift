@@ -23,6 +23,7 @@ public struct PairingView: View {
     @State private var showScannerSheet: Bool = false
     @State private var pendingOpenScanner: Bool = false
     @State private var editingDevice: DeviceBookEntry?
+    @State private var showPaywallSheet: Bool = false
 
     public init(viewModel: MobileSessionViewModel) {
         self.viewModel = viewModel
@@ -118,6 +119,12 @@ public struct PairingView: View {
                 }
             }
         }
+        .sheet(isPresented: $showPaywallSheet) {
+            ProUpgradePaywallSheetView(
+                cloudAccount: viewModel.cloudAccount,
+                onDismiss: { showPaywallSheet = false }
+            )
+        }
         .alert(l10n.t("pair.pin_label"), isPresented: $model.showsPairingPinPrompt) {
             SecureField(l10n.t("pair.pin_placeholder"), text: $retryPin)
                 .textInputAutocapitalization(.never)
@@ -185,28 +192,28 @@ public struct PairingView: View {
         }
     }
 
-    // MARK: - Bottom Bar (Porcelain Deck Floating Tab Capsule)
+    // MARK: - Bottom Bar (Flight Deck Floating Capsule, DESIGN.md §4)
 
     private func bottomLobbyTabBar(palette: DingPinMobilePalette) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             lobbyTabButton(
                 tab: .devices,
-                title: l10n.t("lobby.recent_devices"),
+                title: l10n.t("mobile.tab.devices"),
                 palette: palette
             )
             lobbyTabButton(
                 tab: .settings,
-                title: l10n.t("mobile.tab.mine", default: "我的"),
+                title: l10n.t("mobile.tab.mine"),
                 palette: palette
             )
         }
         .padding(6)
-        .frame(height: 64)
-        .background(palette.surface, in: Capsule())
+        .frame(height: 62)
+        .background(palette.dockGlass, in: Capsule())
         .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.6))
-        .shadow(color: .black.opacity(palette.isDark ? 0.24 : 0.06), radius: 22, y: 8)
-        .padding(.horizontal, 20)
-        .padding(.bottom, 8)
+        .shadow(color: .black.opacity(palette.isDark ? 0.28 : 0.10), radius: 20, y: 6)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     private func lobbyTabButton(
@@ -215,25 +222,26 @@ public struct PairingView: View {
         palette: DingPinMobilePalette
     ) -> some View {
         let active = selectedTab == tab
+        let fg = active ? palette.selectedViolet : palette.ink
         return Button {
             if !viewModel.connectionPhase.isConnecting { selectedTab = tab }
         } label: {
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 Image(systemName: tab == .devices ? "desktopcomputer" : "person.crop.circle")
-                    .font(.system(size: 16, weight: active ? .semibold : .regular))
+                    .font(.system(size: 18, weight: active ? .semibold : .medium))
                 Text(title)
-                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                    .font(.system(size: 10, weight: .semibold))
                     .lineLimit(1)
             }
-            .foregroundStyle(active ? palette.ink : palette.muted)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(active ? palette.recessed : .clear, in: Capsule())
+            .foregroundStyle(fg)
+            .frame(maxWidth: .infinity, minHeight: 48, maxHeight: 48)
+            .background(active ? palette.tabWell : Color.clear, in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: - Header Strip
+    // MARK: - Header Strip (Compact 44pt)
 
     private func headerBar(
         palette: DingPinMobilePalette,
@@ -246,61 +254,58 @@ public struct PairingView: View {
             savedDevices.allSatisfy { viewModel.probeResults[$0.id] == nil }
         let litOnline = !savedDevices.isEmpty && onlineCount > 0
 
-        let readoutText: String = {
-            if savedDevices.isEmpty {
-                return l10n.t("app.tagline")
-            }
-            if isCheckingInitialStatus {
-                return l10n.t("lobby.checking_status")
-            }
+        let statusChip: String? = {
+            if savedDevices.isEmpty { return nil }
+            if isCheckingInitialStatus { return l10n.t("lobby.checking_status") }
             return l10n.f("lobby.online_summary", "\(onlineCount)", "\(savedDevices.count)")
         }()
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                TallyLogo()
-                    .frame(width: 28, height: 28)
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                Text(l10n.t("app.name"))
-                    .font(.system(size: 32, weight: .medium, design: .serif))
-                    .tracking(-0.6)
-                    .foregroundStyle(palette.ink)
-                Circle()
-                    .fill(palette.vermilion)
-                    .frame(width: 6, height: 6)
-                Spacer(minLength: 0)
-                Button {
-                    showAddDeviceSheet = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(isConnecting ? palette.muted : palette.ink)
-                        .frame(width: 44, height: 44)
-                        .background(palette.surface, in: Circle())
-                        .overlay(Circle().strokeBorder(palette.border, lineWidth: 0.6))
-                        .shadow(color: .black.opacity(palette.isDark ? 0 : 0.04), radius: 8, y: 3)
+        return HStack(spacing: 8) {
+            TallyLogo()
+                .frame(width: 24, height: 24)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            Text(l10n.t("app.name"))
+                .font(.system(size: 18, weight: .semibold))
+                .tracking(-0.3)
+                .foregroundStyle(palette.ink)
+                .lineLimit(1)
+
+            if let statusChip {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(litOnline ? palette.emerald : palette.muted.opacity(0.45))
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                    Text(statusChip)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.muted)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .disabled(isConnecting)
-                .accessibilityLabel(l10n.t("lobby.add_device"))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(palette.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.6))
             }
 
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(litOnline ? palette.emerald : palette.muted.opacity(0.45))
-                    .frame(width: 7, height: 7)
-                    .accessibilityHidden(true)
+            Spacer(minLength: 4)
 
-                Text(readoutText)
-                    .font(.system(size: 13.5, weight: .regular))
-                    .monospacedDigit()
-                    .foregroundStyle(palette.muted)
-                    .lineLimit(1)
+            Button {
+                showAddDeviceSheet = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(isConnecting ? palette.muted : palette.ink)
+                    .frame(width: 34, height: 34)
+                    .background(palette.surface, in: Circle())
+                    .overlay(Circle().strokeBorder(palette.border, lineWidth: 0.6))
             }
+            .buttonStyle(.plain)
+            .disabled(isConnecting)
+            .accessibilityLabel(l10n.t("lobby.add_device"))
         }
         .padding(.horizontal, BrushedReelTokens.pageMargin)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
+        .frame(height: 44)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -313,21 +318,64 @@ public struct PairingView: View {
     ) -> some View {
         let savedDevices = viewModel.savedDevices
         let cloud = viewModel.cloudAccount
-        let quotaBadge: String? = {
+        let quotaCountText: String? = {
             guard cloud.isCloudEnabled, cloud.isLoggedIn else { return nil }
             let boundCount = cloud.syncedDevices.filter { $0.deviceRole.lowercased() == "host" }.count
-            return "\(l10n.f("hosts.quota_badge", "\(boundCount)", "\(cloud.effectiveMaxBoundHosts)")) · \(cloud.entitlement.plan.badgeLabel)"
+            return l10n.f("hosts.quota_badge", "\(boundCount)", "\(cloud.effectiveMaxBoundHosts)")
         }()
 
-        return VStack(alignment: .leading, spacing: 12) {
-            sectionHeaderBar(
-                title: l10n.t("lobby.recent_devices"),
-                badgeText: quotaBadge,
-                metal: metal,
-                canRefresh: !isConnecting,
-                refreshing: viewModel.isRefreshingDevices,
-                onRefresh: viewModel.refreshDevices
-            )
+        return VStack(alignment: .leading, spacing: 8) {
+            // Compact utility strip (no duplicate "我的设备" big title)
+            HStack(spacing: 8) {
+                if let quotaCountText {
+                    Button {
+                        showPaywallSheet = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(quotaCountText)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.muted)
+                            Text(cloud.entitlement.plan.badgeLabel)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(cloud.isPro ? metal.chipSageInk : palette.ink)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(cloud.isPro ? metal.chipSage : palette.tabWell, in: Capsule())
+                            if !cloud.isPro {
+                                Text("升级 ›")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(palette.selectedViolet)
+                            }
+                        }
+                        .padding(.leading, 10)
+                        .padding(.trailing, cloud.isPro ? 6 : 9)
+                        .frame(height: 28)
+                        .background(palette.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.6))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+                Button(action: viewModel.refreshDevices) {
+                    Group {
+                        if viewModel.isRefreshingDevices {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(palette.muted)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(!isConnecting ? palette.muted : palette.muted.opacity(0.4))
+                        }
+                    }
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(l10n.t("btn.refresh"))
+                .disabled(isConnecting)
+            }
 
             if let progress = viewModel.connectionProgress, (isConnecting || viewModel.relayProPrompt != nil) {
                 connectionProgressCard(progress: progress, isConnecting: isConnecting, palette: palette, metal: metal)
@@ -1035,7 +1083,7 @@ public struct PairingView: View {
             let formatted = "\(String(digits[0..<3])) \(String(digits[3..<6])) \(String(digits[6..<9]))"
             let passwordless = entry.savedPin.isEmpty &&
                 (!entry.resolvedCloudHostId.isEmpty || !entry.resolvedEndpointId.isEmpty || !entry.remoteDeviceId.isEmpty)
-            return passwordless ? "\(formatted) · 免扫码直连" : formatted
+            return passwordless ? "\(formatted) · \(l10n.t("lobby.direct_tag"))" : formatted
         }
         let target = entry.displayTarget
         if !target.isEmpty && target != entry.displayAlias {

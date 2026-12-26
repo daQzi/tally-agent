@@ -125,6 +125,8 @@ public struct EntitlementFeatures: Codable, Sendable, Equatable {
     public let accountDeviceSync: Bool
     public let cloudBlindPush: Bool
     public let mobileTeleprompter: Bool
+    public let highFPS: Bool
+    public let highFPSLimitedFree: Bool
 
     public init(
         managedAI: Bool = true,
@@ -132,7 +134,9 @@ public struct EntitlementFeatures: Codable, Sendable, Equatable {
         proRelay: Bool = false,
         accountDeviceSync: Bool = true,
         cloudBlindPush: Bool = true,
-        mobileTeleprompter: Bool = true
+        mobileTeleprompter: Bool = true,
+        highFPS: Bool = true,
+        highFPSLimitedFree: Bool = false
     ) {
         self.managedAI = managedAI
         self.managedSTT = managedSTT
@@ -140,6 +144,8 @@ public struct EntitlementFeatures: Codable, Sendable, Equatable {
         self.accountDeviceSync = accountDeviceSync
         self.cloudBlindPush = cloudBlindPush
         self.mobileTeleprompter = mobileTeleprompter
+        self.highFPS = highFPS
+        self.highFPSLimitedFree = highFPSLimitedFree
     }
 
     enum CodingKeys: String, CodingKey {
@@ -149,6 +155,8 @@ public struct EntitlementFeatures: Codable, Sendable, Equatable {
         case accountDeviceSync = "account_device_sync"
         case cloudBlindPush = "cloud_blind_push"
         case mobileTeleprompter = "mobile_teleprompter"
+        case highFPS = "high_fps"
+        case highFPSLimitedFree = "high_fps_limited_free"
     }
 
     public init(from decoder: Decoder) throws {
@@ -159,6 +167,8 @@ public struct EntitlementFeatures: Codable, Sendable, Equatable {
         accountDeviceSync = try c.decodeIfPresent(Bool.self, forKey: .accountDeviceSync) ?? true
         cloudBlindPush = try c.decodeIfPresent(Bool.self, forKey: .cloudBlindPush) ?? true
         mobileTeleprompter = try c.decodeIfPresent(Bool.self, forKey: .mobileTeleprompter) ?? true
+        highFPS = try c.decodeIfPresent(Bool.self, forKey: .highFPS) ?? true
+        highFPSLimitedFree = try c.decodeIfPresent(Bool.self, forKey: .highFPSLimitedFree) ?? false
     }
 }
 
@@ -690,13 +700,15 @@ public struct RedeemCodeResponse: Codable, Sendable, Equatable {
 }
 
 public struct AgentVoiceReplyPayload: Codable, Sendable, Equatable {
+    public let requestID: String?
     public let sessionID: String
     public let agent: String
     public let text: String
     public let submit: Bool
     public let source: String
 
-    public init(sessionID: String, agent: String = "", text: String, submit: Bool = true, source: String = "voice_draft") {
+    public init(requestID: String? = nil, sessionID: String, agent: String = "", text: String, submit: Bool = true, source: String = "voice_draft") {
+        self.requestID = requestID
         self.sessionID = sessionID
         self.agent = agent
         self.text = text
@@ -705,6 +717,7 @@ public struct AgentVoiceReplyPayload: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
         case sessionID = "session_id"
         case agent
         case text

@@ -2,8 +2,8 @@
 "CFBundleDisplayName" = "Tally Agent";
 "CFBundleName" = "Tally Agent";
 "NSScreenCaptureUsageDescription" = "Tally 需要屏幕录制权限，才能预览你选择的窗口或显示器、检测画面变化，并在连接的设备上显示画面。";
-"NSMicrophoneUsageDescription" = "Tally 仅在您主动开启“实时听窗”且启用麦克风双轨混音时采集麦克风音频，用于识别您的实时提问与回声门控，不会在后台静默录音或上传。";
-"NSSpeechRecognitionUsageDescription" = "Tally 仅在您主动开启“实时听窗”时使用语音识别将窗口声音与提问实时转为字幕，供本地 AI 副驾分析与速记导出。";
+"NSMicrophoneUsageDescription" = "Tally Agent 仅在你按住说话或使用语音输入向电脑发送指令时访问麦克风，不会在后台录音。";
+"NSSpeechRecognitionUsageDescription" = "Tally Agent 仅在你主动使用语音输入时将语音转为文字草稿，用于回复编程助手或远控输入。";
 "NSCalendarsUsageDescription" = "Tally 仅在本地只读读取您的系统日历会议标题、时间与参会人，用于在开会前提供「一键开听」提醒并自动填充会前背景卡。不会修改日历或上传日程。";
 "NSCalendarsFullAccessUsageDescription" = "Tally 仅在本地只读读取您的系统日历会议标题、时间与参会人，用于在开会前提供「一键开听」提醒并自动填充会前背景卡。不会修改日历或上传日程。";
 "NSLocalNetworkUsageDescription" = "Tally 仅在您主动启用局域网加密协同或远控连接时访问本地网络，绝不后台扫描或擅自上传桌面数据。";

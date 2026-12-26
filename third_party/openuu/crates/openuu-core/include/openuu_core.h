@@ -222,6 +222,9 @@ void openuu_stop_host(OpenUURuntime *rt);
 /// Never defer first/recovery frames. *max_kbps is an additional ceiling (0 = no ceiling).
 int32_t openuu_video_encode_budget(OpenUURuntime *rt, uint32_t window_id, uint32_t *max_kbps);
 
+/// Host-only switch for Direct Unlimited Quality (mode 99 on non-relay LAN/P2P paths).
+int32_t openuu_set_video_unlimited_direct(OpenUURuntime *rt, bool enabled);
+
 /// Send a video frame (Host -> Client). Returns 0 on success.
 int32_t openuu_send_video_frame(
     OpenUURuntime *rt,
@@ -468,6 +471,27 @@ int32_t openuu_start_remote_session(
 int32_t openuu_stop_remote_session(
     OpenUURuntime *rt,
     uint32_t window_id
+);
+
+/// Host-only policy gate for Remote File Manager and Remote Terminal (PTY / ConPTY).
+/// `restricted_root` may be NULL or empty to allow default home/system browsing (protected delete still enforced).
+int32_t openuu_set_remote_tools_policy(
+    OpenUURuntime *rt,
+    bool allow_files,
+    bool allow_terminal,
+    const char *restricted_root
+);
+
+/// Client -> Host: send a Remote File Manager request JSON (`list_dir`, `stat`, `mkdir`, `delete`, `rename`, `read_chunk`, `write_chunk`).
+int32_t openuu_send_fs_request_json(
+    OpenUURuntime *rt,
+    const char *req_json
+);
+
+/// Client -> Host: send a Remote Terminal command JSON (`open`, `data`, `resize`, `close`, `credit`).
+int32_t openuu_send_term_command_json(
+    OpenUURuntime *rt,
+    const char *cmd_json
 );
 
 /// Returns the compiled OpenUU Core semantic version string (e.g. "0.7.0").

@@ -396,7 +396,7 @@ struct AgentHookTests {
         #expect(detail.contains("[REDACTED]"))
     }
 
-    @Test("Zero-watch auto-notify, completion-on & auto-install defaults are enforced")
+    @Test("Zero-watch auto-notify, completion+attention+failure defaults & auto-install are enforced")
     func strictGatingAndCompletionDefaults() throws {
         let cfg = AgentHookConfig()
         #expect(cfg.enabled == true)
@@ -423,6 +423,8 @@ struct AgentHookTests {
         #expect(AgentHookPhase.working.shouldNotify(notifyOnCompletion: true) == false)
         #expect(AgentHookPhase.idle.shouldNotify(notifyOnCompletion: true) == false)
         #expect(AgentHookPhase.completed.shouldNotify(notifyOnCompletion: false) == false)
+        #expect(AgentHookPhase.needsAttention.shouldNotify(notifyOnCompletion: false) == true)
+        #expect(AgentHookPhase.failed.shouldNotify(notifyOnCompletion: false) == true)
     }
 
     @Test("AgentHookInstaller cleanly installs, preserves user config/backups, and uninstalls all 9 agents")
@@ -515,12 +517,15 @@ struct AgentHookTests {
             #expect(installer.detectStatus(for: kind) == .installed)
         }
 
-        // Verify Antigravity preserved "orca-status" alongside "tally-hook"
+        // Verify Antigravity preserved "orca-status", narrowed PreToolUse matcher, and dropped SessionStart/PreInvocation
         let installedAgy = try String(contentsOf: agyHooksURL, encoding: .utf8)
         #expect(installedAgy.contains("\"orca-status\""))
         #expect(installedAgy.contains("echo keep-orca"))
         #expect(installedAgy.contains("--agent antigravity --event Stop --json-stdout"))
         #expect(installedAgy.contains("--agent antigravity --event PreToolUse\""))
+        #expect(installedAgy.contains("ask_question|request_user_input"))
+        #expect(!installedAgy.contains("--event SessionStart"))
+        #expect(!installedAgy.contains("--event PreInvocation"))
 
         // Verify .tally.bak exists for pre-seeded Claude config and custom hook survived
         let claudeBackup = claudeDir.appendingPathComponent("settings.json.tally.bak")
@@ -608,13 +613,16 @@ struct AgentHookTests {
             executableExists: { _ in false }
         )
 
-        // Seed ~/.codex with an Orca hook AND a stale 1-event tally-hook entry
+        // Seed ~/.codex with an Orca hook, a stale SessionStart tally-hook entry, AND a Stop entry
         let codexDir = installer.configDirectoryURL(for: .codex)
         try fm.createDirectory(at: codexDir, withIntermediateDirectories: true)
         let codexHooksURL = installer.primaryConfigURL(for: .codex)
         let staleCodexHooks = """
         {
           "hooks": {
+            "SessionStart": [
+              { "hooks": [{ "type": "command", "command": "\\"\(fakeBin)\\" --agent codex --event SessionStart" }] }
+            ],
             "Stop": [
               { "hooks": [{ "type": "command", "command": ": orca-agent-hook-form=2; echo orca" }] },
               { "hooks": [{ "type": "command", "command": "\\"\(fakeBin)\\" --agent codex --event Stop" }] }
@@ -639,7 +647,8 @@ struct AgentHookTests {
 
         let updatedHooks = try String(contentsOf: codexHooksURL, encoding: .utf8)
         #expect(updatedHooks.contains("orca-agent-hook-form=2"))
-        #expect(updatedHooks.contains("--event SessionStart"))
+        #expect(!updatedHooks.contains("--event SessionStart"))
+        #expect(!updatedHooks.contains("--event PreToolUse"))
         #expect(updatedHooks.contains("--event Interrupt"))
         #expect(updatedHooks.contains("--event PermissionRequest"))
         #expect(updatedHooks.contains("--event Stop"))
@@ -681,7 +690,7 @@ struct AgentHookTests {
         #expect(try commands() == [["orca"], ["echo tally-hook"]])
     }
 
-    @Test("AlertPresenceRouter alerts even inside focused agent windows and escalates when away")
+    @Test("AlertPresenceRouter stays silent inside focused agent windows and escalates when away")
     func presenceRouterMatrix() {
         // 1. Paused overrides everything
         let paused = PresenceSnapshot(
@@ -693,19 +702,14 @@ struct AgentHookTests {
         )
         #expect(AlertPresenceRouter.route(paused, allowRemote: true, externalPushConfigured: true) == .silent)
 
-        // 2. Actively focused and interacting -> STILL alerts on desktop & capsule (user request)
+        // 2. Actively focused and interacting -> stays completely silent (no popup annoyance!)
         let activeTarget = PresenceSnapshot(
             isScreenLocked: false,
             idleSeconds: 3,
             isTargetWindowFocused: true,
             hasConnectedMobile: false
         )
-        #expect(AlertPresenceRouter.route(activeTarget, allowRemote: true, externalPushConfigured: true) == AlertRoutingDecision(
-            showDesktopBanner: true,
-            updateCapsuleAndDock: true,
-            pushOnlineMobile: false,
-            dispatchExternalWebhook: false
-        ))
+        #expect(AlertPresenceRouter.route(activeTarget, allowRemote: true, externalPushConfigured: true) == .silent)
 
         // 3. Focused target but idle past away threshold -> away routing
         let idleOnTarget = PresenceSnapshot(
@@ -746,6 +750,77 @@ struct AgentHookTests {
             alwaysExternalPush: true
         )
         #expect(AlertPresenceRouter.route(elsewherePush, allowRemote: false, externalPushConfigured: true).dispatchExternalWebhook == true)
+    }
+
+    @Test("AgentFocusMatcher auto-dismisses matching window or session title and protects unrelated windows")
+    func focusMatcherAutoDismiss() {
+        // Exact window ID match clears immediately
+        #expect(AgentFocusMatcher.matchesFocusedWindow(
+            frontPID: 400,
+            frontBundleID: "com.todesktop.230313mzl4w4u92",
+            frontAppName: "Cursor",
+            focusedWindowID: 901,
+            focusedWindowTitle: "Other Window",
+            frontAppWindowCount: 3,
+            alertAgent: .cursor,
+            alertPID: 400,
+            alertAncestorPIDs: [400],
+            alertWindowID: 901,
+            alertProjectName: "tally-agent",
+            alertCwd: "/Users/dev/tally-agent",
+            unreadCountForSamePID: 2
+        ) == true)
+
+        // Different window in same multi-window IDE with unrelated title does NOT clear
+        #expect(AgentFocusMatcher.matchesFocusedWindow(
+            frontPID: 400,
+            frontBundleID: "com.todesktop.230313mzl4w4u92",
+            frontAppName: "Cursor",
+            focusedWindowID: 902,
+            focusedWindowTitle: "unrelated-repo — Cursor",
+            frontAppWindowCount: 3,
+            alertAgent: .cursor,
+            alertPID: 400,
+            alertAncestorPIDs: [400],
+            alertWindowID: 901,
+            alertProjectName: "tally-agent",
+            alertCwd: "/Users/dev/tally-agent",
+            unreadCountForSamePID: 2
+        ) == false)
+
+        // Matching project title in same multi-window IDE clears
+        #expect(AgentFocusMatcher.matchesFocusedWindow(
+            frontPID: 400,
+            frontBundleID: "com.todesktop.230313mzl4w4u92",
+            frontAppName: "Cursor",
+            focusedWindowID: 902,
+            focusedWindowTitle: "AgentHookCenter.swift — tally-agent",
+            frontAppWindowCount: 3,
+            alertAgent: .cursor,
+            alertPID: 400,
+            alertAncestorPIDs: [400],
+            alertWindowID: 901,
+            alertProjectName: "tally-agent",
+            alertCwd: "/Users/dev/tally-agent",
+            unreadCountForSamePID: 2
+        ) == true)
+
+        // Unrelated app (browser) never clears
+        #expect(AgentFocusMatcher.matchesFocusedWindow(
+            frontPID: 999,
+            frontBundleID: "com.apple.Safari",
+            frontAppName: "Safari",
+            focusedWindowID: 1200,
+            focusedWindowTitle: "tally-agent — GitHub",
+            frontAppWindowCount: 1,
+            alertAgent: .claudeCode,
+            alertPID: 400,
+            alertAncestorPIDs: [400],
+            alertWindowID: 901,
+            alertProjectName: "tally-agent",
+            alertCwd: "/Users/dev/tally-agent",
+            unreadCountForSamePID: 1
+        ) == false)
     }
 
     @Test("WebhookPayloadBuilder supports ntfy, Bark group, and hideDetails redaction")

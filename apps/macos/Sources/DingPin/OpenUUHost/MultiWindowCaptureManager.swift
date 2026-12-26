@@ -127,7 +127,9 @@ final class MultiWindowCaptureManager {
     private var recoveryTasks: [UInt32: Task<Void, Never>] = [:]
     private var desktopGeneration: UInt64 = 0
     nonisolated private let sessionGeneration = OSAllocatedUnfairLock<UInt64>(initialState: 0)
-    var onCaptureState: ((UInt32, String) -> Void)?
+    var onCaptureState: ((UInt32, String, String?) -> Void)?
+    var ensureDisplayAwakeProvider: (() async -> Bool)?
+    var isScreenLockedProvider: (() -> Bool)?
 
     nonisolated var currentSessionGeneration: UInt64 {
         sessionGeneration.withLock { $0 }
@@ -231,11 +233,33 @@ final class MultiWindowCaptureManager {
         }
     }
     private var entitlementRelayCap: EntitlementRelayCap?
+    private var highFPSAllowed: Bool = true
 
     func setEntitlementRelayCap(_ cap: EntitlementRelayCap?) {
         entitlementRelayCap = cap
         for engine in engines.values {
             engine.setEntitlementRelayCap(cap)
+        }
+    }
+
+    func setHighFPSAllowed(_ allowed: Bool) {
+        highFPSAllowed = allowed
+        for engine in engines.values {
+            engine.setHighFPSAllowed(allowed)
+        }
+    }
+
+    func notifyInputActivity(windowID: UInt32) {
+        if windowID != 0, let engine = engines[windowID] {
+            engine.scheduleInputWakeupProbe()
+            return
+        }
+        if let active = mobileFocusWindowID, let engine = engines[active] {
+            engine.scheduleInputWakeupProbe()
+            return
+        }
+        if let first = engines.values.first {
+            first.scheduleInputWakeupProbe()
         }
     }
 
@@ -255,7 +279,7 @@ final class MultiWindowCaptureManager {
         return id != active && !popoverEngines.contains(id)
     }
 
-    func displayDidSleep() {
+    func displayDidSleep(reason: String = "display_asleep") {
         guard !displaySleeping else { return }
         cancelWindowFollow()
         displaySleeping = true
@@ -265,15 +289,32 @@ final class MultiWindowCaptureManager {
         for (id, engine) in engines {
             engine.retire()
             engine.setRemoteEncodingPaused(true)
-            onCaptureState?(id, "recovering")
+            onCaptureState?(id, reason == "screen_locked" ? "failed" : "recovering", reason)
         }
     }
 
     func displayDidWake() {
-        guard displaySleeping else { return }
+        let wasSleeping = displaySleeping
         displaySleeping = false
-        for (id, engine) in engines { recover(id, replacing: engine) }
-        if !sharedBundleIDs.isEmpty { ensurePolling() }
+        if isScreenLockedProvider?() == true {
+            return
+        }
+        if !engines.isEmpty {
+            for (id, engine) in engines { recover(id, replacing: engine) }
+        }
+        if !sharedBundleIDs.isEmpty {
+            ensurePolling()
+            if wasSleeping || engines.isEmpty {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if self.sharedBundleIDs.contains(Self.fullDesktopBundleID) {
+                        await self.startFullDesktopSharing()
+                    } else {
+                        await self.syncAppWindows(forcePublish: true)
+                    }
+                }
+            }
+        }
     }
 
     private func cancelRecovery() {
@@ -297,7 +338,7 @@ final class MultiWindowCaptureManager {
         guard !displaySleeping, engines[id] === old, recoveryTasks[id] == nil else { return }
         let originalPID = lastAppWindows.first { $0.windowID == id }?.owningApplication?.processID
         old.retire()
-        onCaptureState?(id, "recovering")
+        onCaptureState?(id, "recovering", nil)
         recoveryTasks[id] = Task { [weak self] in
             guard let self else { return }
             defer { if !Task.isCancelled { self.recoveryTasks[id] = nil } }
@@ -339,6 +380,7 @@ final class MultiWindowCaptureManager {
                     self.onWindowContentInset?(id, .zero, nil)
                     // Changes during recovery were delivered to the retired engine.
                     next.setEntitlementRelayCap(self.entitlementRelayCap)
+                    next.setHighFPSAllowed(self.highFPSAllowed)
                     next.setNetworkTier(self.networkTier, rttMs: self.linkRTTMs)
                     next.setClientQuality(self.clientQuality)
                     next.setRemoteEncodingPaused(self.shouldPauseEncoding(id))
@@ -352,7 +394,12 @@ final class MultiWindowCaptureManager {
                     OpenUULogger.shared.warn("CAPTURE", "recovery win=\(id) error=\(error.localizedDescription)")
                 }
             }
-            if !Task.isCancelled, self.engines[id] === old { self.onCaptureState?(id, "failed") }
+            if !Task.isCancelled, self.engines[id] === old {
+                let failReason = (self.isScreenLockedProvider?() == true)
+                    ? "screen_locked"
+                    : (CGDisplayIsAsleep(CGMainDisplayID()) != 0 ? "display_asleep" : "capture_failed")
+                self.onCaptureState?(id, "failed", failReason)
+            }
         }
     }
 
@@ -388,6 +435,25 @@ final class MultiWindowCaptureManager {
         sharedBundleIDs.insert(bundleID)
         // Do not encode every sibling while the phone waits for the first topology.
         if requestedWindowID != 0 { setMobileFocusWindow(requestedWindowID) }
+        // Before enumerating or capturing windows, wake a sleeping display and fast-fail if locked.
+        let targetForStatus = requestedWindowID
+        if displaySleeping || CGDisplayIsAsleep(CGMainDisplayID()) != 0 {
+            onCaptureState?(targetForStatus, "recovering", "waking_display")
+            let awake = await (ensureDisplayAwakeProvider?() ?? (CGDisplayIsAsleep(CGMainDisplayID()) == 0))
+            guard !Task.isCancelled else { return }
+            if !awake {
+                displaySleeping = true
+                OpenUULogger.shared.warn("CAPTURE", "addSharedApp deferred: display still asleep bundle_id=\(bundleID)")
+                onCaptureState?(targetForStatus, "failed", "display_asleep")
+                return
+            }
+            displaySleeping = false
+        }
+        if isScreenLockedProvider?() == true {
+            OpenUULogger.shared.warn("CAPTURE", "addSharedApp blocked: host screen locked bundle_id=\(bundleID)")
+            onCaptureState?(targetForStatus, "failed", "screen_locked")
+            return
+        }
         // In Virtual Display mode, keep main desktop untouched (avoid foreground activation or window raising on host)
         // and prepare the virtual display BEFORE capturing/syncing windows.
         let isolateOnVD = useVirtualDisplayMode && !isRelocationPaused
@@ -469,7 +535,12 @@ final class MultiWindowCaptureManager {
         guard !Task.isCancelled, generation == desktopGeneration else { return }
         if displaySleeping {
             OpenUULogger.shared.warn("CAPTURE", "startFullDesktopSharing deferred: display still asleep")
-            onCaptureState?(Self.fullDesktopWindowID, "recovering")
+            onCaptureState?(Self.fullDesktopWindowID, "failed", "display_asleep")
+            return
+        }
+        if isScreenLockedProvider?() == true {
+            OpenUULogger.shared.warn("CAPTURE", "startFullDesktopSharing blocked: host screen locked")
+            onCaptureState?(Self.fullDesktopWindowID, "failed", "screen_locked")
             return
         }
         do {
@@ -494,7 +565,7 @@ final class MultiWindowCaptureManager {
             let mainID = CGMainDisplayID()
             guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
                 onStatus?(OpenUUL10n.t("log.host_no_main_display"))
-                onCaptureState?(Self.fullDesktopWindowID, "failed")
+                onCaptureState?(Self.fullDesktopWindowID, "failed", isScreenLockedProvider?() == true ? "screen_locked" : "capture_failed")
                 return
             }
             if let existing = removeEngine(Self.fullDesktopWindowID) {
@@ -531,7 +602,7 @@ final class MultiWindowCaptureManager {
                 recover(Self.fullDesktopWindowID, replacing: engine)
             } else {
                 isSharingFullDesktop = false
-                onCaptureState?(Self.fullDesktopWindowID, "failed")
+                onCaptureState?(Self.fullDesktopWindowID, "failed", isScreenLockedProvider?() == true ? "screen_locked" : "capture_failed")
             }
             OpenUULogger.shared.error("CAPTURE", "startFullDesktopSharing failed error=\(error.localizedDescription)")
             onStatus?(OpenUUL10n.f("log.host_desktop_failed", error.localizedDescription))
@@ -995,9 +1066,11 @@ final class MultiWindowCaptureManager {
         engine.onFirstFrame = { [weak self, weak engine] in
             Task { @MainActor in
                 guard let self, let engine, self.engines[id] === engine, engine.canPublish else { return }
-                self.onCaptureState?(id, "streaming")
+                self.onCaptureState?(id, "streaming", nil)
             }
         }
+        engine.setEntitlementRelayCap(entitlementRelayCap)
+        engine.setHighFPSAllowed(highFPSAllowed)
         engine.videoEncodeBudget = videoEncodeBudget
         engine.onEncodedFrame = onEncodedFrame
         engine.onContentInsetDetected = { [weak self, weak engine] winID, inset, croppedSize in
@@ -1586,7 +1659,17 @@ final class MultiWindowCaptureManager {
     }
 
     private func syncAppWindows(forcePublish: Bool) async {
-        guard !displaySleeping else { return }
+        if displaySleeping && CGDisplayIsAsleep(CGMainDisplayID()) == 0 {
+            displaySleeping = false
+        }
+        guard !displaySleeping else {
+            onCaptureState?(mobileFocusWindowID ?? 0, "failed", "display_asleep")
+            return
+        }
+        if isScreenLockedProvider?() == true {
+            onCaptureState?(mobileFocusWindowID ?? 0, "failed", "screen_locked")
+            return
+        }
         let generation = syncGeneration
         if syncingGeneration == generation {
             needsResyncAppWindows = true
@@ -1779,10 +1862,18 @@ final class MultiWindowCaptureManager {
             axPostSnap.openIDs.contains { wid in suppressedWindows[wid] == nil && !postSnap.visibleIDs.contains(wid) } ||
             cgsPostSnap.offSpaceOpenIDs.contains { wid in suppressedWindows[wid] == nil && !postSnap.visibleIDs.contains(wid) }
 
-        guard var content = try? await SCShareableContent.excludingDesktopWindows(
-            true,
-            onScreenWindowsOnly: !hasOffSpaceOpenWindows
-        ) else {
+        var content: SCShareableContent
+        do {
+            content = try await SCShareableContent.excludingDesktopWindows(
+                true,
+                onScreenWindowsOnly: !hasOffSpaceOpenWindows
+            )
+        } catch {
+            let reason = (isScreenLockedProvider?() == true)
+                ? "screen_locked"
+                : (CGDisplayIsAsleep(CGMainDisplayID()) != 0 ? "display_asleep" : "capture_failed")
+            OpenUULogger.shared.warn("CAPTURE", "SCShareableContent failed reason=\(reason) err=\(error.localizedDescription)")
+            onCaptureState?(mobileFocusWindowID ?? 0, "failed", reason)
             return
         }
         guard gen == syncGeneration, !Task.isCancelled else { return }

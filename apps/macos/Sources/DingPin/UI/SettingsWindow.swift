@@ -38,6 +38,7 @@ struct SettingsRootView: View {
     @Bindable var appState: AppState
     @Binding var selectedSection: SettingsSection
     var onBack: (() -> Void)? = nil
+    var hideRootTopBar: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var showingSubpage = false
@@ -52,8 +53,10 @@ struct SettingsRootView: View {
         let _ = appState.languageRevision
 
         VStack(spacing: 0) {
-            compactHeader
-            Rectangle().fill(palette.homeBorder).frame(height: 0.5)
+            if showingSubpage || !hideRootTopBar {
+                compactHeader
+                Rectangle().fill(palette.homeBorder).frame(height: 0.5)
+            }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -63,7 +66,7 @@ struct SettingsRootView: View {
                         settingsHome
                     }
                 }
-                .padding(16)
+                .padding(14)
                 .frame(maxWidth: 560, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
@@ -75,9 +78,7 @@ struct SettingsRootView: View {
             showingSubpage = selectedSection != .general
         }
         .onChange(of: selectedSection) { _, newValue in
-            if newValue != .general {
-                showingSubpage = true
-            }
+            showingSubpage = newValue != .general
         }
     }
 
@@ -95,7 +96,7 @@ struct SettingsRootView: View {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 10, weight: .semibold))
                     Text(L10n.tr("common.back", default: "返回"))
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                 }
                 .foregroundStyle(palette.homeMuted)
                 .padding(.horizontal, 6)
@@ -107,7 +108,7 @@ struct SettingsRootView: View {
             Spacer()
 
             Text(showingSubpage ? selectedSection.title : L10n.tr("settings.compact.title", default: "设置"))
-                .font(.system(size: 15, weight: .semibold, design: .serif))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.homeInk)
 
             Spacer()
@@ -115,7 +116,7 @@ struct SettingsRootView: View {
             Color.clear.frame(width: 46, height: 1)
         }
         .padding(.horizontal, 12)
-        .frame(height: 42)
+        .frame(height: 38)
         .background(palette.homeTopbar)
     }
 
@@ -239,11 +240,26 @@ struct SettingsRootView: View {
                 )
                 SettingsRowDivider(palette: palette)
                 toggleRow(
-                    symbol: "eye.slash",
-                    title: L10n.tr("settings.general.stealth", default: "共享屏幕时隐身"),
+                    symbol: "bubble.left",
+                    title: "待确认/异常时弹出单行轻提示",
                     isOn: Binding(
-                        get: { appState.isStealthEnabled },
-                        set: { appState.setStealthEnabled($0) }
+                        get: { appState.persisted.studioCapsuleAlertPeekEnabled },
+                        set: {
+                            appState.persisted.studioCapsuleAlertPeekEnabled = $0
+                            appState.schedulePersist()
+                        }
+                    )
+                )
+                SettingsRowDivider(palette: palette)
+                toggleRow(
+                    symbol: "checkmark.circle",
+                    title: "切回原窗口自动消退提醒",
+                    isOn: Binding(
+                        get: { appState.persisted.autoDismissAlertsOnFocus },
+                        set: {
+                            appState.persisted.autoDismissAlertsOnFocus = $0
+                            appState.schedulePersist()
+                        }
                     )
                 )
                 SettingsRowDivider(palette: palette)
@@ -258,6 +274,15 @@ struct SettingsRootView: View {
                             appState.schedulePersist()
                             appState.studioDrawer?.relayoutCollapsedFrame(animated: true)
                         }
+                    )
+                )
+                SettingsRowDivider(palette: palette)
+                toggleRow(
+                    symbol: "eye.slash",
+                    title: L10n.tr("settings.general.stealth", default: "共享屏幕时隐身"),
+                    isOn: Binding(
+                        get: { appState.isStealthEnabled },
+                        set: { appState.setStealthEnabled($0) }
                     )
                 )
                 SettingsRowDivider(palette: palette)
@@ -454,7 +479,7 @@ private struct GeneralSettingsView: View {
             ) {
                 SettingsIconRow(
                     symbol: "macwindow",
-                    title: L10n.tr("settings.compact.open_home_on_launch", default: "启动时打开伴侣卡"),
+                    title: L10n.tr("settings.compact.open_home_on_launch", default: "启动时打开主窗口"),
                     subtitle: L10n.tr("settings.general.launch_login_sub", default: "关闭后启动仅静默常驻菜单栏与桌面胶囊"),
                     palette: palette
                 ) {
@@ -462,6 +487,26 @@ private struct GeneralSettingsView: View {
                         get: { appState.persisted.openHomeOnLaunch },
                         set: {
                             appState.persisted.openHomeOnLaunch = $0
+                            appState.schedulePersist()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(palette.homeSwitchAccent)
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsIconRow(
+                    symbol: "sparkles",
+                    title: "启动开场动画",
+                    subtitle: "默认关闭，开启后首次打开主窗口播放品牌过场动画",
+                    palette: palette
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.persisted.playLaunchIntroAnimation },
+                        set: {
+                            appState.persisted.playLaunchIntroAnimation = $0
                             appState.schedulePersist()
                         }
                     ))
@@ -613,8 +658,8 @@ private struct AboutUpdateSettingsView: View {
                     TallyLogo().frame(width: 68, height: 68)
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Tally").font(.title2.weight(.light))
-                        Text(L10n.tr("app.tagline", default: "给重要窗口，装一盏哨灯。"))
-                        Text(L10n.tr("app.story", default: "Tally Light 是演播室摄像机上的直播指示灯。"))
+                        Text(L10n.tr("app.tagline", default: "代码等你，手机接手。"))
+                        Text(L10n.tr("app.story", default: "演播室里，摄像机亮起 Tally 红灯代表画面就绪；现在，Claude Code、Codex、Cursor 等编程助手需要你时，Tally 立刻提醒，并用手机随时接管会话与桌面。"))
                             .foregroundStyle(palette.homeMuted).fixedSize(horizontal: false, vertical: true)
                     }
                 }.padding(14)
@@ -668,7 +713,8 @@ private struct AboutUpdateSettingsView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 220)
+                    .controlSize(.small)
+                    .frame(width: 152)
                 }
 
                 if !ManagedNetworkEndpoints.current.is_cloud_managed {
@@ -893,7 +939,7 @@ private struct CapsuleSettingsCardView: View {
                 subtitle: "也可直接按住胶囊拖到顶部、左侧或右侧边缘吸附",
                 palette: palette
             ) {
-                Picker("", selection: Binding(
+                Picker("", selection: Binding<CapsuleDockEdge>(
                     get: {
                         let edge = appState.persisted.studioCapsuleDockAnchor.edge
                         return edge == .floating ? .top : edge
@@ -910,13 +956,63 @@ private struct CapsuleSettingsCardView: View {
                         appState.studioDrawer?.applyDockAnchor(next, animated: true)
                     }
                 )) {
-                    Text("顶部居中").tag(CapsuleDockEdge.top)
-                    Text("屏幕左侧").tag(CapsuleDockEdge.left)
-                    Text("屏幕右侧").tag(CapsuleDockEdge.right)
+                    Text("顶部").tag(CapsuleDockEdge.top)
+                    Text("左侧").tag(CapsuleDockEdge.left)
+                    Text("右侧").tag(CapsuleDockEdge.right)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 210)
+                .controlSize(.small)
+                .frame(width: 148)
+            }
+
+            SettingsRowDivider(palette: palette)
+
+            SettingsIconRow(
+                symbol: "timer",
+                title: "轻提示停留时长",
+                subtitle: "超时后自动收起，仅保留胶囊圆点",
+                palette: palette
+            ) {
+                Picker("", selection: Binding<Int>(
+                    get: { appState.persisted.studioCapsuleAlertPeekSeconds },
+                    set: {
+                        appState.persisted.studioCapsuleAlertPeekSeconds = $0
+                        appState.schedulePersist()
+                    }
+                )) {
+                    Text("2 秒").tag(2)
+                    Text("3 秒").tag(3)
+                    Text("5 秒").tag(5)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(width: 148)
+            }
+
+            SettingsRowDivider(palette: palette)
+
+            SettingsIconRow(
+                symbol: "ruler",
+                title: "胶囊尺寸",
+                palette: palette
+            ) {
+                Picker("", selection: Binding(
+                    get: { appState.persisted.studioCapsuleSizePreset },
+                    set: {
+                        appState.persisted.studioCapsuleSizePreset = $0
+                        appState.schedulePersist()
+                        appState.studioDrawer?.relayoutCollapsedFrame(animated: true)
+                    }
+                )) {
+                    Text("迷你").tag(StudioCapsuleSizePreset.mini)
+                    Text("标准").tag(StudioCapsuleSizePreset.compact)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(width: 120)
             }
         }
     }
@@ -1111,7 +1207,7 @@ private struct AgentIntegrationSettingsCardView: View {
             SettingsIconRow(
                 symbol: "checkmark.circle",
                 title: "单轮任务完成时提醒并推送",
-                subtitle: "包含 Stop / AfterAgent / session.idle 完成通知（默认开启）。",
+                subtitle: "默认开启；Stop / AfterAgent 单轮完成后弹出桌面与手机提醒，需要极致安静时可关闭。",
                 palette: palette
             ) {
                 Toggle("", isOn: Binding(

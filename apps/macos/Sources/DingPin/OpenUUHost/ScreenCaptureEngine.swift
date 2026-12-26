@@ -165,6 +165,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var deferredFlush: DispatchWorkItem?
     private var relayProfile = RelayRTTProfile.resolve(0)
     private var entitlementRelayCap: EntitlementRelayCap?
+    private var highFPSAllowed: Bool = true
     private var directRTT: DirectRTTProfile?
     private var directProfile: DirectRTTProfile { directRTT ?? .resolve(linkRTTMs) }
     private var rateControl = CaptureRateControl(isRelay: false)
@@ -174,8 +175,16 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var pendingKeyframe: DispatchWorkItem?
     private var encoderGeneration: UInt64 = 0
     private var activeEncoderRequestedHEVC: Bool = false
+    private var effectiveUnlimitedDirect: Bool {
+        clientQuality.mode == .unlimited && networkTier != .wanRelay && !isFloatingPopover
+    }
     private var wantsHEVC: Bool {
         if clientQuality.hevcUnsupported || isFloatingPopover { return false }
+        // H.264 High Profile Level 5.2 caps frame dimensions at 4096px; auto-upgrade to HEVC
+        // for 5K/6K native Retina captures in Unlimited Direct mode.
+        if max(expectedCaptureWidth, expectedCaptureHeight) > 4096 {
+            return true
+        }
         switch networkTier {
         case .lan:
             // Prefer H.264 Low-Latency on LAN unless user explicitly picked bandwidth-saving low/smooth mode.
@@ -252,6 +261,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var expectedCaptureHeight: Int = 0
     private var idleRefineWorkItem: DispatchWorkItem?
     private var stillRefiner = StillFrameRefiner()
+    private var inputWakeupWorkItem: DispatchWorkItem?
+    private var inputWakeupGeneration: UInt64 = 0
 
     var onEncodedFrame: EncodedFrameHandler?
     var onContentInsetDetected: (@Sendable (_ windowID: UInt32, _ insetOrigin: CGPoint, _ croppedLogicalSize: CGSize) -> Void)?
@@ -321,6 +332,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             case .locked:
                 // Fix spatial resolution across path, RTT and congestion changes.
                 targetMaxPx = 2560.0
+            case .unlimited:
+                // Unlimited Direct (mode 99): preserve 1:1 native pixels on LAN/Direct/Tailscale;
+                // automatically fall back to Locked Original cap when routed through WAN Relay.
+                targetMaxPx = networkTier == .wanRelay ? 2560.0 : 7680.0
             case .stable:
                 // Fix spatial resolution for mobile stability so RTT/congestion adapts bitrate without encoder rebuilds.
                 targetMaxPx = CGFloat(RemoteStreamPolicy.stableMaxLongEdge(requestedLongEdge: clientQuality.maxLongEdge))
@@ -369,14 +384,20 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
         if clientQuality.mode == .stable {
             // Respect network/entitlement ceilings on WAN/Relay while allowing full 60-120fps on LAN/fast P2P.
-            return max(15, tierCap)
+            let target = max(15, tierCap)
+            return highFPSAllowed ? target : min(target, 30)
         }
 
         if clientQuality.mode == .auto, congestionLevel >= 2 {
             tierCap = min(tierCap, 24)
         }
 
-        if clientQuality.mode == .locked {
+        if effectiveUnlimitedDirect {
+            let target = max(15, min(120, baseFPS))
+            return highFPSAllowed ? target : min(target, 30)
+        }
+
+        if clientQuality.mode == .locked || (clientQuality.mode == .unlimited && networkTier == .wanRelay) {
             if !isFloatingPopover && networkTier != .lan && encodedPixels > 0 {
                 // Compute detail cadence from available bitrate without feeding reduced FPS back into bitrate.
                 let bps = targetBitrate(pixels: encodedPixels, fps: tierCap)
@@ -386,10 +407,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     encodedPixels: encodedPixels
                 )
             }
-            return max(1, tierCap)
+            let target = max(1, tierCap)
+            return highFPSAllowed ? target : min(target, 30)
         }
 
-        return tierCap
+        return highFPSAllowed ? tierCap : min(tierCap, 30)
     }
 
     func startCapture(
@@ -790,6 +812,14 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
     }
 
+    func setHighFPSAllowed(_ allowed: Bool) {
+        captureQueue.async { [weak self] in
+            guard let self, self.highFPSAllowed != allowed else { return }
+            self.highFPSAllowed = allowed
+            self.reconcileLiveStreamParameters()
+        }
+    }
+
     private func scheduleRateUpdate() {
         rateUpdate?.cancel()
         rateUpdate = nil
@@ -969,6 +999,14 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             bps = max(1_200_000, min(relayCeiling, baseRelay))
         }
 
+        if effectiveUnlimitedDirect {
+            var unlimitedBps = max(16_000_000, min(80_000_000, Int(Double(pixels) * 6.0 * fpsFactor)))
+            if clientQuality.maxBitrateKbps > 0 {
+                unlimitedBps = min(unlimitedBps, max(350_000, clientQuality.maxBitrateKbps * 1_000))
+            }
+            return unlimitedBps
+        }
+
         switch clientQuality.mode {
         case .auto:
             if networkTier == .wanRelay {
@@ -978,7 +1016,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             } else if linkRTTMs >= 160 {
                 bps = min(bps, 1_800_000)
             }
-        case .high, .locked:
+        case .high, .locked, .unlimited:
             // Only opt-in high/locked quality can exceed the normal relay cap, after
             // measuring a short round trip. Ramp and client limits still apply.
             if networkTier == .wanRelay, (1..<65).contains(linkRTTMs), congestionLevel == 0 {
@@ -1199,6 +1237,114 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
     }
 
+    func scheduleInputWakeupProbe() {
+        captureQueue.async { [weak self] in
+            guard let self, self.canPublish, !self.remoteEncodingPaused,
+                  (self.stream != nil || self.sharedStreamToken != nil),
+                  let filter = self.currentFilter,
+                  let cfg = self.currentConfig else { return }
+            self.inputWakeupWorkItem?.cancel()
+            self.inputWakeupGeneration &+= 1
+            let token = self.inputWakeupGeneration
+            let box = SendableFallbackBox(
+                scStream: self.stream,
+                sharedToken: self.sharedStreamToken,
+                filter: filter,
+                config: cfg
+            )
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.inputWakeupGeneration == token, self.canPublish, !self.remoteEncodingPaused else { return }
+                self.inputWakeupWorkItem = nil
+                Task { [weak self] in
+                    guard let self,
+                          let shot = try? await SCScreenshotManager.captureSampleBuffer(
+                              contentFilter: box.filter,
+                              configuration: box.config
+                          ) else { return }
+                    let wrapped = SendableSampleBuffer(value: shot)
+                    self.captureQueue.async { [weak self] in
+                        guard let self, self.inputWakeupGeneration == token, self.canPublish, !self.remoteEncodingPaused else { return }
+                        let isActive = (box.scStream != nil && self.stream === box.scStream) ||
+                            (box.sharedToken != nil && self.sharedStreamToken == box.sharedToken)
+                        guard isActive else { return }
+                        if let shotBuf = CMSampleBufferGetImageBuffer(wrapped.value),
+                           let prevBuf = self.lastEncodedPixelBuffer,
+                           self.pixelCropRect == nil,
+                           Self.pixelBuffersEqual(shotBuf, prevBuf) {
+                            return
+                        }
+                        self.encodeCapturedSampleBuffer(wrapped.value, ignoreIdleStatus: true)
+                    }
+                }
+            }
+            self.inputWakeupWorkItem = work
+            self.captureQueue.asyncAfter(deadline: .now() + .milliseconds(90), execute: work)
+        }
+    }
+
+    private static func pixelBuffersEqual(_ lhs: CVPixelBuffer, _ rhs: CVPixelBuffer) -> Bool {
+        let fmt = CVPixelBufferGetPixelFormatType(lhs)
+        guard fmt == CVPixelBufferGetPixelFormatType(rhs),
+              CVPixelBufferGetWidth(lhs) == CVPixelBufferGetWidth(rhs),
+              CVPixelBufferGetHeight(lhs) == CVPixelBufferGetHeight(rhs) else {
+            return false
+        }
+        CVPixelBufferLockBaseAddress(lhs, .readOnly)
+        CVPixelBufferLockBaseAddress(rhs, .readOnly)
+        defer {
+            CVPixelBufferUnlockBaseAddress(rhs, .readOnly)
+            CVPixelBufferUnlockBaseAddress(lhs, .readOnly)
+        }
+        let planeCount = CVPixelBufferGetPlaneCount(lhs)
+        if planeCount > 0 {
+            guard planeCount == CVPixelBufferGetPlaneCount(rhs) else { return false }
+            for plane in 0..<planeCount {
+                guard let a = CVPixelBufferGetBaseAddressOfPlane(lhs, plane),
+                      let b = CVPixelBufferGetBaseAddressOfPlane(rhs, plane) else { return false }
+                let h = CVPixelBufferGetHeightOfPlane(lhs, plane)
+                let w = CVPixelBufferGetWidthOfPlane(lhs, plane)
+                let bprA = CVPixelBufferGetBytesPerRowOfPlane(lhs, plane)
+                let bprB = CVPixelBufferGetBytesPerRowOfPlane(rhs, plane)
+                let rowBytes = min(bprA, bprB, plane == 0 ? w : w * 2)
+                if bprA == bprB && bprA == rowBytes {
+                    if memcmp(a, b, rowBytes * h) != 0 { return false }
+                } else {
+                    for row in 0..<h {
+                        if memcmp(a.advanced(by: row * bprA), b.advanced(by: row * bprB), rowBytes) != 0 {
+                            return false
+                        }
+                    }
+                }
+            }
+            return true
+        }
+        guard let a = CVPixelBufferGetBaseAddress(lhs),
+              let b = CVPixelBufferGetBaseAddress(rhs) else { return false }
+        let w = CVPixelBufferGetWidth(lhs)
+        let h = CVPixelBufferGetHeight(lhs)
+        let bprA = CVPixelBufferGetBytesPerRow(lhs)
+        let bprB = CVPixelBufferGetBytesPerRow(rhs)
+        if fmt == kCVPixelFormatType_32BGRA {
+            for row in 0..<h {
+                let pa = a.advanced(by: row * bprA).assumingMemoryBound(to: UInt32.self)
+                let pb = b.advanced(by: row * bprB).assumingMemoryBound(to: UInt32.self)
+                for col in 0..<w {
+                    if (pa[col] & 0x00FF_FFFF) != (pb[col] & 0x00FF_FFFF) {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+        let rowBytes = min(bprA, bprB)
+        for row in 0..<h {
+            if memcmp(a.advanced(by: row * bprA), b.advanced(by: row * bprB), rowBytes) != 0 {
+                return false
+            }
+        }
+        return true
+    }
+
     func stopCapture() async {
         sharedInbox?.close()
         sharedInbox = nil
@@ -1222,6 +1368,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             self.directRTT = nil
             self.relayProfile = RelayRTTProfile.resolve(0)
             self.cancelStillRefinement()
+            self.inputWakeupWorkItem?.cancel()
+            self.inputWakeupWorkItem = nil
+            self.inputWakeupGeneration &+= 1
             self.lastEncodedPixelBuffer = nil
             self.latestPausedSample = nil
             self.croppedPixelBuffer = nil
@@ -1387,6 +1536,12 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         // Skip idle/unchanged frames (unless a keyframe was explicitly requested) to save CPU & LAN bandwidth.
         if !ignoreIdleStatus, !forceNextKeyframe, Self.isIdleSample(sampleBuffer) {
             return
+        }
+        // Any real non-idle frame cancels a pending input wakeup probe (zero CPU when SCStream is live).
+        if !ignoreIdleStatus, inputWakeupWorkItem != nil {
+            inputWakeupWorkItem?.cancel()
+            inputWakeupWorkItem = nil
+            inputWakeupGeneration &+= 1
         }
 
         if !isFloatingPopover {

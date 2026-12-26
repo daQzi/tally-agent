@@ -24,7 +24,7 @@ public enum AppAppearanceMode: String, CaseIterable, Identifiable, Codable, Send
     }
 }
 
-/// Existing app roles mapped to the shared Brushed Reel faceplate.
+/// Flight Deck mobile theme mapped onto shared BrushedReelTokens (DESIGN.md).
 public struct DingPinMobilePalette: Sendable {
     public let isDark: Bool
     public let canvas: Color
@@ -37,6 +37,7 @@ public struct DingPinMobilePalette: Sendable {
     public let borderStrong: Color
     public let ink: Color
     public let muted: Color
+    public let tertiary: Color
     public let azure: Color
     public let azureSoft: Color
     public let ctaStart: Color
@@ -55,89 +56,155 @@ public struct DingPinMobilePalette: Sendable {
     public let amber: Color
     public let amberSoft: Color
     public let dockGlass: Color
+    // Flight Deck cockpit & state roles
+    public let stageBg: Color
+    public let stageShadow: Color
+    public let stagePanel: Color
+    public let stageHairline: Color
+    public let stageInk: Color
+    public let stageSecondary: Color
+    public let stageTertiary: Color
+    public let tabWell: Color
+    public let stateOk: Color
+    public let stateCaution: Color
+    public let stateAlert: Color
+    public let stateInfo: Color
+    public let selectedViolet: Color
+    // Compatibility semantic aliases
+    public let cobalt: Color
+    public let tomato: Color
+    public let yellow: Color
+    public let pink: Color
+    public let green: Color
+    public let steel: Color
+    public let onInk: Color
+    public let shadowInk: Color
 
-    // The remote viewport uses the same black readout as the rest of the app.
-    public static let bezelHousing = BrushedReelTokens.dark.strip
-    public static let bezelSurface = BrushedReelTokens.dark.stripRaised
-    public static let bezelPressed = BrushedReelTokens.dark.stripDim
-    public static let bezelBorder = BrushedReelTokens.dark.engraveDark
+    public static let bezelHousing = BrushedReelTokens.dark.stageBg
+    public static let bezelSurface = BrushedReelTokens.dark.stagePanel
+    public static let bezelPressed = BrushedReelTokens.dark.stageHairline
+    public static let bezelBorder = BrushedReelTokens.dark.stageHairline
     public static let bezelInk = BrushedReelTokens.dark.readout
-    public static let bezelMuted = BrushedReelTokens.dark.sleeve
+    public static let bezelMuted = BrushedReelTokens.dark.readoutDim
 
     public static func palette(for scheme: ColorScheme) -> DingPinMobilePalette {
         scheme == .dark ? .dark : .light
     }
 
-    public static let light = porcelainDeckLight()
-    public static let dark = porcelainDeckDark()
+    public static let light = flightDeckLight()
+    public static let dark = flightDeckDark()
 
-    private static func porcelainDeckLight() -> DingPinMobilePalette {
+    private static func flightDeckLight() -> DingPinMobilePalette {
         let p = BrushedReelTokens.light
         return DingPinMobilePalette(
             isDark: false,
-            canvas: p.plateTop,                   // #F7F5F0 warm porcelain
-            canvasBottom: p.plateTop,
+            canvas: p.plateTop,                   // #F5F5F7
+            canvasBottom: p.plateBottom,
             surface: p.surface,                   // #FFFFFF
             elevated: p.surface,
-            recessed: p.well,                     // #EFEDE8
-            subtle: p.bubble,                     // #ECEAE5
-            border: p.engraveDark,                // #DAD7D0
-            borderStrong: p.sleeve,               // #CFCBC3
-            ink: p.ink,                           // #111111
-            muted: p.secondary,                   // #6E6C67
-            azure: p.ink,                         // solid ink primary (no saturated Tailwind blue)
-            azureSoft: p.well,                    // #EFEDE8 well fill for selection
-            ctaStart: p.ink,                      // #111111 solid black pill
+            recessed: p.well,                     // #ECECF0
+            subtle: p.well,
+            border: p.engraveDark,                // #E6E6EA hairline
+            borderStrong: Color(hex: 0xD0D0D8),
+            ink: p.ink,                           // #111114
+            muted: p.secondary,                   // #6B6B73
+            tertiary: p.tertiary,                 // #A3A3AB
+            azure: p.stateInfo,                   // #2F7BF6
+            azureSoft: Color(hex: 0x2F7BF6, alpha: 0.12),
+            ctaStart: p.ink,                      // #111114
             ctaEnd: p.ink,
-            ctaInk: Color(hex: 0xFFFFFF),
-            capsuleBg: p.strip,                   // #161513 warm espresso
-            capsuleInk: p.readout,                // #F4F2ED
-            capsuleMuted: p.readoutDim,           // #9D9992
-            capsuleBorder: Color.white.opacity(0.14),
-            emerald: p.chipSageInk,               // #3F5A38 pastel sage ink
-            emeraldSoft: p.chipSage,              // #DCE5D4 pastel sage fill
-            indigo: p.chipMistInk,                // #454A6B pastel mist ink
-            indigoSoft: p.chipMist,               // #E1E2EC pastel mist fill
-            vermilion: p.signal,                  // #D9714E single terracotta accent
-            vermilionSoft: p.signal.opacity(0.12),
-            amber: p.chipButterInk,               // #7A5A12 pastel butter ink
-            amberSoft: p.chipButter,              // #F6E1A8 pastel butter fill
-            dockGlass: p.surface
+            ctaInk: .white,
+            capsuleBg: p.stageBg,                 // #1C1C1E
+            capsuleInk: .white,
+            capsuleMuted: Color(hex: 0xB5B4C2),
+            capsuleBorder: p.stageHairline,
+            emerald: p.stateOk,                   // #1DB954
+            emeraldSoft: Color(hex: 0x1DB954, alpha: 0.12),
+            indigo: p.selectedViolet,             // #8E7CF8
+            indigoSoft: Color(hex: 0x8E7CF8, alpha: 0.12),
+            vermilion: p.stateAlert,              // #E5383B
+            vermilionSoft: Color(hex: 0xE5383B, alpha: 0.10),
+            amber: p.stateCaution,                // #F5A623
+            amberSoft: Color(hex: 0xF5A623, alpha: 0.15),
+            dockGlass: p.surface,
+            stageBg: p.stageBg,
+            stageShadow: p.stageShadow,
+            stagePanel: p.stagePanel,
+            stageHairline: p.stageHairline,
+            stageInk: .white,
+            stageSecondary: Color(hex: 0xB5B4C2),
+            stageTertiary: Color(hex: 0x77768A),
+            tabWell: p.well,
+            stateOk: p.stateOk,
+            stateCaution: p.stateCaution,
+            stateAlert: p.stateAlert,
+            stateInfo: p.stateInfo,
+            selectedViolet: p.selectedViolet,
+            cobalt: p.stateInfo,
+            tomato: p.stateAlert,
+            yellow: p.stateCaution,
+            pink: p.selectedViolet,
+            green: p.stateOk,
+            steel: p.well,
+            onInk: .white,
+            shadowInk: Color(hex: 0x000000)
         )
     }
 
-    private static func porcelainDeckDark() -> DingPinMobilePalette {
+    private static func flightDeckDark() -> DingPinMobilePalette {
         let p = BrushedReelTokens.dark
         return DingPinMobilePalette(
             isDark: true,
-            canvas: p.plateTop,                   // #161513 deep espresso porcelain
-            canvasBottom: p.plateTop,
-            surface: p.surface,                   // #211F1C
-            elevated: p.bubble,                   // #2B2926
-            recessed: p.well,                     // #2E2C29
-            subtle: p.bubble,                     // #2B2926
-            border: p.engraveDark,                // #3A3733
-            borderStrong: p.sleeve,               // #4A4640
-            ink: p.ink,                           // #F4F2ED
-            muted: p.secondary,                   // #9D9992
-            azure: p.ink,                         // solid ivory primary in dark mode
-            azureSoft: p.well,                    // #2E2C29 well fill
-            ctaStart: p.ink,                      // #F4F2ED solid pill
-            ctaEnd: p.ink,
-            ctaInk: p.plateTop,                   // #161513 dark ink on ivory pill
-            capsuleBg: p.strip,                   // #100F0E
-            capsuleInk: p.readout,                // #F4F2ED
-            capsuleMuted: p.readoutDim,           // #9D9992
-            capsuleBorder: Color.white.opacity(0.14),
-            emerald: p.chipSageInk,               // #BFD3B5
-            emeraldSoft: p.chipSage,              // #2F3A2B
-            indigo: p.chipMistInk,                // #C5C8E0
-            indigoSoft: p.chipMist,               // #2E3040
-            vermilion: p.signal,                  // #D9714E terracotta
-            vermilionSoft: p.signal.opacity(0.18),
-            amber: p.chipButterInk,               // #F1D58A
-            amberSoft: p.chipButter,              // #4A3E1E
-            dockGlass: p.surface
+            canvas: p.stageBg,                    // #1C1C1E
+            canvasBottom: p.stageBg,
+            surface: p.stagePanel,                // #2A2A2E
+            elevated: Color(hex: 0x323238),
+            recessed: p.well,                     // #3A3A3F
+            subtle: p.stageShadow,
+            border: p.stageHairline,              // #3A3A3F
+            borderStrong: Color(hex: 0x4C4C54),
+            ink: .white,
+            muted: Color(hex: 0xB5B4C2),
+            tertiary: Color(hex: 0x77768A),
+            azure: p.stateInfo,
+            azureSoft: Color(hex: 0x2F7BF6, alpha: 0.16),
+            ctaStart: .white,
+            ctaEnd: .white,
+            ctaInk: Color(hex: 0x111114),
+            capsuleBg: p.stageBg,
+            capsuleInk: .white,
+            capsuleMuted: Color(hex: 0xB5B4C2),
+            capsuleBorder: p.stageHairline,
+            emerald: p.stateOk,
+            emeraldSoft: Color(hex: 0x1DB954, alpha: 0.16),
+            indigo: p.selectedViolet,
+            indigoSoft: Color(hex: 0x8E7CF8, alpha: 0.18),
+            vermilion: p.stateAlert,
+            vermilionSoft: Color(hex: 0xE5383B, alpha: 0.18),
+            amber: p.stateCaution,
+            amberSoft: Color(hex: 0xF5A623, alpha: 0.18),
+            dockGlass: p.stagePanel,
+            stageBg: p.stageBg,
+            stageShadow: p.stageShadow,
+            stagePanel: p.stagePanel,
+            stageHairline: p.stageHairline,
+            stageInk: .white,
+            stageSecondary: Color(hex: 0xB5B4C2),
+            stageTertiary: Color(hex: 0x77768A),
+            tabWell: p.well,
+            stateOk: p.stateOk,
+            stateCaution: p.stateCaution,
+            stateAlert: p.stateAlert,
+            stateInfo: p.stateInfo,
+            selectedViolet: p.selectedViolet,
+            cobalt: p.stateInfo,
+            tomato: p.stateAlert,
+            yellow: p.stateCaution,
+            pink: p.selectedViolet,
+            green: p.stateOk,
+            steel: p.well,
+            onInk: Color(hex: 0x111114),
+            shadowInk: Color(hex: 0x000000)
         )
     }
 }

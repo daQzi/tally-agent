@@ -449,6 +449,12 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
     public var studioCapsuleAllowFreeFloat: Bool
     public var studioCapsuleVisible: Bool
     public var studioCapsuleAlertPeekSeconds: Int
+    public var studioCapsuleAlertPeekEnabled: Bool
+    public var autoDismissAlertsOnFocus: Bool
+    public var alertsMutedUntil: Date?
+    public var allowRemoteFiles: Bool
+    public var allowRemoteTerminal: Bool
+    public var allowUnlimitedDirectQuality: Bool
     public var hasCompletedInitialAgentSetup: Bool
     public var agentHookConfig: AgentHookConfig
 
@@ -466,7 +472,7 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
         openHomeOnLaunch: Bool = false,
         appearanceMode: AppAppearanceMode = .system,
         appLanguage: AppLanguage = .system,
-        playLaunchIntroAnimation: Bool = true,
+        playLaunchIntroAnimation: Bool = false,
         launchIntroStyle: LaunchIntroStyle = .optical,
         watchSystemNotificationEnabled: Bool = true,
         watchNotificationHideDetails: Bool = false,
@@ -478,13 +484,19 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
         studioClickOutsideCollapse: Bool = true,
         studioEscCollapseEnabled: Bool = true,
         studioHoverPeekEnabled: Bool = true,
-        studioHoverPeekDelayMs: Int = 380,
+        studioHoverPeekDelayMs: Int = 450,
         studioWakeOnAlertWhenHidden: Bool = false,
         studioCapsuleDockAnchor: CapsuleDockAnchor = .defaultTopCenter,
         studioCapsuleSizePreset: StudioCapsuleSizePreset = .mini,
-        studioCapsuleAutoTuck: Bool = true,
+        studioCapsuleAutoTuck: Bool = false,
         studioCapsuleAllowFreeFloat: Bool = true,
-        studioCapsuleAlertPeekSeconds: Int = 5,
+        studioCapsuleAlertPeekSeconds: Int = 3,
+        studioCapsuleAlertPeekEnabled: Bool = true,
+        autoDismissAlertsOnFocus: Bool = true,
+        alertsMutedUntil: Date? = nil,
+        allowRemoteFiles: Bool = true,
+        allowRemoteTerminal: Bool = true,
+        allowUnlimitedDirectQuality: Bool = false,
         studioCapsuleVisible: Bool = true,
         hasCompletedInitialAgentSetup: Bool = false,
         agentHookConfig: AgentHookConfig = AgentHookConfig()
@@ -524,6 +536,12 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
         self.studioCapsuleAllowFreeFloat = studioCapsuleAllowFreeFloat
         self.studioCapsuleVisible = studioCapsuleVisible
         self.studioCapsuleAlertPeekSeconds = max(0, min(15, studioCapsuleAlertPeekSeconds))
+        self.studioCapsuleAlertPeekEnabled = studioCapsuleAlertPeekEnabled
+        self.autoDismissAlertsOnFocus = autoDismissAlertsOnFocus
+        self.alertsMutedUntil = alertsMutedUntil
+        self.allowRemoteFiles = allowRemoteFiles
+        self.allowRemoteTerminal = allowRemoteTerminal
+        self.allowUnlimitedDirectQuality = allowUnlimitedDirectQuality
         self.hasCompletedInitialAgentSetup = hasCompletedInitialAgentSetup
         self.agentHookConfig = agentHookConfig
     }
@@ -569,15 +587,21 @@ public struct PersistedAppState: Codable, Sendable, Equatable {
         studioClickOutsideCollapse = try c.decodeIfPresent(Bool.self, forKey: .studioClickOutsideCollapse) ?? true
         studioEscCollapseEnabled = try c.decodeIfPresent(Bool.self, forKey: .studioEscCollapseEnabled) ?? true
         studioHoverPeekEnabled = try c.decodeIfPresent(Bool.self, forKey: .studioHoverPeekEnabled) ?? true
-        let rawHoverDelay = try c.decodeIfPresent(Int.self, forKey: .studioHoverPeekDelayMs) ?? 380
+        let rawHoverDelay = try c.decodeIfPresent(Int.self, forKey: .studioHoverPeekDelayMs) ?? 450
         studioHoverPeekDelayMs = max(0, min(1500, rawHoverDelay))
-        studioWakeOnAlertWhenHidden = try c.decodeIfPresent(Bool.self, forKey: .studioWakeOnAlertWhenHidden) ?? true
+        studioWakeOnAlertWhenHidden = try c.decodeIfPresent(Bool.self, forKey: .studioWakeOnAlertWhenHidden) ?? false
         studioCapsuleDockAnchor = try c.decodeIfPresent(CapsuleDockAnchor.self, forKey: .studioCapsuleDockAnchor) ?? .defaultTopCenter
-        studioCapsuleSizePreset = try c.decodeIfPresent(StudioCapsuleSizePreset.self, forKey: .studioCapsuleSizePreset) ?? .compact
-        studioCapsuleAutoTuck = try c.decodeIfPresent(Bool.self, forKey: .studioCapsuleAutoTuck) ?? true
-        studioCapsuleAllowFreeFloat = try c.decodeIfPresent(Bool.self, forKey: .studioCapsuleAllowFreeFloat) ?? false
-        let rawAlertPeekSeconds = try c.decodeIfPresent(Int.self, forKey: .studioCapsuleAlertPeekSeconds) ?? 5
+        studioCapsuleSizePreset = try c.decodeIfPresent(StudioCapsuleSizePreset.self, forKey: .studioCapsuleSizePreset) ?? .mini
+        studioCapsuleAutoTuck = try c.decodeIfPresent(Bool.self, forKey: .studioCapsuleAutoTuck) ?? false
+        studioCapsuleAllowFreeFloat = try c.decodeIfPresent(Bool.self, forKey: .studioCapsuleAllowFreeFloat) ?? true
+        let rawAlertPeekSeconds = try c.decodeIfPresent(Int.self, forKey: .studioCapsuleAlertPeekSeconds) ?? 3
         studioCapsuleAlertPeekSeconds = max(0, min(15, rawAlertPeekSeconds))
+        studioCapsuleAlertPeekEnabled = try c.decodeIfPresent(Bool.self, forKey: .studioCapsuleAlertPeekEnabled) ?? true
+        autoDismissAlertsOnFocus = try c.decodeIfPresent(Bool.self, forKey: .autoDismissAlertsOnFocus) ?? true
+        alertsMutedUntil = try c.decodeIfPresent(Date.self, forKey: .alertsMutedUntil)
+        allowRemoteFiles = try c.decodeIfPresent(Bool.self, forKey: .allowRemoteFiles) ?? true
+        allowRemoteTerminal = try c.decodeIfPresent(Bool.self, forKey: .allowRemoteTerminal) ?? true
+        allowUnlimitedDirectQuality = try c.decodeIfPresent(Bool.self, forKey: .allowUnlimitedDirectQuality) ?? false
         studioCapsuleVisible = try c.decodeIfPresent(Bool.self, forKey: .studioCapsuleVisible) ?? true
         // Legacy state files predate the first-run card; keep returning users in silent-start mode.
         hasCompletedInitialAgentSetup = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedInitialAgentSetup) ?? true

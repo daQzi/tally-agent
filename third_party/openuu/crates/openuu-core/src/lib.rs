@@ -1,12 +1,14 @@
 pub mod discovery;
 pub mod error;
 pub mod ffi;
+pub mod fs_service;
 mod app_update;
 pub mod holepunch;
 pub mod identity;
 #[cfg(feature = "adb")]
 pub mod local_adb;
 pub mod protocol;
+pub mod pty_service;
 pub mod transport;
 pub mod udp_relay;
 pub mod updater;

@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		3B5BDCA94432E0ACC5CE9648 /* Sources/App/DingPinMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BF227D67BAEEE503269AEAE /* Sources/App/DingPinMobileApp.swift */; };
 		C27C93D06291460DB0DDD065 /* Sources/Core/AppUpdateService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46165A8A6E25CD463C8CE754 /* Sources/Core/AppUpdateService.swift */; };
+		110CEB7D6AD958A5FC0992B2 /* Sources/Core/BiometricHostVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65A356099587CE4AE93A5794 /* Sources/Core/BiometricHostVault.swift */; };
 		92B27F87D72371FABC14ACD6 /* Sources/Core/BrushedReelTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3085390667FF722D4F3DD48D /* Sources/Core/BrushedReelTokens.swift */; };
 		2E883CC8C388CA720DE3FB76 /* Sources/Core/CloudAccountStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE656E92EBEF17753ABA50F4 /* Sources/Core/CloudAccountStore.swift */; };
 		01338EFDBF6504BB8EEBD602 /* Sources/Core/DeviceBookStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F52574CA70BB42F52082E32 /* Sources/Core/DeviceBookStore.swift */; };
@@ -18,10 +19,13 @@
 		EB67DDE76B57BD90284805ED /* Sources/Core/InertialScrollEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F21440C1C54B92F11B125A36 /* Sources/Core/InertialScrollEngine.swift */; };
 		104F9A5C0C071AEFDBE687EE /* Sources/Core/L10n.swift in Sources */ = {isa = PBXBuildFile; fileRef = 603E5A63ADEBEB4B2EC63715 /* Sources/Core/L10n.swift */; };
 		17E3BD4BAAD9CD72977AC23A /* Sources/Core/LinkDiagnosticsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85B6BA59DF1D2A4D61BFDE86 /* Sources/Core/LinkDiagnosticsStore.swift */; };
+		CAD9858D178398CD5DCC7E6C /* Sources/Core/MobileVoiceInputEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3635FA05F803CE54D653B912 /* Sources/Core/MobileVoiceInputEngine.swift */; };
 		9A1348914CE20E2F8B72A186 /* Sources/Core/SnugViewportController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9443B87B5ED45B3EDA09D679 /* Sources/Core/SnugViewportController.swift */; };
 		8BEE68700726594B825C17FA /* Sources/Media/IOSAudioStreamPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDE57AD9C38925CB3AAA060C /* Sources/Media/IOSAudioStreamPlayer.swift */; };
 		566FBC569FAC5FAFFF3AA038 /* Sources/Media/IOSVideoDisplayRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 720B753BD6EED21844FC328D /* Sources/Media/IOSVideoDisplayRenderer.swift */; };
 		5A0B3B93029F502A32E25C5A /* Sources/Media/VideoStartupTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05C05AD8F70B37CBBAE3FEE7 /* Sources/Media/VideoStartupTrace.swift */; };
+		56C631452FEDABE60FC688AC /* Sources/UI/FlightDeckComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = E47AF1AA3F45A00FC69008F4 /* Sources/UI/FlightDeckComponents.swift */; };
+		4EB8B8824E4C4DDEF3F8C9F8 /* Sources/UI/FlightDeckMotions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E4AB04729CAC31FAC244F86 /* Sources/UI/FlightDeckMotions.swift */; };
 		59B99E8E59AD43515D32EE25 /* Sources/UI/HomeMonitorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FA6346FAC3F5CA3B426D792 /* Sources/UI/HomeMonitorView.swift */; };
 		E079AC4A9265F4F09E9DD129 /* Sources/UI/LaunchIntroOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6646AF064433365D55B1E95F /* Sources/UI/LaunchIntroOverlayView.swift */; };
 		3DDF7F35EBC82C0DDFA3B858 /* Sources/UI/LinkDiagnosticsSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02EFBB5672B423D2B1A3631 /* Sources/UI/LinkDiagnosticsSheetView.swift */; };
@@ -31,10 +35,13 @@
 		247725A66C3D5AE6E386BF83 /* Sources/UI/MobileSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0097ADBD44D434E83CC1E60A /* Sources/UI/MobileSettingsView.swift */; };
 		AF291EBCCA172FE5A2DDFAE4 /* Sources/UI/PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D31751039AD6A28112E03CB /* Sources/UI/PairingView.swift */; };
 		07D91DFED8F320E3C31EC447 /* Sources/UI/QRScannerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F344FA4850649F34A75A362D /* Sources/UI/QRScannerSheet.swift */; };
+		4245536F5B91FFFFFF9D48CE /* Sources/UI/RemoteFileManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DDAE28EC3BAD3DC295E2688 /* Sources/UI/RemoteFileManagerView.swift */; };
 		ABA1202664506228D7A7C4BB /* Sources/UI/RemoteKeyboardStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8CC9A0B82444FC48BE38FE1 /* Sources/UI/RemoteKeyboardStrip.swift */; };
+		AB2D74A02C224B642F6D89E9 /* Sources/UI/RemoteTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 804FC91B683CF8EDA6D4BD8D /* Sources/UI/RemoteTerminalView.swift */; };
 		C109BD22E4D9C5C992A4BE45 /* Sources/UI/RemoteViewportProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B20921AD89A35748A7185AE /* Sources/UI/RemoteViewportProjection.swift */; };
 		AB500C06728808E0F08E25DA /* Sources/UI/RemoteWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79E38ADF98FFA8B977AAC69D /* Sources/UI/RemoteWorkspaceView.swift */; };
 		2F97BD1121F75CCE5B52C144 /* Sources/UI/SharedMobileComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BA26953A4A65D576699154D /* Sources/UI/SharedMobileComponents.swift */; };
+		1048F3C90D055968619F6F05 /* Sources/UI/UnlockHostPasswordSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0123D9BA7E652B8CEA6C55D9 /* Sources/UI/UnlockHostPasswordSheet.swift */; };
 		6EEBE53CF2BBBEF93BDDA80B /* Sources/ViewModel/MobileSessionViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4A9C5FB8BD40B548AFDAE76 /* Sources/ViewModel/MobileSessionViewModel.swift */; };
 		7634D9065D33B1607A0BE26C /* ../../packages/tally-shared-apple/Sources/TallySharedUI/Motion/BrushedReelSurfaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD03F15149C11C30217709D3 /* ../../packages/tally-shared-apple/Sources/TallySharedUI/Motion/BrushedReelSurfaces.swift */; };
 		7B494E459FC78DBE091224F4 /* ../../packages/tally-shared-apple/Sources/TallySharedUI/Motion/LaunchCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48391CB09DE254D64832F741 /* ../../packages/tally-shared-apple/Sources/TallySharedUI/Motion/LaunchCamera.swift */; };
@@ -71,6 +78,7 @@
 		B38EDCA183344356BE7A5AD5 /* Tally.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Tally.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9BF227D67BAEEE503269AEAE /* DingPinMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DingPinMobileApp.swift"; path = "Sources/App/DingPinMobileApp.swift"; sourceTree = "<group>"; };
 		46165A8A6E25CD463C8CE754 /* AppUpdateService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppUpdateService.swift"; path = "Sources/Core/AppUpdateService.swift"; sourceTree = "<group>"; };
+		65A356099587CE4AE93A5794 /* BiometricHostVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BiometricHostVault.swift"; path = "Sources/Core/BiometricHostVault.swift"; sourceTree = "<group>"; };
 		3085390667FF722D4F3DD48D /* BrushedReelTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrushedReelTokens.swift"; path = "Sources/Core/BrushedReelTokens.swift"; sourceTree = "<group>"; };
 		CE656E92EBEF17753ABA50F4 /* CloudAccountStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CloudAccountStore.swift"; path = "Sources/Core/CloudAccountStore.swift"; sourceTree = "<group>"; };
 		5F52574CA70BB42F52082E32 /* DeviceBookStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeviceBookStore.swift"; path = "Sources/Core/DeviceBookStore.swift"; sourceTree = "<group>"; };
@@ -80,10 +88,13 @@
 		F21440C1C54B92F11B125A36 /* InertialScrollEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "InertialScrollEngine.swift"; path = "Sources/Core/InertialScrollEngine.swift"; sourceTree = "<group>"; };
 		603E5A63ADEBEB4B2EC63715 /* L10n.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "L10n.swift"; path = "Sources/Core/L10n.swift"; sourceTree = "<group>"; };
 		85B6BA59DF1D2A4D61BFDE86 /* LinkDiagnosticsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LinkDiagnosticsStore.swift"; path = "Sources/Core/LinkDiagnosticsStore.swift"; sourceTree = "<group>"; };
+		3635FA05F803CE54D653B912 /* MobileVoiceInputEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MobileVoiceInputEngine.swift"; path = "Sources/Core/MobileVoiceInputEngine.swift"; sourceTree = "<group>"; };
 		9443B87B5ED45B3EDA09D679 /* SnugViewportController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SnugViewportController.swift"; path = "Sources/Core/SnugViewportController.swift"; sourceTree = "<group>"; };
 		EDE57AD9C38925CB3AAA060C /* IOSAudioStreamPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSAudioStreamPlayer.swift"; path = "Sources/Media/IOSAudioStreamPlayer.swift"; sourceTree = "<group>"; };
 		720B753BD6EED21844FC328D /* IOSVideoDisplayRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSVideoDisplayRenderer.swift"; path = "Sources/Media/IOSVideoDisplayRenderer.swift"; sourceTree = "<group>"; };
 		05C05AD8F70B37CBBAE3FEE7 /* VideoStartupTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "VideoStartupTrace.swift"; path = "Sources/Media/VideoStartupTrace.swift"; sourceTree = "<group>"; };
+		E47AF1AA3F45A00FC69008F4 /* FlightDeckComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FlightDeckComponents.swift"; path = "Sources/UI/FlightDeckComponents.swift"; sourceTree = "<group>"; };
+		0E4AB04729CAC31FAC244F86 /* FlightDeckMotions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FlightDeckMotions.swift"; path = "Sources/UI/FlightDeckMotions.swift"; sourceTree = "<group>"; };
 		5FA6346FAC3F5CA3B426D792 /* HomeMonitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HomeMonitorView.swift"; path = "Sources/UI/HomeMonitorView.swift"; sourceTree = "<group>"; };
 		6646AF064433365D55B1E95F /* LaunchIntroOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LaunchIntroOverlayView.swift"; path = "Sources/UI/LaunchIntroOverlayView.swift"; sourceTree = "<group>"; };
 		A02EFBB5672B423D2B1A3631 /* LinkDiagnosticsSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LinkDiagnosticsSheetView.swift"; path = "Sources/UI/LinkDiagnosticsSheetView.swift"; sourceTree = "<group>"; };
@@ -93,10 +104,13 @@
 		0097ADBD44D434E83CC1E60A /* MobileSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MobileSettingsView.swift"; path = "Sources/UI/MobileSettingsView.swift"; sourceTree = "<group>"; };
 		3D31751039AD6A28112E03CB /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PairingView.swift"; path = "Sources/UI/PairingView.swift"; sourceTree = "<group>"; };
 		F344FA4850649F34A75A362D /* QRScannerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "QRScannerSheet.swift"; path = "Sources/UI/QRScannerSheet.swift"; sourceTree = "<group>"; };
+		5DDAE28EC3BAD3DC295E2688 /* RemoteFileManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteFileManagerView.swift"; path = "Sources/UI/RemoteFileManagerView.swift"; sourceTree = "<group>"; };
 		F8CC9A0B82444FC48BE38FE1 /* RemoteKeyboardStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteKeyboardStrip.swift"; path = "Sources/UI/RemoteKeyboardStrip.swift"; sourceTree = "<group>"; };
+		804FC91B683CF8EDA6D4BD8D /* RemoteTerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteTerminalView.swift"; path = "Sources/UI/RemoteTerminalView.swift"; sourceTree = "<group>"; };
 		7B20921AD89A35748A7185AE /* RemoteViewportProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteViewportProjection.swift"; path = "Sources/UI/RemoteViewportProjection.swift"; sourceTree = "<group>"; };
 		79E38ADF98FFA8B977AAC69D /* RemoteWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteWorkspaceView.swift"; path = "Sources/UI/RemoteWorkspaceView.swift"; sourceTree = "<group>"; };
 		6BA26953A4A65D576699154D /* SharedMobileComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SharedMobileComponents.swift"; path = "Sources/UI/SharedMobileComponents.swift"; sourceTree = "<group>"; };
+		0123D9BA7E652B8CEA6C55D9 /* UnlockHostPasswordSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "UnlockHostPasswordSheet.swift"; path = "Sources/UI/UnlockHostPasswordSheet.swift"; sourceTree = "<group>"; };
 		A4A9C5FB8BD40B548AFDAE76 /* MobileSessionViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MobileSessionViewModel.swift"; path = "Sources/ViewModel/MobileSessionViewModel.swift"; sourceTree = "<group>"; };
 		DD03F15149C11C30217709D3 /* BrushedReelSurfaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrushedReelSurfaces.swift"; path = "../../packages/tally-shared-apple/Sources/TallySharedUI/Motion/BrushedReelSurfaces.swift"; sourceTree = "<group>"; };
 		48391CB09DE254D64832F741 /* LaunchCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LaunchCamera.swift"; path = "../../packages/tally-shared-apple/Sources/TallySharedUI/Motion/LaunchCamera.swift"; sourceTree = "<group>"; };
@@ -171,6 +185,7 @@
 			children = (
 				9BF227D67BAEEE503269AEAE /* Sources/App/DingPinMobileApp.swift */,
 				46165A8A6E25CD463C8CE754 /* Sources/Core/AppUpdateService.swift */,
+				65A356099587CE4AE93A5794 /* Sources/Core/BiometricHostVault.swift */,
 				3085390667FF722D4F3DD48D /* Sources/Core/BrushedReelTokens.swift */,
 				CE656E92EBEF17753ABA50F4 /* Sources/Core/CloudAccountStore.swift */,
 				5F52574CA70BB42F52082E32 /* Sources/Core/DeviceBookStore.swift */,
@@ -180,10 +195,13 @@
 				F21440C1C54B92F11B125A36 /* Sources/Core/InertialScrollEngine.swift */,
 				603E5A63ADEBEB4B2EC63715 /* Sources/Core/L10n.swift */,
 				85B6BA59DF1D2A4D61BFDE86 /* Sources/Core/LinkDiagnosticsStore.swift */,
+				3635FA05F803CE54D653B912 /* Sources/Core/MobileVoiceInputEngine.swift */,
 				9443B87B5ED45B3EDA09D679 /* Sources/Core/SnugViewportController.swift */,
 				EDE57AD9C38925CB3AAA060C /* Sources/Media/IOSAudioStreamPlayer.swift */,
 				720B753BD6EED21844FC328D /* Sources/Media/IOSVideoDisplayRenderer.swift */,
 				05C05AD8F70B37CBBAE3FEE7 /* Sources/Media/VideoStartupTrace.swift */,
+				E47AF1AA3F45A00FC69008F4 /* Sources/UI/FlightDeckComponents.swift */,
+				0E4AB04729CAC31FAC244F86 /* Sources/UI/FlightDeckMotions.swift */,
 				5FA6346FAC3F5CA3B426D792 /* Sources/UI/HomeMonitorView.swift */,
 				6646AF064433365D55B1E95F /* Sources/UI/LaunchIntroOverlayView.swift */,
 				A02EFBB5672B423D2B1A3631 /* Sources/UI/LinkDiagnosticsSheetView.swift */,
@@ -193,10 +211,13 @@
 				0097ADBD44D434E83CC1E60A /* Sources/UI/MobileSettingsView.swift */,
 				3D31751039AD6A28112E03CB /* Sources/UI/PairingView.swift */,
 				F344FA4850649F34A75A362D /* Sources/UI/QRScannerSheet.swift */,
+				5DDAE28EC3BAD3DC295E2688 /* Sources/UI/RemoteFileManagerView.swift */,
 				F8CC9A0B82444FC48BE38FE1 /* Sources/UI/RemoteKeyboardStrip.swift */,
+				804FC91B683CF8EDA6D4BD8D /* Sources/UI/RemoteTerminalView.swift */,
 				7B20921AD89A35748A7185AE /* Sources/UI/RemoteViewportProjection.swift */,
 				79E38ADF98FFA8B977AAC69D /* Sources/UI/RemoteWorkspaceView.swift */,
 				6BA26953A4A65D576699154D /* Sources/UI/SharedMobileComponents.swift */,
+				0123D9BA7E652B8CEA6C55D9 /* Sources/UI/UnlockHostPasswordSheet.swift */,
 				A4A9C5FB8BD40B548AFDAE76 /* Sources/ViewModel/MobileSessionViewModel.swift */,
 				DD03F15149C11C30217709D3 /* ../../packages/tally-shared-apple/Sources/TallySharedUI/Motion/BrushedReelSurfaces.swift */,
 				48391CB09DE254D64832F741 /* ../../packages/tally-shared-apple/Sources/TallySharedUI/Motion/LaunchCamera.swift */,
@@ -319,6 +340,7 @@
 			files = (
 				3B5BDCA94432E0ACC5CE9648 /* Sources/App/DingPinMobileApp.swift in Sources */,
 				C27C93D06291460DB0DDD065 /* Sources/Core/AppUpdateService.swift in Sources */,
+				110CEB7D6AD958A5FC0992B2 /* Sources/Core/BiometricHostVault.swift in Sources */,
 				92B27F87D72371FABC14ACD6 /* Sources/Core/BrushedReelTokens.swift in Sources */,
 				2E883CC8C388CA720DE3FB76 /* Sources/Core/CloudAccountStore.swift in Sources */,
 				01338EFDBF6504BB8EEBD602 /* Sources/Core/DeviceBookStore.swift in Sources */,
@@ -328,10 +350,13 @@
 				EB67DDE76B57BD90284805ED /* Sources/Core/InertialScrollEngine.swift in Sources */,
 				104F9A5C0C071AEFDBE687EE /* Sources/Core/L10n.swift in Sources */,
 				17E3BD4BAAD9CD72977AC23A /* Sources/Core/LinkDiagnosticsStore.swift in Sources */,
+				CAD9858D178398CD5DCC7E6C /* Sources/Core/MobileVoiceInputEngine.swift in Sources */,
 				9A1348914CE20E2F8B72A186 /* Sources/Core/SnugViewportController.swift in Sources */,
 				8BEE68700726594B825C17FA /* Sources/Media/IOSAudioStreamPlayer.swift in Sources */,
 				566FBC569FAC5FAFFF3AA038 /* Sources/Media/IOSVideoDisplayRenderer.swift in Sources */,
 				5A0B3B93029F502A32E25C5A /* Sources/Media/VideoStartupTrace.swift in Sources */,
+				56C631452FEDABE60FC688AC /* Sources/UI/FlightDeckComponents.swift in Sources */,
+				4EB8B8824E4C4DDEF3F8C9F8 /* Sources/UI/FlightDeckMotions.swift in Sources */,
 				59B99E8E59AD43515D32EE25 /* Sources/UI/HomeMonitorView.swift in Sources */,
 				E079AC4A9265F4F09E9DD129 /* Sources/UI/LaunchIntroOverlayView.swift in Sources */,
 				3DDF7F35EBC82C0DDFA3B858 /* Sources/UI/LinkDiagnosticsSheetView.swift in Sources */,
@@ -341,10 +366,13 @@
 				247725A66C3D5AE6E386BF83 /* Sources/UI/MobileSettingsView.swift in Sources */,
 				AF291EBCCA172FE5A2DDFAE4 /* Sources/UI/PairingView.swift in Sources */,
 				07D91DFED8F320E3C31EC447 /* Sources/UI/QRScannerSheet.swift in Sources */,
+				4245536F5B91FFFFFF9D48CE /* Sources/UI/RemoteFileManagerView.swift in Sources */,
 				ABA1202664506228D7A7C4BB /* Sources/UI/RemoteKeyboardStrip.swift in Sources */,
+				AB2D74A02C224B642F6D89E9 /* Sources/UI/RemoteTerminalView.swift in Sources */,
 				C109BD22E4D9C5C992A4BE45 /* Sources/UI/RemoteViewportProjection.swift in Sources */,
 				AB500C06728808E0F08E25DA /* Sources/UI/RemoteWorkspaceView.swift in Sources */,
 				2F97BD1121F75CCE5B52C144 /* Sources/UI/SharedMobileComponents.swift in Sources */,
+				1048F3C90D055968619F6F05 /* Sources/UI/UnlockHostPasswordSheet.swift in Sources */,
 				6EEBE53CF2BBBEF93BDDA80B /* Sources/ViewModel/MobileSessionViewModel.swift in Sources */,
 				7634D9065D33B1607A0BE26C /* ../../packages/tally-shared-apple/Sources/TallySharedUI/Motion/BrushedReelSurfaces.swift in Sources */,
 				7B494E459FC78DBE091224F4 /* ../../packages/tally-shared-apple/Sources/TallySharedUI/Motion/LaunchCamera.swift in Sources */,

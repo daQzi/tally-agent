@@ -1,7 +1,8 @@
 package app.dingpin.remote.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,7 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -21,15 +22,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -40,27 +39,38 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.dingpin.remote.ui.theme.BrushedReelBackdrop
-import app.dingpin.remote.ui.theme.BrushedReelTokens
+import app.dingpin.remote.ui.components.FlightDeckPolarDialBackdrop
+import app.dingpin.remote.ui.components.FlightDeckPrimaryButton
+import app.dingpin.remote.ui.components.FlightDeckRisingSheet
+import app.dingpin.remote.ui.components.FlightDeckStageSurface
+import app.dingpin.remote.ui.components.FlightDeckStatePill
+import app.dingpin.remote.ui.components.FlightDeckStateTone
+import app.dingpin.remote.ui.components.FlightDeckTextField
 import app.dingpin.remote.ui.theme.LocalDingPinColors
 import app.dingpin.remote.ui.theme.PrismBrandMark
+import ren.onekb.openuu.L10n
 import ren.onekb.openuu.OpenUUViewModel
 import ren.onekb.openuu.tr
 
+/**
+ * Flight Deck Login Gate (DESIGN.md):
+ * - Near-black cockpit stage (#1C1C1E -> #262436) with subtle polar hairline instrument & live pill.
+ * - Rising 28dp white/dark-panel auth sheet with clean capsule mode switch, hairline fields,
+ *   and crisp 0.97 spring press CTA.
+ */
 @Composable
 fun MobileLoginGateScreen(viewModel: OpenUUViewModel) {
     val colors = LocalDingPinColors.current
-    val metal = if (colors.isDark) BrushedReelTokens.dark else BrushedReelTokens.light
     val cloud by viewModel.cloudUiState.collectAsState()
 
-    // 0 = Login, 1 = Register (`CLOUD_AUTH_MODE=password`)
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
     var username by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
@@ -71,189 +81,223 @@ fun MobileLoginGateScreen(viewModel: OpenUUViewModel) {
     val canSubmit = username.trim().length >= 4 &&
         (if (tabIndex == 1) password.length in 6..18 && confirmPassword == password else password.length >= 6)
 
-    val serverHost = cloud.config.normalizedUrl
-        .removePrefix("https://")
-        .removePrefix("http://")
-        .ifBlank { "Tally Cloud" }
-
-    Box(modifier = Modifier.fillMaxSize().background(colors.canvas)) {
-        BrushedReelBackdrop(modifier = Modifier.fillMaxSize(), isDark = colors.isDark)
+    FlightDeckStageSurface(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    PrismBrandMark(size = 30.dp)
-                    Text(
-                        "Tally",
-                        color = colors.ink,
-                        fontSize = 20.sp,
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .background(metal.signal, CircleShape)
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        serverHost,
-                        color = colors.muted,
-                        fontSize = 11.5.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-
-                Text(
-                    if (tabIndex == 0) tr("cloud.login.title") else "创建 Tally 账号",
-                    color = colors.ink,
-                    fontSize = 32.sp,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = 36.sp
-                )
-
-                Surface(
-                    color = colors.subtle,
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        tr("cloud.login.subtitle"),
-                        color = metal.label,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
-                    )
-                }
-            }
-
-            Surface(
-                color = colors.surface,
-                shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(0.6.dp, colors.border),
-                shadowElevation = if (colors.isDark) 0.dp else 3.dp,
-                modifier = Modifier.fillMaxWidth()
+            // Cockpit Stage Hero (~36% height)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(216.dp)
             ) {
+                FlightDeckPolarDialBackdrop(
+                    active = true,
+                    accentColor = colors.stateOk,
+                    modifier = Modifier.fillMaxSize()
+                )
                 Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(colors.surface)
+                                    .border(0.6.dp, colors.border, RoundedCornerShape(9.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                PrismBrandMark(size = 20.dp)
+                            }
+                            Text(
+                                text = "TALLY AGENT · CLOUD",
+                                color = colors.tertiary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.8.sp
+                            )
+                        }
+                        FlightDeckStatePill(
+                            text = "Online",
+                            tone = FlightDeckStateTone.OK
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = tr("app.tagline"),
+                            color = colors.ink,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 32.sp,
+                            letterSpacing = (-0.4).sp
+                        )
+                        Text(
+                            text = tr("mobile.login.subtitle_clean"),
+                            color = colors.muted,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
+            }
+
+            // Rising 28dp Sheet
+            FlightDeckRisingSheet(
+                title = tr(if (tabIndex == 1) "mobile.login.tab_register" else "mobile.login.tab_login"),
+                meta = "Tally Cloud",
+                modifier = Modifier.weight(1f, fill = false)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 4.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // Clean capsule segmented switcher
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(colors.tabWell)
+                            .padding(3.dp)
                     ) {
                         listOf(
-                            0 to "登录账号",
-                            1 to "注册新账号"
+                            0 to tr("mobile.login.tab_login"),
+                            1 to tr("mobile.login.tab_register")
                         ).forEach { (idx, label) ->
                             val selected = tabIndex == idx
-                            Surface(
-                                onClick = {
-                                    tabIndex = idx
-                                    localError = null
-                                },
-                                color = if (selected) colors.azureSoft else colors.recessed,
-                                shape = RoundedCornerShape(9.dp),
-                                modifier = Modifier.weight(1f)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .background(if (selected) colors.surface else Color.Transparent)
+                                    .clickable {
+                                        tabIndex = idx
+                                        localError = null
+                                    }
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        label,
-                                        color = if (selected) colors.azure else colors.muted,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                    )
-                                }
+                                Text(
+                                    text = label,
+                                    color = if (selected) colors.ink else colors.muted,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                )
                             }
                         }
                     }
 
-                    OutlinedTextField(
+                    FlightDeckTextField(
                         value = username,
                         onValueChange = {
                             username = it
                             localError = null
                         },
-                        label = { Text("用户名（4-32 位字母/数字/下划线）") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
-                        modifier = Modifier.fillMaxWidth()
+                        label = tr("mobile.login.username"),
+                        placeholder = "4-32 位字母 / 数字 / 下划线",
+                        leadingIcon = Icons.Rounded.Person,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii)
                     )
 
-                    OutlinedTextField(
+                    FlightDeckTextField(
                         value = password,
                         onValueChange = {
                             password = it
                             localError = null
                         },
-                        label = { Text(if (tabIndex == 1) "密码（6-18 位字符）" else "密码（至少 6 位）") },
-                        singleLine = true,
+                        label = tr("mobile.login.password"),
+                        placeholder = if (tabIndex == 1) "6-18 位字符" else "输入密码",
+                        leadingIcon = Icons.Rounded.Lock,
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showPassword = !showPassword }) {
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailing = {
+                            IconButton(
+                                onClick = { showPassword = !showPassword },
+                                modifier = Modifier.size(28.dp)
+                            ) {
                                 Icon(
                                     if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = if (showPassword) "隐藏密码" else "显示密码",
-                                    tint = colors.muted
+                                    contentDescription = null,
+                                    tint = colors.muted,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        modifier = Modifier.fillMaxWidth()
+                        }
                     )
 
                     if (tabIndex == 1) {
-                        OutlinedTextField(
+                        FlightDeckTextField(
                             value = confirmPassword,
                             onValueChange = {
                                 confirmPassword = it
                                 localError = null
                             },
-                            label = { Text("确认密码") },
-                            singleLine = true,
+                            label = tr("mobile.login.confirm_password"),
+                            placeholder = "再次输入密码",
+                            leadingIcon = Icons.Rounded.Lock,
                             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            modifier = Modifier.fillMaxWidth()
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
                         )
                     }
 
                     val shownError = localError ?: cloud.errorMessage
                     shownError?.takeIf { it.isNotBlank() }?.let { err ->
-                        Surface(
-                            color = colors.vermilionSoft,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.vermilionSoft)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.stateAlert)
+                            )
                             Text(
-                                err,
-                                color = colors.vermilion,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(10.dp)
+                                text = err,
+                                color = colors.stateAlert,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
 
-                    Button(
+                    Spacer(Modifier.height(2.dp))
+
+                    FlightDeckPrimaryButton(
+                        text = tr(if (tabIndex == 1) "mobile.login.submit_register" else "mobile.login.submit_login"),
+                        icon = Icons.Rounded.Bolt,
+                        enabled = canSubmit && !cloud.isBusy,
+                        loading = cloud.isBusy,
                         onClick = {
                             if (tabIndex == 1 && confirmPassword != password) {
-                                localError = "两次输入的密码不一致"
-                                return@Button
+                                localError = L10n.t("mobile.login.password_mismatch")
+                                return@FlightDeckPrimaryButton
                             }
                             localError = null
                             if (tabIndex == 1) {
@@ -261,34 +305,7 @@ fun MobileLoginGateScreen(viewModel: OpenUUViewModel) {
                             } else {
                                 viewModel.cloudAccount.loginAsync(username, password)
                             }
-                        },
-                        enabled = canSubmit && !cloud.isBusy,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.azure,
-                            contentColor = colors.ctaInk
-                        ),
-                        shape = RoundedCornerShape(11.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    ) {
-                        if (cloud.isBusy) {
-                            CircularProgressIndicator(
-                                color = colors.ctaInk,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.size(8.dp))
                         }
-                        Text(
-                            if (tabIndex == 1) "注册并进入工作台" else tr("cloud.login.submit"),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    Text(
-                        "与 macOS / Windows / iOS 共用同一 Tally Cloud 账号，Pro 会员与中继线路自动同步。",
-                        color = colors.muted,
-                        fontSize = 11.5.sp
                     )
                 }
             }

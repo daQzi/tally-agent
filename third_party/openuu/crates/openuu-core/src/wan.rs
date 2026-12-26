@@ -215,9 +215,28 @@ impl OpenUUTicket {
     pub fn to_endpoint_addr(&self, configured_relays: &[RelayUrl]) -> Result<EndpointAddr> {
         let pk = PublicKey::from_str(&self.endpoint_id)
             .map_err(|e| OpenUUError::Wan(format!("invalid endpoint_id in ticket: {e}")))?;
-        // The ticket supplies the peer identity and direct addresses. Relay destinations come
-        // from our own configuration, including when an older ticket advertises public relays.
-        let mut addrs: Vec<TransportAddr> = configured_relays.iter().cloned().map(TransportAddr::Relay).collect();
+        // Prefer the Host's advertised home relay(s) when they belong to our authorized
+        // configured_relays pool, then append any remaining authorized relays as fallback.
+        // Never trust unauthorized or legacy public relays outside configured_relays.
+        let mut ordered_relays: Vec<RelayUrl> = Vec::with_capacity(configured_relays.len());
+        for raw in &self.relay_urls {
+            if let Ok(parsed) = RelayUrl::from_str(raw.trim()) {
+                if let Some(authorized) = configured_relays
+                    .iter()
+                    .find(|cfg| cfg.as_str().trim_end_matches('/') == parsed.as_str().trim_end_matches('/'))
+                {
+                    if !ordered_relays.contains(authorized) {
+                        ordered_relays.push(authorized.clone());
+                    }
+                }
+            }
+        }
+        for cfg in configured_relays {
+            if !ordered_relays.contains(cfg) {
+                ordered_relays.push(cfg.clone());
+            }
+        }
+        let mut addrs: Vec<TransportAddr> = ordered_relays.into_iter().map(TransportAddr::Relay).collect();
         let mut ip_count = 0usize;
         for sa in &self.direct_addrs {
             if !is_unusable_direct_ip(sa.ip()) {
@@ -1320,8 +1339,10 @@ fn ip_ca_for(url: &str) -> Option<&'static [u8]> {
 }
 
 fn relay_ca(relays: &[RelayUrl]) -> Option<&'static [u8]> {
-    let first = ip_ca_for(relays.first()?.as_str())?;
-    relays.iter().all(|url| ip_ca_for(url.as_str()) == Some(first)).then_some(first)
+    // Allow mixed pools (e.g. a pinned-CA IP relay alongside public-CA domain relays):
+    // `with_extra_roots` / `add_root_certificate` preserves standard webpki roots while
+    // additionally trusting the pinned custom CA for origins that require it.
+    relays.iter().find_map(|url| ip_ca_for(url.as_str()))
 }
 
 fn add_custom_ip_ca(builder: reqwest::ClientBuilder, ca: Option<&[u8]>) -> reqwest::ClientBuilder {
@@ -2362,19 +2383,13 @@ pub async fn coord_unregister(
     };
 
     let url = format!("{base}/v1/unregister");
-    let client = pooled_http_client(
+    let resp = send_coord_request_with_v4_fallback(
+        base,
         allow_insecure_tls,
-        false,
-        ip_ca_for(base),
-        Duration::from_millis(1500),
-        Duration::from_millis(1200),
-    )?;
-    let resp = client
-        .post(&url)
-        .json(&req)
-        .send()
-        .await
-        .map_err(|e| OpenUUError::Wan(format!("coord unregister failed: {}", format_reqwest_error(&e))))?;
+        "coord unregister failed",
+        |client| client.post(&url).json(&req),
+    )
+    .await?;
     let status = resp.status().as_u16();
     // 404/405 mean the coordinator predates /v1/unregister; stay fully compatible.
     if matches!(status, 200..=299 | 404 | 405) {

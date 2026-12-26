@@ -3,3 +3,5 @@
 "CFBundleName" = "Tally Agent";
 "NSCameraUsageDescription" = "Tally 僅在您掃碼連線電腦時使用相機識別配對 QR Code。";
 "NSLocalNetworkUsageDescription" = "Tally 僅在您主動啟用區域網路協同或遠控連線時使用區域網路。";
+"NSMicrophoneUsageDescription" = "Tally Agent 僅在你按住說話或使用語音輸入向電腦傳送指令時存取麥克風，不會在背景錄音。";
+"NSSpeechRecognitionUsageDescription" = "Tally Agent 僅在你主動使用語音輸入時將語音轉為文字草稿，用於回覆編程助手或遠控輸入。";

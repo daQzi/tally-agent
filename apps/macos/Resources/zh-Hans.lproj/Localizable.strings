@@ -122,8 +122,8 @@
 "power.benchmark.copy" = "复制实测功耗报告";
 "app.name" = "Tally Agent";
 "app.promise" = "帮我看着，有事叫我，重要的帮我记下来。";
-"app.story" = "演播室里，摄像机上的红灯亮起，表示画面正在直播。这盏灯叫 Tally Light。现在，你关注的应用触发提醒时，Tally 也会亮起红灯。";
-"app.tagline" = "重要窗口，亮灯叫你。";
+"app.story" = "演播室里，摄像机亮起 Tally 红灯代表画面就绪；现在，Claude Code、Codex、Cursor 等编程助手需要你时，Tally 立刻提醒，并用手机随时接管会话与桌面。";
+"app.tagline" = "代码等你，手机接手。";
 "bot.finish" = "结束";
 "bot.home" = "工作台";
 "bot.library" = "助手模板";

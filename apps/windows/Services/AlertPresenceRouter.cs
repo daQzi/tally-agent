@@ -31,6 +31,9 @@ internal static class AlertPresenceRouter
         if (awayFromDesk)
             return new AlertRoutingDecision(true, true, allowRemote, externalPushConfigured);
 
+        if (snapshot.IsTargetWindowFocused)
+            return AlertRoutingDecision.Silent;
+
         return new AlertRoutingDecision(true, true, false, externalPushConfigured && snapshot.AlwaysExternalPush);
     }
 }

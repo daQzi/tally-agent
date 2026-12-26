@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,16 +18,33 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,6 +62,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import app.dingpin.remote.core.notify.WatchAlertNotifier
 import app.dingpin.remote.core.update.UpdateUiState
+import app.dingpin.remote.ui.components.DynamicPillToastBanner
 import app.dingpin.remote.ui.components.LaunchIntroOverlay
 import app.dingpin.remote.ui.screens.HomeMonitorScreen
 import app.dingpin.remote.ui.screens.MobileLoginGateScreen
@@ -65,14 +84,28 @@ private sealed interface MainPage {
 class MainActivity : ComponentActivity() {
     private val viewModel: OpenUUViewModel by viewModels()
     private var hasCheckedNotifPermission = false
+    private var lastIsDarkTheme = false
 
     private val requestNotifPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* Best-effort notification opt-in */ }
 
+    private val requestOnboardingPermissions = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.markOnboardingPermissionsDone()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         WatchAlertNotifier.ensureChannel(this)
         viewModel.handleIncomingIntent(intent)
 
@@ -81,7 +114,10 @@ class MainActivity : ComponentActivity() {
             val showLaunchIntro by viewModel.showLaunchIntro.collectAsState()
             val connectionPhase by viewModel.connectionPhase.collectAsState()
             val inRemoteWorkspace by viewModel.inRemoteWorkspace.collectAsState()
+            val hostScreenLocked by viewModel.hostScreenLocked.collectAsState()
             val toast by viewModel.toastMessage.collectAsState()
+            val remoteBanner by viewModel.remoteBanner.collectAsState()
+            val needsOnboardingPermissions by viewModel.needsOnboardingPermissions.collectAsState()
             val canUseApp by viewModel.canUseApp.collectAsState()
             val cloudUiState by viewModel.cloudUiState.collectAsState()
             val requiredUpdate by viewModel.requiredUpdate.collectAsState()
@@ -98,16 +134,10 @@ class MainActivity : ComponentActivity() {
 
             DingPinTheme(mode = themeMode) {
                 val colors = LocalDingPinColors.current
-                LaunchedEffect(colors.isDark, showLaunchIntro, inRemoteWorkspace) {
-                    val ctrl = WindowCompat.getInsetsController(window, window.decorView)
-                    ctrl.isAppearanceLightStatusBars = !colors.isDark
-                    ctrl.isAppearanceLightNavigationBars = !colors.isDark
-                    ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    if (inRemoteWorkspace) {
-                        ctrl.hide(WindowInsetsCompat.Type.systemBars())
-                    } else {
-                        ctrl.show(WindowInsetsCompat.Type.systemBars())
-                    }
+                val shouldHideSystemBars = page == MainPage.Remote && !hostScreenLocked
+                LaunchedEffect(colors.isDark, showLaunchIntro, shouldHideSystemBars) {
+                    lastIsDarkTheme = colors.isDark
+                    applySystemBars(immersive = shouldHideSystemBars, isDark = colors.isDark)
                 }
                 LaunchedEffect(canUseApp) {
                     if (canUseApp && !hasCheckedNotifPermission) {
@@ -147,25 +177,131 @@ class MainActivity : ComponentActivity() {
                             MainPage.Home -> HomeMonitorScreen(viewModel = viewModel, isActive = page == MainPage.Home)
                         }
                     }
-                    AnimatedVisibility(
-                        visible = toast != null,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
+                    DynamicPillToastBanner(
+                        message = toast,
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(bottom = 86.dp, start = 24.dp, end = 24.dp)
-                    ) {
-                        toast?.let { msg ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Color(0xEB141824))
-                                    .padding(horizontal = 16.dp, vertical = 9.dp)
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = 10.dp, start = 20.dp, end = 20.dp)
+                    )
+
+                    // Global Flight Deck live Agent notification banner (always visible in foreground!)
+                    remoteBanner?.let { banner ->
+                        Surface(
+                            onClick = { viewModel.dismissRemoteBanner() },
+                            color = if (colors.isDark) colors.stagePanel else colors.surface,
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(0.8.dp, colors.stateOk.copy(alpha = 0.45f)),
+                            shadowElevation = 10.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .padding(top = 10.dp, start = 14.dp, end = 14.dp)
+                                .fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text(msg, color = Color(0xFFF3F6FC), fontSize = 12.5.sp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .background(colors.stateOk.copy(alpha = 0.18f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Notifications,
+                                        contentDescription = null,
+                                        tint = colors.stateOk,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = banner.title.ifBlank { "Tally Agent" },
+                                        color = colors.ink,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = banner.subtitle.ifBlank { banner.body },
+                                        color = colors.muted,
+                                        fontSize = 12.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "关闭",
+                                    tint = colors.muted,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { viewModel.dismissRemoteBanner() }
+                                )
                             }
                         }
+                    }
+
+                    // 1-screen First-Login Permission Warm-up (Lovable pattern: Notification + Microphone)
+                    val missingNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    val missingMic = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                    if (!showLaunchIntro && canUseApp && !cloudUiState.requiresLoginGate &&
+                        needsOnboardingPermissions && (missingNotif || missingMic)
+                    ) {
+                        AlertDialog(
+                            onDismissRequest = { viewModel.markOnboardingPermissionsDone() },
+                            title = { Text("开启核心权限，不错过 Agent 进度") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+                                        Icon(Icons.Rounded.Notifications, contentDescription = null, tint = colors.stateOk, modifier = Modifier.size(18.dp))
+                                        Column {
+                                            Text("消息通知", fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                                            Text("Agent 完成或等待确认时第一时间叫你。", fontSize = 12.sp, color = colors.muted)
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+                                        Icon(Icons.Rounded.Mic, contentDescription = null, tint = colors.selectedViolet, modifier = Modifier.size(18.dp))
+                                        Column {
+                                            Text("麦克风", fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                                            Text("在 Agent 回复与远程终端中直接语音输入指令。", fontSize = 12.sp, color = colors.muted)
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    val perms = buildList {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && missingNotif) {
+                                            add(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                        if (missingMic) {
+                                            add(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    }
+                                    if (perms.isNotEmpty()) {
+                                        requestOnboardingPermissions.launch(perms.toTypedArray())
+                                    } else {
+                                        viewModel.markOnboardingPermissionsDone()
+                                    }
+                                }) {
+                                    Text("一键开启")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { viewModel.markOnboardingPermissionsDone() }) {
+                                    Text("稍后")
+                                }
+                            }
+                        )
                     }
 
                     if (showLaunchIntro) {
@@ -228,6 +364,37 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.onAppResumed()
+        applyImmersiveSystemBarsIfNeeded()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveSystemBarsIfNeeded()
+        }
+    }
+
+    private fun applyImmersiveSystemBarsIfNeeded() {
+        val immersive = viewModel.inRemoteWorkspace.value &&
+            viewModel.connectionPhase.value.isConnected &&
+            !viewModel.hostScreenLocked.value
+        applySystemBars(immersive = immersive, isDark = lastIsDarkTheme)
+    }
+
+    private fun applySystemBars(immersive: Boolean, isDark: Boolean) {
+        val ctrl = WindowCompat.getInsetsController(window, window.decorView)
+        ctrl.isAppearanceLightStatusBars = !isDark && !immersive
+        ctrl.isAppearanceLightNavigationBars = !isDark && !immersive
+        if (immersive) {
+            ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            ctrl.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            ctrl.show(WindowInsetsCompat.Type.systemBars())
+            @Suppress("DEPRECATION")
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            window.decorView.requestApplyInsets()
+        }
     }
 
     override fun onStop() {

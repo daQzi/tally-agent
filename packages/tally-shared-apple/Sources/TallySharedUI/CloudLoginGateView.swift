@@ -14,7 +14,7 @@ public struct CloudLoginFeatureItem: Identifiable, Sendable {
     }
 }
 
-/// Official build full-window native login gate shared by `Tally Agent` and `Tally Meeting`.
+/// Official build Flight Deck native login gate shared by `Tally Agent` and `Tally Meeting`.
 public struct CloudLoginGateView: View {
     @Bindable public var cloud: CloudAccountManager
     public let palette: PrismPalette
@@ -28,18 +28,18 @@ public struct CloudLoginGateView: View {
         cloud: CloudAccountManager,
         palette: PrismPalette,
         productName: String = "Tally Agent",
-        productSubtitle: String = "Coding Agent 伴侣 · 极速手机远控",
+        productSubtitle: String = "代码等你，手机接手。",
         features: [CloudLoginFeatureItem] = [
             CloudLoginFeatureItem(
-                title: "1. 19+ Coding Agent 自动提醒",
+                title: "19+ Coding Agent 自动提醒",
                 subtitle: "零配置接入 Claude Code、Codex、Antigravity、Cursor，待确认或完成时胶囊秒弹、一键跳回原窗口。"
             ),
             CloudLoginFeatureItem(
-                title: "2. 极速低延迟手机远控",
+                title: "极速低延迟手机远控",
                 subtitle: "局域网与 P2P 免费直连，离开工位随时手机接管审批、语音草稿直发与电脑端无缝衔接。"
             )
         ],
-        footnote: String = "四端共享 Tally Cloud 账号，登录后自动同步绑定电脑与会员权益；Pro 卡密解锁跨网高速托管中继与 4 台主机。",
+        footnote: String = "四端共享 Tally Cloud 账号 · 登录后自动同步绑定电脑与会员权益",
         compactLayout: Bool = false
     ) {
         self.cloud = cloud
@@ -68,22 +68,55 @@ public struct CloudLoginGateView: View {
         colorScheme == .dark ? BrushedReelTokens.dark : BrushedReelTokens.light
     }
 
+    private var stageGradient: LinearGradient {
+        LinearGradient(
+            stops: [
+                .init(color: paper.stageShadow, location: 0.0),
+                .init(color: paper.stageBg, location: 0.55),
+                .init(color: paper.stageBg, location: 1.0)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
-            // Porcelain Deck top quiet bar
+            // Sleek Flight Deck dark cockpit top strip
             HStack(spacing: 10) {
-                Circle()
-                    .fill(paper.signal)
-                    .frame(width: 8, height: 8)
-                Text("Tally Cloud")
-                    .font(.system(size: 14, weight: .medium, design: .serif))
-                    .foregroundStyle(paper.ink)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(paper.stagePanel)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(paper.stageHairline, lineWidth: 0.6)
+                        )
+                        .frame(width: 24, height: 24)
+                    TallyLogo().frame(width: 15, height: 15)
+                }
+                Text("TALLY CLOUD")
+                    .font(.system(size: 11, weight: .semibold))
+                    .tracking(0.8)
+                    .foregroundStyle(Color(red: 0.71, green: 0.71, blue: 0.76))
                 Spacer()
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(paper.stateOk)
+                        .overlay(Circle().strokeBorder(.white, lineWidth: 1.2))
+                        .frame(width: 7, height: 7)
+                    Text("Online")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .background(paper.stagePanel, in: Capsule())
+                .overlay(Capsule().strokeBorder(paper.stageHairline, lineWidth: 0.5))
             }
-            .padding(.horizontal, compactLayout ? 16 : 28)
+            .padding(.horizontal, compactLayout ? 16 : 24)
             .frame(height: compactLayout ? 44 : 48)
-            .background(paper.plateTop)
-            .overlay(alignment: .bottom) { Rectangle().fill(paper.hairlineSoft).frame(height: 0.5) }
+            .background(paper.stageBg)
+            .overlay(alignment: .bottom) { Rectangle().fill(paper.stageHairline).frame(height: 0.5) }
 
             if compactLayout {
                 compactContent
@@ -94,198 +127,269 @@ public struct CloudLoginGateView: View {
     }
 
     private var wideContent: some View {
-        HStack(alignment: .center, spacing: 36) {
-                // Left: Brand & Dual-Line Value Prop
-                VStack(alignment: .leading, spacing: 18) {
-                    HStack(spacing: 12) {
-                        TallyLogo().frame(width: 44, height: 44)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(productName)
-                                .font(.system(size: 30, weight: .medium, design: .serif))
+        HStack(alignment: .center, spacing: 28) {
+            VStack(alignment: .leading, spacing: 14) {
+                cockpitBanner(compact: false)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(features.enumerated()), id: \.element.id) { idx, item in
+                        if idx > 0 {
+                            Rectangle().fill(paper.engraveDark).frame(height: 0.5).padding(.horizontal, 14)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title)
+                                .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(paper.ink)
-                            Text(productSubtitle)
-                                .font(.system(size: 13))
+                            Text(item.subtitle)
+                                .font(.system(size: 12))
                                 .foregroundStyle(paper.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                        .padding(14)
                     }
-
-                    EngravedLine()
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(features) { item in
-                            featureCard(title: item.title, subtitle: item.subtitle)
-                        }
-                    }
-
-                    Text(footnote)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.homeMuted)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(maxWidth: 360, alignment: .leading)
+                .background(paper.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(paper.engraveDark, lineWidth: 0.6))
 
-                // Right: Native Username + Password Login / Register Card
-                authCard
+                Text(footnote)
+                    .font(.system(size: 11))
+                    .foregroundStyle(paper.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: 380, alignment: .leading)
+
+            authCard
         }
-        .padding(36)
+        .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.homeBackground)
+        .background(paper.plateTop)
     }
 
     private var compactContent: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 10) {
-                TallyLogo().frame(width: 32, height: 32)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(productName)
-                        .font(.system(size: 20, weight: .medium, design: .serif))
-                        .foregroundStyle(paper.ink)
-                    Text(productSubtitle)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(paper.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
+        ScrollView {
+            VStack(spacing: 14) {
+                cockpitBanner(compact: true)
+                authCard
+                Text(footnote)
+                    .font(.system(size: 11))
+                    .foregroundStyle(paper.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            authCard
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 14)
-        .padding(.bottom, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(palette.homeBackground)
+        .background(paper.plateTop)
+    }
+
+    private func cockpitBanner(compact: Bool) -> some View {
+        ZStack(alignment: .bottomTrailing) {
+            // Subtle Flight Deck hairline radar dial
+            Canvas { ctx, size in
+                let cx = size.width * 0.85
+                let cy = size.height * 0.52
+                let r = min(size.width, size.height) * 0.72
+                let line = paper.stageHairline.opacity(0.75)
+                for f in [0.4, 0.72, 1.0] {
+                    let rr = r * f
+                    ctx.stroke(
+                        Path(ellipseIn: CGRect(x: cx - rr, y: cy - rr, width: rr * 2, height: rr * 2)),
+                        with: .color(line),
+                        lineWidth: f == 1.0 ? 0.9 : 0.5
+                    )
+                }
+                var arc = Path()
+                arc.move(to: CGPoint(x: cx - r * 0.7, y: cy + r * 0.35))
+                arc.addQuadCurve(
+                    to: CGPoint(x: cx + r * 0.55, y: cy - r * 0.3),
+                    control: CGPoint(x: cx - r * 0.1, y: cy - r * 0.6)
+                )
+                ctx.stroke(arc, with: .color(.white.opacity(0.8)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                let dot = CGRect(x: cx - 4, y: cy - r * 0.25 - 4, width: 8, height: 8)
+                ctx.fill(Path(ellipseIn: dot), with: .color(paper.stateOk))
+                ctx.stroke(Path(ellipseIn: dot), with: .color(.white), lineWidth: 1.2)
+            }
+            .allowsHitTesting(false)
+
+            VStack(alignment: .leading, spacing: compact ? 4 : 6) {
+                Text("CODING AGENT COMPANION")
+                    .font(.system(size: 10, weight: .medium))
+                    .tracking(0.8)
+                    .foregroundStyle(Color(red: 0.47, green: 0.46, blue: 0.54))
+                Text(productName)
+                    .font(.system(size: compact ? 22 : 26, weight: .bold))
+                    .tracking(-0.4)
+                    .foregroundStyle(.white)
+                Text(productSubtitle)
+                    .font(.system(size: compact ? 12 : 13))
+                    .foregroundStyle(Color(red: 0.71, green: 0.71, blue: 0.76))
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(compact ? 16 : 18)
+        }
+        .frame(minHeight: compact ? 104 : 122)
+        .background(stageGradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(paper.stageHairline, lineWidth: 0.6)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var authCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(authMode == .login ? "登录 Tally 账号" : "创建 Tally 账号")
-                    .font(.system(size: compactLayout ? 18 : 22, weight: .medium, design: .serif))
-                    .foregroundStyle(paper.ink)
-                Text(authMode == .login ? "输入用户名与密码登录本机" : "用户名 4-32 位字母/数字/下划线，密码 6-18 位")
-                    .font(.system(size: compactLayout ? 11 : 12.5))
-                    .foregroundStyle(paper.secondary)
-            }
-
-            Picker("认证方式", selection: $authMode) {
+        VStack(alignment: .leading, spacing: 14) {
+            // Capsule mode switcher
+            HStack(spacing: 3) {
                 ForEach(AuthMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .onChange(of: authMode) { _, _ in
-                cloud.errorMessage = nil
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                TextField("用户名（如 tally_dev01）", text: $username)
-                    .textFieldStyle(.roundedBorder)
-
-                HStack(spacing: 6) {
-                    Group {
-                        if showPassword {
-                            TextField("密码（6-18 位）", text: $password)
-                        } else {
-                            SecureField("密码（6-18 位）", text: $password)
-                        }
-                    }
-                    .textFieldStyle(.roundedBorder)
+                    let selected = authMode == mode
                     Button {
-                        showPassword.toggle()
+                        authMode = mode
+                        cloud.errorMessage = nil
                     } label: {
-                        Image(systemName: showPassword ? "eye.slash" : "eye")
-                            .foregroundStyle(palette.homeMuted)
+                        Text(mode.rawValue)
+                            .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? paper.ink : paper.secondary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 30)
+                            .background(selected ? paper.surface : Color.clear, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help(showPassword ? "隐藏密码" : "显示密码")
+                }
+            }
+            .padding(3)
+            .background(paper.well, in: Capsule())
+
+            VStack(alignment: .leading, spacing: 11) {
+                flightField(label: "用户名", icon: "person") {
+                    TextField("4-32 位字母 / 数字 / 下划线", text: $username)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13.5, weight: .medium))
+                }
+
+                flightField(label: "密码", icon: "lock") {
+                    HStack(spacing: 6) {
+                        Group {
+                            if showPassword {
+                                TextField("6-18 位字符", text: $password)
+                            } else {
+                                SecureField("6-18 位字符", text: $password)
+                            }
+                        }
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13.5, weight: .medium))
+                        Button {
+                            showPassword.toggle()
+                        } label: {
+                            Image(systemName: showPassword ? "eye.slash" : "eye")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(paper.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(showPassword ? "隐藏密码" : "显示密码")
+                    }
                 }
 
                 if authMode == .register {
-                    Group {
-                        if showPassword {
-                            TextField("再次输入密码确认", text: $confirmPassword)
-                        } else {
-                            SecureField("再次输入密码确认", text: $confirmPassword)
+                    flightField(label: "确认密码", icon: "lock") {
+                        Group {
+                            if showPassword {
+                                TextField("再次输入密码", text: $confirmPassword)
+                            } else {
+                                SecureField("再次输入密码", text: $confirmPassword)
+                            }
                         }
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13.5, weight: .medium))
                     }
-                    .textFieldStyle(.roundedBorder)
                 }
 
                 if let err = cloud.errorMessage, !err.isEmpty {
-                    Text(err)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        Circle().fill(paper.stateAlert).frame(width: 6, height: 6)
+                        Text(err)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(paper.stateAlert)
+                    }
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(paper.stateAlert.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 } else if !cloud.statusMessage.isEmpty {
                     Text(cloud.statusMessage)
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.homeMuted)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(paper.secondary)
                 }
 
                 Button {
                     submitAuth()
                 } label: {
-                    HStack {
+                    HStack(spacing: 6) {
                         if cloud.isBusy {
                             ProgressView().controlSize(.small)
                         }
-                        Text(authMode == .login ? "登录并进入工作台" : "注册并进入工作台")
-                            .frame(maxWidth: .infinity)
+                        Text(authMode == .login ? "登录并进入工作台" : "注册并登录")
                     }
                 }
-                .buttonStyle(DingPinButtonStyle(.primary, size: .regular, palette: palette))
-                .disabled(cloud.isBusy || !canSubmit)
+                .buttonStyle(DingPinButtonStyle(.primary, size: .regular, fullWidth: true, palette: palette))
+                .disabled(!canSubmit || cloud.isBusy)
+                .keyboardShortcut(.defaultAction)
+                .padding(.top, 2)
             }
         }
-        .padding(compactLayout ? 16 : 22)
-        .frame(width: compactLayout ? nil : 360)
-        .frame(maxWidth: compactLayout ? .infinity : nil)
-        .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(18)
+        .frame(maxWidth: compactLayout ? .infinity : 360)
+        .background(paper.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(palette.homeBorder, lineWidth: 0.8)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(paper.engraveDark, lineWidth: 0.75)
         )
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.25 : 0.06), radius: 16, y: 6)
+    }
+
+    private func flightField<Content: View>(
+        label: String,
+        icon: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(paper.secondary)
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(paper.secondary)
+                content()
+            }
+            .padding(.horizontal, 11)
+            .frame(height: 38)
+            .background(
+                colorScheme == .dark ? paper.stageBg : paper.plateTop,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(paper.engraveDark, lineWidth: 0.75)
+            )
+        }
     }
 
     private var canSubmit: Bool {
-        let u = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !u.isEmpty, password.count >= 6 else { return false }
+        let trimmed = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 4 else { return false }
         if authMode == .register {
-            return password.count >= 6 && password.count <= 18 && password == confirmPassword
+            return password.count >= 6 && password.count <= 18 && confirmPassword == password
         }
-        return true
-    }
-
-    private func featureCard(title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.homeInk)
-            Text(subtitle)
-                .font(.system(size: 12))
-                .foregroundStyle(palette.homeMuted)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(palette.homeBorder, lineWidth: 0.6)
-        )
+        return password.count >= 6
     }
 
     private func submitAuth() {
-        let u = username
-        let pw = password
-        let isReg = (authMode == .register)
         Task {
             do {
-                if isReg {
-                    try await cloud.registerWithPassword(username: u, password: pw)
+                if authMode == .register {
+                    try await cloud.registerWithPassword(username: username, password: password)
                 } else {
-                    try await cloud.loginWithPassword(identifier: u, password: pw)
+                    try await cloud.loginWithPassword(identifier: username, password: password)
                 }
             } catch {
                 cloud.errorMessage = error.localizedDescription

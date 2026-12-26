@@ -86,6 +86,8 @@ public sealed class ThemeService
             ("Accent", paper.Ink),
             ("AccentInk", accentInk),
             ("AccentSoft", paper.Well),
+            ("InteractiveAccent", paper.Accent),
+            ("InteractiveAccentSoft", paper.ChipMist),
             ("Success", paper.ChipSageInk),
             ("SuccessSoft", paper.ChipSage),
             ("Alert", paper.Signal),

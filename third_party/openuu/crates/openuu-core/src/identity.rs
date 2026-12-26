@@ -217,6 +217,7 @@ impl NetworkOverride {
 pub(crate) struct RuntimeRelayAuth {
     pub coord_url: Option<String>,
     pub relay_url: Option<String>,
+    pub relay_urls: Option<Vec<String>>,
     pub relay_auth_token: Option<String>,
     pub relay_profile: Option<String>,
     pub udp_relay_enabled: Option<bool>,
@@ -265,6 +266,19 @@ impl RuntimeRelayAuth {
         }
         if let Some(ref r) = self.relay_url {
             self.relay_url = Some(https_base_or_empty(r)?);
+        }
+        if let Some(urls) = self.relay_urls.take() {
+            if urls.len() > 32 {
+                return None;
+            }
+            let mut seen = Vec::new();
+            for raw in urls {
+                let norm = https_base_or_empty(&raw)?;
+                if !norm.is_empty() && !seen.contains(&norm) {
+                    seen.push(norm);
+                }
+            }
+            self.relay_urls = Some(seen);
         }
         if let Some(ref u) = self.cloud_url {
             self.cloud_url = Some(https_base_or_empty(u)?);
@@ -354,7 +368,24 @@ impl RuntimeRelayAuth {
             next.udp_relay_enabled = default_udp_relay_enabled();
             next.udp_relay_port = default_udp_relay_port();
         } else {
-            if let Some(ref relay_url) = self.relay_url {
+            if let Some(ref relay_urls) = self.relay_urls {
+                let mut combined: Vec<String> = Vec::new();
+                if let Some(ref primary) = self.relay_url {
+                    if !primary.is_empty() {
+                        combined.push(primary.clone());
+                    }
+                }
+                for u in relay_urls {
+                    if !u.is_empty() && !combined.contains(u) {
+                        combined.push(u.clone());
+                    }
+                }
+                if !combined.is_empty() {
+                    next.relay_url = combined.join(",");
+                } else if let Some(ref relay_url) = self.relay_url {
+                    next.relay_url = relay_url.clone();
+                }
+            } else if let Some(ref relay_url) = self.relay_url {
                 next.relay_url = relay_url.clone();
             }
             if let Some(ref relay_auth_token) = self.relay_auth_token {

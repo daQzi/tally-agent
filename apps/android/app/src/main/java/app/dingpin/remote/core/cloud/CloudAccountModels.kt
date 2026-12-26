@@ -35,7 +35,9 @@ data class EntitlementFeatures(
     @SerialName("pro_relay") val proRelay: Boolean = false,
     @SerialName("account_device_sync") val accountDeviceSync: Boolean = true,
     @SerialName("cloud_blind_push") val cloudBlindPush: Boolean = true,
-    @SerialName("mobile_teleprompter") val mobileTeleprompter: Boolean = true
+    @SerialName("mobile_teleprompter") val mobileTeleprompter: Boolean = true,
+    @SerialName("high_fps") val highFps: Boolean = true,
+    @SerialName("high_fps_limited_free") val highFpsLimitedFree: Boolean = false
 )
 
 @Serializable
@@ -75,7 +77,9 @@ data class EntitlementPayload(
     val limits: EntitlementLimits = EntitlementLimits(),
     val usage: EntitlementUsage = EntitlementUsage()
 ) {
-    val isPro: Boolean get() = plan.equals("pro", ignoreCase = true) && !planStatus.equals("expired", ignoreCase = true)
+    val isPro: Boolean
+        get() = plan.equals("pro", ignoreCase = true) &&
+            (planStatus.equals("active", ignoreCase = true) || planStatus.equals("trialing", ignoreCase = true))
     val badgeLabel: String get() = if (isPro) "PRO" else "FREE"
 
     companion object {
@@ -159,7 +163,9 @@ data class MobileAgentHookSession(
     val headline: String = "",
     val detail: String = "",
     @SerialName("markdown_body") val markdownBody: String = "",
-    @SerialName("updated_at_ms") val updatedAtMs: Long = 0L
+    @SerialName("updated_at_ms") val updatedAtMs: Long = 0L,
+    @SerialName("matched_window_id") val matchedWindowId: Long? = null,
+    @SerialName("matched_bundle_id") val matchedBundleId: String = ""
 ) {
     val displayAgentName: String get() = agentName.ifBlank { agent }
     val fullReplyMarkdown: String get() = markdownBody.trim().ifEmpty { detail.trim() }
@@ -193,15 +199,82 @@ data class MobileLiveQATeleprompterEvent(
     @SerialName("updated_at_ms") val updatedAtMs: Long = 0L
 )
 
+@Serializable
+data class CloudOfferItem(
+    @SerialName("offer_id") val offerId: String = "",
+    @SerialName("plan_id") val planId: String = "pro",
+    val title: String = "",
+    val subtitle: String = "",
+    val badge: String = "",
+    val recommended: Boolean = false,
+    val currency: String = "CNY",
+    @SerialName("amount_minor") val amountMinor: Int = 0,
+    @SerialName("original_amount_minor") val originalAmountMinor: Int? = null,
+    @SerialName("duration_days") val durationDays: Int = 30,
+    val channel: String = "",
+    @SerialName("payment_methods") val paymentMethods: List<String> = emptyList(),
+    val purchasable: Boolean = true
+) {
+    val isEpay: Boolean get() = channel.equals("epay", ignoreCase = true) && amountMinor > 0 && purchasable
+    val displayPriceYuan: String
+        get() {
+            val yuan = amountMinor / 100
+            val fen = amountMinor % 100
+            return if (fen == 0) "¥$yuan" else "¥$yuan.${fen.toString().padStart(2, '0')}"
+        }
+    val displayOriginalYuan: String?
+        get() {
+            val orig = originalAmountMinor?.takeIf { it > amountMinor } ?: return null
+            val yuan = orig / 100
+            val fen = orig % 100
+            return if (fen == 0) "¥$yuan" else "¥$yuan.${fen.toString().padStart(2, '0')}"
+        }
+}
+
+@Serializable
+data class CloudOrderResponse(
+    @SerialName("order_id") val orderId: String = "",
+    @SerialName("offer_id") val offerId: String = "",
+    @SerialName("plan_id") val planId: String = "pro",
+    val channel: String = "",
+    @SerialName("payment_method") val paymentMethod: String = "",
+    val currency: String = "CNY",
+    @SerialName("amount_minor") val amountMinor: Int = 0,
+    @SerialName("duration_days") val durationDays: Int = 30,
+    val status: String = "pending_payment",
+    @SerialName("checkout_url") val checkoutUrl: String = "",
+    @SerialName("qr_code_url") val qrCodeUrl: String? = null
+) {
+    val isPaid: Boolean get() = status.equals("paid", ignoreCase = true)
+}
+
+data class CloudInboxAlertItem(
+    val id: String = "",
+    val hostDeviceId: String = "",
+    val hostName: String = "",
+    val eventRef: String = "",
+    val sessionId: String = "",
+    val agentName: String = "",
+    val projectName: String = "",
+    val phase: String = "completed",
+    val title: String = "",
+    val body: String = "",
+    val occurredAtMs: Long = 0L,
+    val read: Boolean = false
+)
+
 data class CloudUiState(
     val config: CloudConfig = CloudConfig(),
     val user: CloudUserProfile? = null,
     val entitlement: EntitlementPayload = EntitlementPayload.freeFallback(),
     val relayToken: RelayTokenResponse? = null,
     val syncedDevices: List<CloudDeviceItem> = emptyList(),
+    val offers: List<CloudOfferItem> = emptyList(),
+    val activeCheckoutOrder: CloudOrderResponse? = null,
     val maxBoundHosts: Int = 1,
     val activeHostCount: Int = 0,
     val planExpiresAtText: String = "",
+    val trialAvailable: Boolean = false,
     val isBusy: Boolean = false,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
@@ -212,6 +285,8 @@ data class CloudUiState(
     val isPro: Boolean get() = entitlement.isPro
     val requiresLoginGate: Boolean get() = isCloudEnabled && !isLoggedIn
     val effectiveMaxBoundHosts: Int get() = maxOf(maxBoundHosts, entitlement.limits.maxSyncedHosts, 1)
+    val epayOffers: List<CloudOfferItem> get() = offers.filter { it.isEpay }
+    val hasOnlineCheckout: Boolean get() = epayOffers.isNotEmpty()
 }
 
 object RedeemCodeNormalizer {

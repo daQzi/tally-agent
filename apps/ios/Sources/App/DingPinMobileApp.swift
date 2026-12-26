@@ -109,16 +109,16 @@ public struct DingPinMobileApp: App {
 
                 if let toast = viewModel.toastMessage, !toast.isEmpty {
                     VStack {
+                        DynamicPillToastBanner(
+                            message: toast,
+                            palette: .dark,
+                            onDismiss: { viewModel.toastMessage = nil }
+                        )
+                        .padding(.top, 8)
+                        .padding(.horizontal, 16)
                         Spacer()
-                        Text(toast)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(Color.black.opacity(0.84), in: Capsule())
-                            .padding(.bottom, 32)
                     }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .animation(.spring(response: 0.32, dampingFraction: 0.68), value: viewModel.toastMessage)
                     .zIndex(90)
                 }
             }

@@ -23,6 +23,8 @@ public enum BrushedReelTokens {
         public let tertiary: Color
         public let ledOff: Color
         public let signal: Color
+        public let accent: Color
+        public let accentSoft: Color
         public let knobLow: Color
         public let sleeve: Color
         public let chipButter: Color
@@ -31,123 +33,184 @@ public enum BrushedReelTokens {
         public let chipSageInk: Color
         public let chipMist: Color
         public let chipMistInk: Color
+        public let cobalt: Color
+        public let tomato: Color
+        public let yellow: Color
+        public let pink: Color
+        public let green: Color
+        public let steel: Color
+        public let onInk: Color
+        public let stageBg: Color
+        public let stageShadow: Color
+        public let stagePanel: Color
+        public let stageHairline: Color
+        public let stateOk: Color
+        public let stateCaution: Color
+        public let stateAlert: Color
+        public let stateInfo: Color
+        public let selectedViolet: Color
     }
 
     public static let light = Palette(
-        plateTop: color(0xFFF7F5F0),
-        plateBottom: color(0xFFEFEDE8),
-        plateMid: color(0xFFF7F5F0),
+        plateTop: color(0xFFF5F5F7),
+        plateBottom: color(0xFFF5F5F7),
+        plateMid: color(0xFFF5F5F7),
         surface: color(0xFFFFFFFF),
-        bubble: color(0xFFECEAE5),
-        well: color(0xFFEFEDE8),
-        engraveDark: color(0xFFDAD7D0),
-        hairlineSoft: color(0xFFE6E3DD),
+        bubble: color(0xFFF5F5F7),
+        well: color(0xFFECECF0),
+        engraveDark: color(0xFFE6E6EA),
+        hairlineSoft: color(0xFFE6E6EA),
         engraveLight: color(0xFFFFFFFF),
-        strip: color(0xFF161513),
-        stripRaised: color(0xFF211F1C),
-        stripDim: color(0xFF3A3733),
-        readout: color(0xFFF4F2ED),
-        readoutDim: color(0xFF9D9992),
-        ink: color(0xFF111111),
-        label: color(0xFF2B2A27),
-        secondary: color(0xFF6E6C67),
-        tertiary: color(0xFFA3A09A),
-        ledOff: color(0xFF3A3733),
-        signal: color(0xFFD9714E),
-        knobLow: color(0xFFEFEDE8),
-        sleeve: color(0xFFCFCBC3),
-        chipButter: color(0xFFF6E1A8),
-        chipButterInk: color(0xFF7A5A12),
-        chipSage: color(0xFFDCE5D4),
-        chipSageInk: color(0xFF3F5A38),
-        chipMist: color(0xFFE1E2EC),
-        chipMistInk: color(0xFF454A6B)
+        strip: color(0xFF1C1C1E),
+        stripRaised: color(0xFF262436),
+        stripDim: color(0xFF2A2A2E),
+        readout: color(0xFFFFFFFF),
+        readoutDim: color(0xFFB5B4C2),
+        ink: color(0xFF111114),
+        label: color(0xFF111114),
+        secondary: color(0xFF6B6B73),
+        tertiary: color(0xFFA3A3AB),
+        ledOff: color(0xFF3A3A3F),
+        signal: color(0xFFE5383B),
+        accent: color(0xFF6355E8),
+        accentSoft: color(0xFF2F7BF6),
+        knobLow: color(0xFFF5F5F7),
+        sleeve: color(0xFFECECF0),
+        chipButter: color(0xFFFFF4E0),
+        chipButterInk: color(0xFF9A5B00),
+        chipSage: color(0xFFEAF9EF),
+        chipSageInk: color(0xFF147A38),
+        chipMist: color(0xFFEEF0FF),
+        chipMistInk: color(0xFF5648D8),
+        cobalt: color(0xFF2F7BF6),
+        tomato: color(0xFFE5383B),
+        yellow: color(0xFFF5A623),
+        pink: color(0xFF6355E8),
+        green: color(0xFF1DB954),
+        steel: color(0xFFECECF0),
+        onInk: color(0xFFFFFFFF),
+        stageBg: color(0xFF1C1C1E),
+        stageShadow: color(0xFF262436),
+        stagePanel: color(0xFF2A2A2E),
+        stageHairline: color(0xFF3A3A3F),
+        stateOk: color(0xFF1DB954),
+        stateCaution: color(0xFFF5A623),
+        stateAlert: color(0xFFE5383B),
+        stateInfo: color(0xFF2F7BF6),
+        selectedViolet: color(0xFF6355E8)
     )
 
     public static let dark = Palette(
-        plateTop: color(0xFF161513),
-        plateBottom: color(0xFF2E2C29),
-        plateMid: color(0xFF161513),
-        surface: color(0xFF211F1C),
-        bubble: color(0xFF2B2926),
-        well: color(0xFF2E2C29),
-        engraveDark: color(0xFF3A3733),
-        hairlineSoft: color(0xFF302D2A),
-        engraveLight: color(0xFF2B2926),
-        strip: color(0xFF100F0E),
-        stripRaised: color(0xFF211F1C),
-        stripDim: color(0xFF3A3733),
-        readout: color(0xFFF4F2ED),
-        readoutDim: color(0xFF9D9992),
-        ink: color(0xFFF4F2ED),
-        label: color(0xFFE2DFD8),
-        secondary: color(0xFF9D9992),
-        tertiary: color(0xFF6C6964),
-        ledOff: color(0xFF3A3733),
-        signal: color(0xFFD9714E),
-        knobLow: color(0xFF2E2C29),
-        sleeve: color(0xFF4A4640),
-        chipButter: color(0xFF4A3E1E),
-        chipButterInk: color(0xFFF1D58A),
-        chipSage: color(0xFF2F3A2B),
-        chipSageInk: color(0xFFBFD3B5),
-        chipMist: color(0xFF2E3040),
-        chipMistInk: color(0xFFC5C8E0)
+        plateTop: color(0xFF1C1C1E),
+        plateBottom: color(0xFF1C1C1E),
+        plateMid: color(0xFF1C1C1E),
+        surface: color(0xFF2A2A2E),
+        bubble: color(0xFF262436),
+        well: color(0xFF3A3A3F),
+        engraveDark: color(0xFF3A3A3F),
+        hairlineSoft: color(0xFF3A3A3F),
+        engraveLight: color(0xFF34343A),
+        strip: color(0xFF1C1C1E),
+        stripRaised: color(0xFF262436),
+        stripDim: color(0xFF2A2A2E),
+        readout: color(0xFFFFFFFF),
+        readoutDim: color(0xFFB5B4C2),
+        ink: color(0xFFFFFFFF),
+        label: color(0xFFFFFFFF),
+        secondary: color(0xFFB5B4C2),
+        tertiary: color(0xFF77768A),
+        ledOff: color(0xFF3A3A3F),
+        signal: color(0xFFE5383B),
+        accent: color(0xFF8E7CF8),
+        accentSoft: color(0xFF2F7BF6),
+        knobLow: color(0xFF2A2A2E),
+        sleeve: color(0xFF3A3A3F),
+        chipButter: color(0xFF3A2F1C),
+        chipButterInk: color(0xFFF6B94C),
+        chipSage: color(0xFF1B3525),
+        chipSageInk: color(0xFF3AD16F),
+        chipMist: color(0xFF2E2A4A),
+        chipMistInk: color(0xFFA698FF),
+        cobalt: color(0xFF2F7BF6),
+        tomato: color(0xFFE5383B),
+        yellow: color(0xFFF5A623),
+        pink: color(0xFF8E7CF8),
+        green: color(0xFF1DB954),
+        steel: color(0xFF3A3A3F),
+        onInk: color(0xFF111114),
+        stageBg: color(0xFF1C1C1E),
+        stageShadow: color(0xFF262436),
+        stagePanel: color(0xFF2A2A2E),
+        stageHairline: color(0xFF3A3A3F),
+        stateOk: color(0xFF1DB954),
+        stateCaution: color(0xFFF5A623),
+        stateAlert: color(0xFFE5383B),
+        stateInfo: color(0xFF2F7BF6),
+        selectedViolet: color(0xFF8E7CF8)
     )
 
-    public static let margin: CGFloat = 20
-    public static let stripPadding: CGFloat = 20
-    public static let knob: CGFloat = 44
-    public static let knobGap: CGFloat = 24
-    public static let rowHeight: CGFloat = 64
-    public static let sectionGap: CGFloat = 26
+    public static let margin: CGFloat = 16
+    public static let stripPadding: CGFloat = 16
+    public static let knob: CGFloat = 16
+    public static let knobGap: CGFloat = 10
+    public static let rowHeight: CGFloat = 52
+    public static let sectionGap: CGFloat = 24
     public static let hairline: CGFloat = 1
-    public static let rowGap: CGFloat = 12
-    public static let rowPadding: CGFloat = 16
-    public static let cardPadding: CGFloat = 20
+    public static let rowGap: CGFloat = 10
+    public static let rowPadding: CGFloat = 14
+    public static let cardPadding: CGFloat = 16
     public static let searchHeight: CGFloat = 44
-    public static let chipHeight: CGFloat = 44
+    public static let chipHeight: CGFloat = 24
     public static let dockHeight: CGFloat = 64
+    public static let border: CGFloat = 1
+    public static let borderSmall: CGFloat = 1
+    public static let shadowOffset: CGFloat = 0
+    public static let posterShadowOffset: CGFloat = 0
     public static let timecodeHeroSize: CGFloat = 52
-    public static let timecodeSize: CGFloat = 32
-    public static let pageTitleSize: CGFloat = 34
-    public static let rowTitleSize: CGFloat = 18
-    public static let bodySize: CGFloat = 15
-    public static let stripLabelSize: CGFloat = 13
-    public static let engravedLabelSize: CGFloat = 13
+    public static let timecodeSize: CGFloat = 48
+    public static let pageTitleSize: CGFloat = 24
+    public static let rowTitleSize: CGFloat = 15
+    public static let bodySize: CGFloat = 14
+    public static let stripLabelSize: CGFloat = 12
+    public static let engravedLabelSize: CGFloat = 10
     public static let chipDigitsSize: CGFloat = 12
-    public static let microSize: CGFloat = 11
-    public static let engravedWordmarkSize: CGFloat = 36
-    public static let chipRadius: CGFloat = 6
-    public static let plateRadius: CGFloat = 20
-    public static let stripRadius: CGFloat = 0
-    public static let cardRadius: CGFloat = 24
-    public static let panelRadius: CGFloat = 22
+    public static let microSize: CGFloat = 10
+    public static let engravedWordmarkSize: CGFloat = 18
+    public static let chipRadius: CGFloat = 999
+    public static let plateRadius: CGFloat = 28
+    public static let stripRadius: CGFloat = 18
+    public static let cardRadius: CGFloat = 16
+    public static let panelRadius: CGFloat = 16
     public static let dockRadius: CGFloat = 32
-    public static let pageMargin: CGFloat = 20
-    public static let promptSize: CGFloat = 18
-    public static let userSize: CGFloat = 15
-    public static let replySize: CGFloat = 15
-    public static let listSize: CGFloat = 15
-    public static let compactSize: CGFloat = 44
+    public static let boxRadius: CGFloat = 16
+    public static let stickerRadius: CGFloat = 999
+    public static let footswitchRadius: CGFloat = 12
+    public static let pedalRadius: CGFloat = 16
+    public static let ampRadius: CGFloat = 18
+    public static let pageMargin: CGFloat = 16
+    public static let promptSize: CGFloat = 15
+    public static let userSize: CGFloat = 14
+    public static let replySize: CGFloat = 14
+    public static let listSize: CGFloat = 14
+    public static let compactSize: CGFloat = 36
     public static let touchSize: CGFloat = 44
-    public static let pressScale: CGFloat = 0.98
-    public static let idleWidth: CGFloat = 52
-    public static let activeWidth: CGFloat = 74
-    public static let capsuleHeight: CGFloat = 22
-    public static let companionCardWidth: CGFloat = 388
-    public static let companionCardHeight: CGFloat = 500
-    public static let workbenchWidth: CGFloat = 400
-    public static let workbenchHeight: CGFloat = 554
+    public static let pressScale: CGFloat = 0.97
+    public static let idleWidth: CGFloat = 44
+    public static let activeWidth: CGFloat = 64
+    public static let capsuleHeight: CGFloat = 18
+    public static let companionCardWidth: CGFloat = 420
+    public static let companionCardHeight: CGFloat = 560
+    public static let workbenchWidth: CGFloat = 420
+    public static let workbenchHeight: CGFloat = 560
     public static let expandedHeight: CGFloat = 680
     public static let snapDistance: CGFloat = 48
-    public static let screenMs: Int = 180
+    public static let screenMs: Int = 160
     public static let rackCollapseDelayMs: Int = 600
-    public static let launchMs: Int = 2200
-    public static let launchFadeMs: Int = 250
-    public static let launchTraceMs: Int = 1150
-    public static let launchIgniteMs: Int = 1360
-    public static let launchLitMs: Int = 1470
+    public static let launchMs: Int = 900
+    public static let launchFadeMs: Int = 180
+    public static let launchTraceMs: Int = 450
+    public static let launchIgniteMs: Int = 550
+    public static let launchLitMs: Int = 620
     public static let islandSpacing: CGFloat = 52
     public static let islandDepth: CGFloat = 66
     public static let islandIdleSeconds: CGFloat = 4

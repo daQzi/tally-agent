@@ -3,3 +3,5 @@
 "CFBundleName" = "Tally Agent";
 "NSCameraUsageDescription" = "Tally 仅在您扫码连接电脑时调用相机识别配对二维码。";
 "NSLocalNetworkUsageDescription" = "Tally 仅在您主动启用局域网加密协同或远控连接时访问本地网络，绝不后台扫描或擅自上传桌面数据。";
+"NSMicrophoneUsageDescription" = "Tally Agent 仅在你按住说话或使用语音输入向电脑发送指令时访问麦克风，不会在后台录音。";
+"NSSpeechRecognitionUsageDescription" = "Tally Agent 仅在你主动使用语音输入时将语音转为文字草稿，用于回复编程助手或远控输入。";

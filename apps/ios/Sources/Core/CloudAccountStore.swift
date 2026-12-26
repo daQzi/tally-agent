@@ -73,6 +73,8 @@ public struct MobileEntitlementFeatures: Codable, Sendable, Equatable {
     public let accountDeviceSync: Bool
     public let cloudBlindPush: Bool
     public let mobileTeleprompter: Bool
+    public let highFPS: Bool
+    public let highFPSLimitedFree: Bool
 
     public init(
         managedAI: Bool = true,
@@ -80,7 +82,9 @@ public struct MobileEntitlementFeatures: Codable, Sendable, Equatable {
         proRelay: Bool = false,
         accountDeviceSync: Bool = true,
         cloudBlindPush: Bool = true,
-        mobileTeleprompter: Bool = true
+        mobileTeleprompter: Bool = true,
+        highFPS: Bool = true,
+        highFPSLimitedFree: Bool = false
     ) {
         self.managedAI = managedAI
         self.managedSTT = managedSTT
@@ -88,6 +92,8 @@ public struct MobileEntitlementFeatures: Codable, Sendable, Equatable {
         self.accountDeviceSync = accountDeviceSync
         self.cloudBlindPush = cloudBlindPush
         self.mobileTeleprompter = mobileTeleprompter
+        self.highFPS = highFPS
+        self.highFPSLimitedFree = highFPSLimitedFree
     }
 }
 
@@ -233,6 +239,106 @@ public struct MobileRelayTokenResponse: Codable, Sendable, Equatable {
     }
 }
 
+public struct MobileCloudOfferItem: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { offerID }
+    public let offerID: String
+    public let planID: String
+    public let title: String
+    public let subtitle: String
+    public let badge: String
+    public let recommended: Bool
+    public let currency: String
+    public let amountMinor: Int
+    public let originalAmountMinor: Int?
+    public let durationDays: Int
+    public let channel: String
+    public let paymentMethods: [String]
+    public let purchasable: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case offerID = "offer_id"
+        case planID = "plan_id"
+        case title, subtitle, badge, recommended, currency, channel, purchasable
+        case amountMinor = "amount_minor"
+        case originalAmountMinor = "original_amount_minor"
+        case durationDays = "duration_days"
+        case paymentMethods = "payment_methods"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        offerID = try c.decodeIfPresent(String.self, forKey: .offerID) ?? ""
+        planID = try c.decodeIfPresent(String.self, forKey: .planID) ?? "pro"
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+        badge = try c.decodeIfPresent(String.self, forKey: .badge) ?? ""
+        recommended = try c.decodeIfPresent(Bool.self, forKey: .recommended) ?? false
+        currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "CNY"
+        amountMinor = try c.decodeIfPresent(Int.self, forKey: .amountMinor) ?? 0
+        originalAmountMinor = try c.decodeIfPresent(Int.self, forKey: .originalAmountMinor)
+        durationDays = try c.decodeIfPresent(Int.self, forKey: .durationDays) ?? 30
+        channel = try c.decodeIfPresent(String.self, forKey: .channel) ?? ""
+        paymentMethods = try c.decodeIfPresent([String].self, forKey: .paymentMethods) ?? []
+        purchasable = try c.decodeIfPresent(Bool.self, forKey: .purchasable) ?? true
+    }
+
+    public var isEpay: Bool { channel.lowercased() == "epay" && amountMinor > 0 && purchasable }
+
+    public var displayPriceYuan: String {
+        let yuan = amountMinor / 100
+        let fen = amountMinor % 100
+        return fen == 0 ? "¥\(yuan)" : String(format: "¥%d.%02d", yuan, fen)
+    }
+
+    public var displayOriginalYuan: String? {
+        guard let orig = originalAmountMinor, orig > amountMinor else { return nil }
+        let yuan = orig / 100
+        let fen = orig % 100
+        return fen == 0 ? "¥\(yuan)" : String(format: "¥%d.%02d", yuan, fen)
+    }
+}
+
+public struct MobileCloudOrderResponse: Codable, Sendable, Equatable {
+    public let orderID: String
+    public let offerID: String
+    public let planID: String
+    public let channel: String
+    public let paymentMethod: String
+    public let currency: String
+    public let amountMinor: Int
+    public let durationDays: Int
+    public let status: String
+    public let checkoutURL: String
+    public let qrCodeURL: String?
+
+    enum CodingKeys: String, CodingKey {
+        case orderID = "order_id"
+        case offerID = "offer_id"
+        case planID = "plan_id"
+        case channel, currency, status
+        case paymentMethod = "payment_method"
+        case amountMinor = "amount_minor"
+        case durationDays = "duration_days"
+        case checkoutURL = "checkout_url"
+        case qrCodeURL = "qr_code_url"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        orderID = try c.decodeIfPresent(String.self, forKey: .orderID) ?? ""
+        offerID = try c.decodeIfPresent(String.self, forKey: .offerID) ?? ""
+        planID = try c.decodeIfPresent(String.self, forKey: .planID) ?? "pro"
+        channel = try c.decodeIfPresent(String.self, forKey: .channel) ?? ""
+        paymentMethod = try c.decodeIfPresent(String.self, forKey: .paymentMethod) ?? ""
+        currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "CNY"
+        amountMinor = try c.decodeIfPresent(Int.self, forKey: .amountMinor) ?? 0
+        durationDays = try c.decodeIfPresent(Int.self, forKey: .durationDays) ?? 30
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "pending_payment"
+        checkoutURL = try c.decodeIfPresent(String.self, forKey: .checkoutURL) ?? ""
+        qrCodeURL = try c.decodeIfPresent(String.self, forKey: .qrCodeURL)
+    }
+}
+
 public struct MobileCloudDeviceItem: Codable, Sendable, Equatable, Identifiable {
     public var id: String { deviceID.isEmpty ? hostID : deviceID }
     public let deviceID: String
@@ -294,6 +400,8 @@ public struct MobileAgentHookSession: Codable, Sendable, Equatable, Identifiable
     public let detail: String
     public let markdownBody: String
     public let updatedAtMs: Int64
+    public let matchedWindowID: UInt32?
+    public let matchedBundleID: String
 
     enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
@@ -307,6 +415,8 @@ public struct MobileAgentHookSession: Codable, Sendable, Equatable, Identifiable
         case detail
         case markdownBody = "markdown_body"
         case updatedAtMs = "updated_at_ms"
+        case matchedWindowID = "matched_window_id"
+        case matchedBundleID = "matched_bundle_id"
     }
 
     public init(
@@ -320,7 +430,9 @@ public struct MobileAgentHookSession: Codable, Sendable, Equatable, Identifiable
         headline: String = "",
         detail: String = "",
         markdownBody: String = "",
-        updatedAtMs: Int64 = 0
+        updatedAtMs: Int64 = 0,
+        matchedWindowID: UInt32? = nil,
+        matchedBundleID: String = ""
     ) {
         self.sessionID = sessionID
         self.agent = agent
@@ -333,6 +445,8 @@ public struct MobileAgentHookSession: Codable, Sendable, Equatable, Identifiable
         self.detail = detail
         self.markdownBody = markdownBody
         self.updatedAtMs = updatedAtMs
+        self.matchedWindowID = matchedWindowID
+        self.matchedBundleID = matchedBundleID
     }
 
     public init(from decoder: Decoder) throws {
@@ -348,6 +462,8 @@ public struct MobileAgentHookSession: Codable, Sendable, Equatable, Identifiable
         detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
         markdownBody = try c.decodeIfPresent(String.self, forKey: .markdownBody) ?? ""
         updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+        matchedWindowID = try c.decodeIfPresent(UInt32.self, forKey: .matchedWindowID)
+        matchedBundleID = try c.decodeIfPresent(String.self, forKey: .matchedBundleID) ?? ""
     }
 
     public var fullReplyMarkdown: String {
@@ -493,9 +609,12 @@ public final class CloudAccountStore {
     public private(set) var entitlement: MobileEntitlementPayload = .freeFallback()
     public private(set) var relayToken: MobileRelayTokenResponse?
     public private(set) var syncedDevices: [MobileCloudDeviceItem] = []
+    public private(set) var offers: [MobileCloudOfferItem] = []
+    public private(set) var activeCheckoutOrder: MobileCloudOrderResponse?
     public private(set) var maxBoundHosts: Int = 1
     public private(set) var activeHostCount: Int = 0
     public private(set) var planExpiresAtText: String = ""
+    public private(set) var trialAvailable: Bool = false
     public private(set) var isBusy = false
     public private(set) var errorMessage: String?
     public private(set) var statusBanner: String?
@@ -505,6 +624,7 @@ public final class CloudAccountStore {
     public var isPro: Bool { entitlement.plan == .pro && entitlement.planStatus != "expired" }
     public var requiresLoginGate: Bool { isCloudEnabled && !isLoggedIn }
     public var effectiveMaxBoundHosts: Int { max(maxBoundHosts, entitlement.limits.maxSyncedHosts, 1) }
+    public var epayOffers: [MobileCloudOfferItem] { offers.filter(\.isEpay) }
 
     @ObservationIgnored public var onDevicesSynced: (([MobileCloudDeviceItem]) -> Void)?
     @ObservationIgnored public var onRelayTokenUpdated: ((MobileRelayTokenResponse?) -> Void)?
@@ -726,7 +846,135 @@ public final class CloudAccountStore {
         guard isCloudEnabled, isLoggedIn else { return }
         await fetchMe()
         await fetchEntitlement()
+        await fetchOffers()
         await syncBoundHosts()
+    }
+
+    public func fetchOffers() async {
+        guard isCloudEnabled else { return }
+        struct OffersResp: Decodable {
+            let offers: [MobileCloudOfferItem]
+        }
+        if let resp: OffersResp = try? await requestJSON(
+            method: "GET",
+            path: "/v1/products/tally/offers?platform=ios",
+            authorized: false
+        ) {
+            offers = resp.offers
+        }
+    }
+
+    public func redeemCode(_ rawCode: String) async -> Bool {
+        let normalized = rawCode
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: " ", with: "")
+            .uppercased()
+        guard normalized.count >= 8 else {
+            errorMessage = "请输入完整的 Pro 兑换卡密（TALLY-PRO-...）"
+            return false
+        }
+        isBusy = true
+        errorMessage = nil
+        statusBanner = nil
+        defer { isBusy = false }
+        struct RedeemReq: Encodable { let code: String }
+        do {
+            let snap: LiveEntitlementSnapshot = try await requestJSON(
+                method: "POST",
+                path: "/v1/products/tally/redemptions",
+                body: RedeemReq(code: normalized),
+                extraHeaders: ["Idempotency-Key": UUID().uuidString],
+                authorized: true
+            )
+            applyLiveSnapshot(snap)
+            await syncBoundHosts()
+            statusBanner = planExpiresAtText.isEmpty ? "已升级为 Tally Pro 会员" : "已升级为 Pro 会员（有效期至 \(planExpiresAtText)）"
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    public func createEpayOrder(offerID: String, paymentMethod: String) async -> MobileCloudOrderResponse? {
+        guard isCloudEnabled, isLoggedIn else { return nil }
+        isBusy = true
+        errorMessage = nil
+        statusBanner = nil
+        defer { isBusy = false }
+        struct OrderReq: Encodable {
+            let offer_id: String
+            let channel: String
+            let payment_method: String
+        }
+        do {
+            let order: MobileCloudOrderResponse = try await requestJSON(
+                method: "POST",
+                path: "/v1/products/tally/orders",
+                body: OrderReq(offer_id: offerID, channel: "epay", payment_method: paymentMethod),
+                extraHeaders: ["Idempotency-Key": UUID().uuidString],
+                authorized: true
+            )
+            activeCheckoutOrder = order
+            return order
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    public func pollOrderPaid(orderID: String) async -> Bool {
+        guard isCloudEnabled, isLoggedIn, !orderID.isEmpty,
+              let encoded = orderID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+        else { return false }
+        guard let order: MobileCloudOrderResponse = try? await requestJSON(
+            method: "GET",
+            path: "/v1/products/tally/orders/\(encoded)",
+            authorized: true
+        ) else { return false }
+        if order.status.lowercased() == "paid" {
+            activeCheckoutOrder = nil
+            await refreshAll()
+            statusBanner = "支付成功，Tally Pro 会员已生效！"
+            return true
+        }
+        return false
+    }
+
+    public func verifyOrderPayment(orderID: String) async -> Bool {
+        guard isCloudEnabled, isLoggedIn, !orderID.isEmpty,
+              let encoded = orderID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+        else { return false }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        struct VerifyResp: Decodable {
+            let order: MobileCloudOrderResponse
+            let synced: Bool?
+        }
+        do {
+            let res: VerifyResp = try await requestJSON(
+                method: "POST",
+                path: "/v1/products/tally/orders/\(encoded)/verify",
+                body: EmptyBody(),
+                authorized: true
+            )
+            if res.order.status.lowercased() == "paid" {
+                activeCheckoutOrder = nil
+                await refreshAll()
+                statusBanner = "支付核验通过，Tally Pro 会员已生效！"
+                return true
+            }
+            errorMessage = "暂未收到支付成功回执，如已完成付款请 3 秒后重试"
+            return false
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    public func clearActiveCheckoutOrder() {
+        activeCheckoutOrder = nil
     }
 
     public func logout() async {
@@ -906,6 +1154,7 @@ public final class CloudAccountStore {
             let ticket: String
             let ttl_seconds: Int
             let relay_url: String
+            let relay_urls: [String]?
             let udp_relay_enabled: Bool?
             let udp_relay_port: Int?
         }
@@ -937,10 +1186,19 @@ public final class CloudAccountStore {
         guard !leasedRelay.isEmpty else {
             return (false, .relayLeaseFailed, "")
         }
+        let leasedPool: [String] = {
+            var out: [String] = [leasedRelay]
+            for item in (lease.relay_urls ?? []) {
+                let c = item.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !c.isEmpty && !out.contains(c) { out.append(c) }
+            }
+            return out
+        }()
         let udpEnabled = lease.udp_relay_enabled ?? true
         let udpPort = udpEnabled ? max(0, min(65535, lease.udp_relay_port ?? 7842)) : 0
         let changed = (lease.ticket != activeRelayTicket)
             || (relayToken?.relayURL != leasedRelay)
+            || (relayToken?.relayURLs != leasedPool)
             || (relayToken?.udpRelayEnabled != udpEnabled)
             || (relayToken?.udpRelayPort != udpPort)
         activeRelayTicket = lease.ticket
@@ -948,7 +1206,7 @@ public final class CloudAccountStore {
         let token = MobileRelayTokenResponse(
             coordURL: "",
             relayURL: leasedRelay,
-            relayURLs: [leasedRelay],
+            relayURLs: leasedPool,
             relayAuthToken: lease.ticket,
             relayProfile: .pro,
             pushQuotaToken: "",
@@ -1013,6 +1271,7 @@ public final class CloudAccountStore {
         let plan_id: String
         let status: String
         let expires_at: String?
+        let trial_available: Bool?
         let capabilities: [String: Bool]?
         let quotas: [String: Int]?
         let network: LiveNetworkDTO?
@@ -1028,9 +1287,12 @@ public final class CloudAccountStore {
     }
 
     private func applyLiveSnapshot(_ snap: LiveEntitlementSnapshot) {
-        let isProPlan = snap.plan_id.lowercased() == "pro" && snap.status.lowercased() == "active"
+        let isProPlan = snap.plan_id.lowercased() == "pro" && ["active", "trialing"].contains(snap.status.lowercased())
+        trialAvailable = snap.trial_available ?? false
         let hostedRelay = snap.capabilities?["hosted_relay"] ?? isProPlan
         let hostedAlerts = snap.capabilities?["hosted_alerts"] ?? isProPlan
+        let highFPS = snap.capabilities?["high_fps"] ?? true
+        let highFPSLimitedFree = snap.capabilities?["high_fps_limited_free"] ?? false
         let maxHosts = snap.quotas?["max_bound_hosts"] ?? (isProPlan ? 4 : 1)
         maxBoundHosts = max(1, maxHosts)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
@@ -1051,7 +1313,9 @@ public final class CloudAccountStore {
                 proRelay: hostedRelay,
                 accountDeviceSync: true,
                 cloudBlindPush: hostedAlerts,
-                mobileTeleprompter: true
+                mobileTeleprompter: true,
+                highFPS: highFPS,
+                highFPSLimitedFree: highFPSLimitedFree
             ),
             limits: MobileEntitlementLimits(
                 maxSyncedHosts: maxHosts,
@@ -1084,6 +1348,64 @@ public final class CloudAccountStore {
         if let data = try? JSONEncoder().encode(snap) {
             UserDefaults.standard.set(data, forKey: Self.cachedEntitlementKey)
         }
+    }
+
+    public struct CloudInboxAlertItem: Decodable, Sendable, Identifiable {
+        public let id: String
+        public let host_name: String?
+        public let session_id: String?
+        public let agent_name: String?
+        public let project_name: String?
+        public let phase: String?
+        public let title: String?
+        public let body: String?
+        public let occurred_at_ms: Int64?
+    }
+
+    public func claimFreeTrial() async -> Bool {
+        guard isCloudEnabled, isLoggedIn else { return false }
+        isBusy = true
+        errorMessage = nil
+        statusBanner = nil
+        defer { isBusy = false }
+        struct TrialReq: Encodable { let offer_id: String }
+        let wire = await requestAuthorizedJSONWire(
+            method: "POST",
+            path: "/v1/products/tally/trials",
+            body: TrialReq(offer_id: "trial")
+        )
+        if (200..<300).contains(wire.status) {
+            trialAvailable = false
+            statusBanner = "7 天 Pro 免费体验已生效！"
+            await refreshAll()
+            return true
+        }
+        errorMessage = wire.error.isEmpty ? "试用领取失败，请稍后重试" : wire.error
+        return false
+    }
+
+    public func fetchOfflineInboxAlerts() async -> [CloudInboxAlertItem] {
+        guard isCloudEnabled, isLoggedIn else { return [] }
+        struct Resp: Decodable { let alerts: [CloudInboxAlertItem]? }
+        let wire = await requestAuthorizedJSONWire(
+            method: "GET",
+            path: "/v1/tally/inbox-alerts?unread_only=true&limit=20",
+            body: Optional<String>.none
+        )
+        guard (200..<300).contains(wire.status),
+              let resp = try? JSONDecoder().decode(Resp.self, from: Data(wire.body.utf8))
+        else { return [] }
+        return resp.alerts ?? []
+    }
+
+    public func ackOfflineInboxAlerts(_ ids: [String]) async {
+        guard !ids.isEmpty, isCloudEnabled, isLoggedIn else { return }
+        struct AckReq: Encodable { let alert_ids: [String] }
+        _ = await requestAuthorizedJSONWire(
+            method: "POST",
+            path: "/v1/tally/inbox-alerts/ack",
+            body: AckReq(alert_ids: ids)
+        )
     }
 
     public func syncBoundHosts() async {

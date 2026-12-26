@@ -298,7 +298,7 @@ public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Se
         self != .high
     }
 
-    func resolve(for link: LinkQualityState, highRefreshEnabled: Bool = false) -> ResolvedStreamQuality {
+    func resolve(for link: LinkQualityState, highRefreshEnabled: Bool = false, highFPSAllowed: Bool = true) -> ResolvedStreamQuality {
         let isAutoOrStable = self == .stable || self == .auto
         let isLAN = link.linkMode == "lan"
         let clarityLAN = isLAN && [.stable, .high, .locked].contains(self)
@@ -311,24 +311,26 @@ public enum StreamQualityPreset: String, CaseIterable, Identifiable, Codable, Se
         } else {
             preferHEVC
         }
-        let resolvedFPS: UInt32
-        if highRefreshEnabled && isLAN && (isAutoOrStable || self == .high) {
-            resolvedFPS = 120
-        } else if highRefreshEnabled && link.fastDirect && link.rttMs > 0 && link.rttMs < 20 && (isAutoOrStable || self == .high) {
-            resolvedFPS = 90
+        let effectiveHighRefresh = highRefreshEnabled && highFPSAllowed
+        let rawFPS: UInt32
+        if effectiveHighRefresh && isLAN && (isAutoOrStable || self == .high) {
+            rawFPS = 120
+        } else if effectiveHighRefresh && link.fastDirect && link.rttMs > 0 && link.rttMs < 20 && (isAutoOrStable || self == .high) {
+            rawFPS = 90
         } else if (isLAN || link.fastDirect) && isAutoOrStable {
-            resolvedFPS = 60
+            rawFPS = 60
         } else if self == .stable && (link.linkMode == "wan_direct" || link.linkMode == "tailscale") && link.rttMs >= 53 && link.rttMs < 110 {
-            resolvedFPS = 45
+            rawFPS = 45
         } else if link.isRelay && self == .stable {
             // Keep a fixed ceiling on Relay; the host's hysteresis-guarded RelayRTTProfile
             // and Rust VideoPacer own real-time RTT/congestion adaptation without client flapping.
-            resolvedFPS = 60
+            rawFPS = 60
         } else {
-            resolvedFPS = maxFPS
+            rawFPS = maxFPS
         }
+        let resolvedFPS: UInt32 = highFPSAllowed ? rawFPS : min(rawFPS, 30)
         let resolvedBitrate: UInt32
-        if highRefreshEnabled && isLAN && (self == .auto || self == .stable || self == .high) {
+        if effectiveHighRefresh && isLAN && (self == .auto || self == .stable || self == .high) {
             resolvedBitrate = 22000
         } else if clarityLAN {
             resolvedBitrate = 16000
@@ -839,6 +841,18 @@ public struct NewWindowFollowBanner: Equatable, Sendable {
     }
 }
 
+public struct RemoteFsEntry: Codable, Identifiable, Hashable, Sendable {
+    public let name: String
+    public let path: String
+    public let is_dir: Bool
+    public let size: UInt64
+    public let modified_ms: UInt64
+    public let is_symlink: Bool?
+    public let read_only: Bool?
+
+    public var id: String { path }
+}
+
 public struct ControlEventMessage: Codable, Sendable {
     public let type: String
     public let window_id: UInt32?
@@ -872,6 +886,23 @@ public struct ControlEventMessage: Codable, Sendable {
     public let windows: [WindowTopologyItem]?
     public let apps: [RemoteAppSummary]?
     public let payload_json: String?
+    // Phase 6: Remote File Manager & Remote Terminal
+    public let request_id: String?
+    public let ok: Bool?
+    public let error: String?
+    public let resolved_path: String?
+    public let parent_path: String?
+    public let entries: [RemoteFsEntry]?
+    public let entry: RemoteFsEntry?
+    public let offset: UInt64?
+    public let total_size: UInt64?
+    public let eof: Bool?
+    public let data_b64: String?
+    public let session_id: String?
+    public let cwd: String?
+    public let shell: String?
+    public let exit_code: Int32?
+    public let reason: String?
 }
 
 public struct CompanionQuickPreset: Codable, Hashable, Identifiable, Sendable {
@@ -1772,6 +1803,7 @@ public struct DingPinPinsSnapshotExt: Codable, Sendable {
     public let pins: [CompanionPinSummary]
     public let watchRules: [String: DingPinWatchRuleState]
     public let hostScreenLocked: Bool
+    public let hostDisplayAsleep: Bool?
     public let keepAwakeActive: Bool
 }
 
@@ -2156,8 +2188,9 @@ public enum ConnectionFailurePolicy {
         if signal.contains("host_offline")
             || signal.contains("device_offline")
             || signal.contains("not_online")
+            || signal.contains("relay_host_unavailable")
             || signal.contains("offline")
-            || (!matchedHostOnline && [404, 409, 410, 422, 503].contains(httpCode)) {
+            || (!matchedHostOnline && [403, 404, 409, 410, 422, 503].contains(httpCode)) {
             return .hostOffline
         }
         if signal.contains("frozen") || signal.contains("suspended") || signal.contains("quota") {

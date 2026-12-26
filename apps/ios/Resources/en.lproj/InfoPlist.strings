@@ -3,3 +3,5 @@
 "CFBundleName" = "Tally Agent";
 "NSCameraUsageDescription" = "Tally uses your camera only to scan pairing QR codes shown on your computer.";
 "NSLocalNetworkUsageDescription" = "Tally uses the local network only for LAN discovery and encrypted peer-to-peer remote streaming enabled by you.";
+"NSMicrophoneUsageDescription" = "Tally Agent accesses your microphone only when you press to speak a voice reply or dictate text into a connected computer.";
+"NSSpeechRecognitionUsageDescription" = "Tally Agent uses Speech Recognition only when you dictate voice replies or text input for your coding agents and remote sessions.";

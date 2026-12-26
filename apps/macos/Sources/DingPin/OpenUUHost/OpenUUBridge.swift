@@ -425,6 +425,7 @@ final class OpenUUBridge: @unchecked Sendable {
     ) -> Int32 {
         struct Payload: Encodable {
             let relay_url: String?
+            let relay_urls: [String]?
             let relay_auth_token: String?
             let relay_profile: String?
             let udp_relay_enabled: Bool?
@@ -436,6 +437,7 @@ final class OpenUUBridge: @unchecked Sendable {
         }
         let payload = Payload(
             relay_url: token?.relayURL,
+            relay_urls: (token?.relayURLs.isEmpty == false) ? token?.relayURLs : nil,
             relay_auth_token: token?.relayAuthToken,
             relay_profile: token?.relayProfile.rawValue,
             udp_relay_enabled: token?.udpRelayEnabled,
@@ -606,6 +608,20 @@ final class OpenUUBridge: @unchecked Sendable {
         var cap: UInt32 = 0
         let result = openuu_video_encode_budget(runtime, windowID, &cap)
         return (result == 1, Int(cap))
+    }
+
+    func setVideoUnlimitedDirect(_ enabled: Bool) {
+        _ = openuu_set_video_unlimited_direct(runtime, enabled)
+    }
+
+    func setRemoteToolsPolicy(allowFiles: Bool, allowTerminal: Bool, restrictedRoot: String? = nil) {
+        if let root = restrictedRoot, !root.isEmpty {
+            root.withCString { ptr in
+                _ = openuu_set_remote_tools_policy(runtime, allowFiles, allowTerminal, ptr)
+            }
+        } else {
+            _ = openuu_set_remote_tools_policy(runtime, allowFiles, allowTerminal, nil)
+        }
     }
 
     func sendVideoFrame(

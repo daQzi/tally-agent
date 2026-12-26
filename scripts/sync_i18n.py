@@ -138,6 +138,8 @@ def _generate_all() -> None:
         "CFBundleName",
         "NSCameraUsageDescription",
         "NSLocalNetworkUsageDescription",
+        "NSMicrophoneUsageDescription",
+        "NSSpeechRecognitionUsageDescription",
     ]
     for lang in LANGS:
         lproj = ROOT / "apps/ios/Resources" / f"{lang}.lproj"

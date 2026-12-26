@@ -26,6 +26,8 @@ public static class BrushedReelTokens
         Color Tertiary,
         Color LedOff,
         Color Signal,
+        Color Accent,
+        Color AccentSoft,
         Color KnobLow,
         Color Sleeve,
         Color ChipButter,
@@ -33,121 +35,182 @@ public static class BrushedReelTokens
         Color ChipSage,
         Color ChipSageInk,
         Color ChipMist,
-        Color ChipMistInk);
+        Color ChipMistInk,
+        Color Cobalt,
+        Color Tomato,
+        Color Yellow,
+        Color Pink,
+        Color Green,
+        Color Steel,
+        Color OnInk,
+        Color StageBg,
+        Color StageShadow,
+        Color StagePanel,
+        Color StageHairline,
+        Color StateOk,
+        Color StateCaution,
+        Color StateAlert,
+        Color StateInfo,
+        Color SelectedViolet);
 
     public static readonly Palette Light = new(
-        Color.FromArgb(255, 247, 245, 240),
-        Color.FromArgb(255, 239, 237, 232),
-        Color.FromArgb(255, 247, 245, 240),
+        Color.FromArgb(255, 245, 245, 247),
+        Color.FromArgb(255, 245, 245, 247),
+        Color.FromArgb(255, 245, 245, 247),
         Color.FromArgb(255, 255, 255, 255),
-        Color.FromArgb(255, 236, 234, 229),
-        Color.FromArgb(255, 239, 237, 232),
-        Color.FromArgb(255, 218, 215, 208),
-        Color.FromArgb(255, 230, 227, 221),
+        Color.FromArgb(255, 245, 245, 247),
+        Color.FromArgb(255, 236, 236, 240),
+        Color.FromArgb(255, 230, 230, 234),
+        Color.FromArgb(255, 230, 230, 234),
         Color.FromArgb(255, 255, 255, 255),
-        Color.FromArgb(255, 22, 21, 19),
-        Color.FromArgb(255, 33, 31, 28),
-        Color.FromArgb(255, 58, 55, 51),
-        Color.FromArgb(255, 244, 242, 237),
-        Color.FromArgb(255, 157, 153, 146),
-        Color.FromArgb(255, 17, 17, 17),
-        Color.FromArgb(255, 43, 42, 39),
-        Color.FromArgb(255, 110, 108, 103),
-        Color.FromArgb(255, 163, 160, 154),
-        Color.FromArgb(255, 58, 55, 51),
-        Color.FromArgb(255, 217, 113, 78),
-        Color.FromArgb(255, 239, 237, 232),
-        Color.FromArgb(255, 207, 203, 195),
-        Color.FromArgb(255, 246, 225, 168),
-        Color.FromArgb(255, 122, 90, 18),
-        Color.FromArgb(255, 220, 229, 212),
-        Color.FromArgb(255, 63, 90, 56),
-        Color.FromArgb(255, 225, 226, 236),
-        Color.FromArgb(255, 69, 74, 107));
+        Color.FromArgb(255, 28, 28, 30),
+        Color.FromArgb(255, 38, 36, 54),
+        Color.FromArgb(255, 42, 42, 46),
+        Color.FromArgb(255, 255, 255, 255),
+        Color.FromArgb(255, 181, 180, 194),
+        Color.FromArgb(255, 17, 17, 20),
+        Color.FromArgb(255, 17, 17, 20),
+        Color.FromArgb(255, 107, 107, 115),
+        Color.FromArgb(255, 163, 163, 171),
+        Color.FromArgb(255, 58, 58, 63),
+        Color.FromArgb(255, 229, 56, 59),
+        Color.FromArgb(255, 99, 85, 232),
+        Color.FromArgb(255, 47, 123, 246),
+        Color.FromArgb(255, 245, 245, 247),
+        Color.FromArgb(255, 236, 236, 240),
+        Color.FromArgb(255, 255, 244, 224),
+        Color.FromArgb(255, 154, 91, 0),
+        Color.FromArgb(255, 234, 249, 239),
+        Color.FromArgb(255, 20, 122, 56),
+        Color.FromArgb(255, 238, 240, 255),
+        Color.FromArgb(255, 86, 72, 216),
+        Color.FromArgb(255, 47, 123, 246),
+        Color.FromArgb(255, 229, 56, 59),
+        Color.FromArgb(255, 245, 166, 35),
+        Color.FromArgb(255, 99, 85, 232),
+        Color.FromArgb(255, 29, 185, 84),
+        Color.FromArgb(255, 236, 236, 240),
+        Color.FromArgb(255, 255, 255, 255),
+        Color.FromArgb(255, 28, 28, 30),
+        Color.FromArgb(255, 38, 36, 54),
+        Color.FromArgb(255, 42, 42, 46),
+        Color.FromArgb(255, 58, 58, 63),
+        Color.FromArgb(255, 29, 185, 84),
+        Color.FromArgb(255, 245, 166, 35),
+        Color.FromArgb(255, 229, 56, 59),
+        Color.FromArgb(255, 47, 123, 246),
+        Color.FromArgb(255, 99, 85, 232));
 
     public static readonly Palette Dark = new(
-        Color.FromArgb(255, 22, 21, 19),
-        Color.FromArgb(255, 46, 44, 41),
-        Color.FromArgb(255, 22, 21, 19),
-        Color.FromArgb(255, 33, 31, 28),
-        Color.FromArgb(255, 43, 41, 38),
-        Color.FromArgb(255, 46, 44, 41),
-        Color.FromArgb(255, 58, 55, 51),
-        Color.FromArgb(255, 48, 45, 42),
-        Color.FromArgb(255, 43, 41, 38),
-        Color.FromArgb(255, 16, 15, 14),
-        Color.FromArgb(255, 33, 31, 28),
-        Color.FromArgb(255, 58, 55, 51),
-        Color.FromArgb(255, 244, 242, 237),
-        Color.FromArgb(255, 157, 153, 146),
-        Color.FromArgb(255, 244, 242, 237),
-        Color.FromArgb(255, 226, 223, 216),
-        Color.FromArgb(255, 157, 153, 146),
-        Color.FromArgb(255, 108, 105, 100),
-        Color.FromArgb(255, 58, 55, 51),
-        Color.FromArgb(255, 217, 113, 78),
-        Color.FromArgb(255, 46, 44, 41),
-        Color.FromArgb(255, 74, 70, 64),
-        Color.FromArgb(255, 74, 62, 30),
-        Color.FromArgb(255, 241, 213, 138),
-        Color.FromArgb(255, 47, 58, 43),
-        Color.FromArgb(255, 191, 211, 181),
-        Color.FromArgb(255, 46, 48, 64),
-        Color.FromArgb(255, 197, 200, 224));
+        Color.FromArgb(255, 28, 28, 30),
+        Color.FromArgb(255, 28, 28, 30),
+        Color.FromArgb(255, 28, 28, 30),
+        Color.FromArgb(255, 42, 42, 46),
+        Color.FromArgb(255, 38, 36, 54),
+        Color.FromArgb(255, 58, 58, 63),
+        Color.FromArgb(255, 58, 58, 63),
+        Color.FromArgb(255, 58, 58, 63),
+        Color.FromArgb(255, 52, 52, 58),
+        Color.FromArgb(255, 28, 28, 30),
+        Color.FromArgb(255, 38, 36, 54),
+        Color.FromArgb(255, 42, 42, 46),
+        Color.FromArgb(255, 255, 255, 255),
+        Color.FromArgb(255, 181, 180, 194),
+        Color.FromArgb(255, 255, 255, 255),
+        Color.FromArgb(255, 255, 255, 255),
+        Color.FromArgb(255, 181, 180, 194),
+        Color.FromArgb(255, 119, 118, 138),
+        Color.FromArgb(255, 58, 58, 63),
+        Color.FromArgb(255, 229, 56, 59),
+        Color.FromArgb(255, 142, 124, 248),
+        Color.FromArgb(255, 47, 123, 246),
+        Color.FromArgb(255, 42, 42, 46),
+        Color.FromArgb(255, 58, 58, 63),
+        Color.FromArgb(255, 58, 47, 28),
+        Color.FromArgb(255, 246, 185, 76),
+        Color.FromArgb(255, 27, 53, 37),
+        Color.FromArgb(255, 58, 209, 111),
+        Color.FromArgb(255, 46, 42, 74),
+        Color.FromArgb(255, 166, 152, 255),
+        Color.FromArgb(255, 47, 123, 246),
+        Color.FromArgb(255, 229, 56, 59),
+        Color.FromArgb(255, 245, 166, 35),
+        Color.FromArgb(255, 142, 124, 248),
+        Color.FromArgb(255, 29, 185, 84),
+        Color.FromArgb(255, 58, 58, 63),
+        Color.FromArgb(255, 17, 17, 20),
+        Color.FromArgb(255, 28, 28, 30),
+        Color.FromArgb(255, 38, 36, 54),
+        Color.FromArgb(255, 42, 42, 46),
+        Color.FromArgb(255, 58, 58, 63),
+        Color.FromArgb(255, 29, 185, 84),
+        Color.FromArgb(255, 245, 166, 35),
+        Color.FromArgb(255, 229, 56, 59),
+        Color.FromArgb(255, 47, 123, 246),
+        Color.FromArgb(255, 142, 124, 248));
 
-    public const int Margin = 20;
-    public const int StripPadding = 20;
-    public const int Knob = 44;
-    public const int KnobGap = 24;
-    public const int RowHeight = 64;
-    public const int SectionGap = 26;
+    public const int Margin = 16;
+    public const int StripPadding = 16;
+    public const int Knob = 16;
+    public const int KnobGap = 10;
+    public const int RowHeight = 52;
+    public const int SectionGap = 24;
     public const int Hairline = 1;
-    public const int RowGap = 12;
-    public const int RowPadding = 16;
-    public const int CardPadding = 20;
+    public const int RowGap = 10;
+    public const int RowPadding = 14;
+    public const int CardPadding = 16;
     public const int SearchHeight = 44;
-    public const int ChipHeight = 44;
+    public const int ChipHeight = 24;
     public const int DockHeight = 64;
+    public const int Border = 1;
+    public const int BorderSmall = 1;
+    public const int ShadowOffset = 0;
+    public const int PosterShadowOffset = 0;
     public const int TimecodeHeroSize = 52;
-    public const int TimecodeSize = 32;
-    public const int PageTitleSize = 34;
-    public const int RowTitleSize = 18;
-    public const int BodySize = 15;
-    public const int StripLabelSize = 13;
-    public const int EngravedLabelSize = 13;
+    public const int TimecodeSize = 48;
+    public const int PageTitleSize = 24;
+    public const int RowTitleSize = 15;
+    public const int BodySize = 14;
+    public const int StripLabelSize = 12;
+    public const int EngravedLabelSize = 10;
     public const int ChipDigitsSize = 12;
-    public const int MicroSize = 11;
-    public const int EngravedWordmarkSize = 36;
-    public const int ChipRadius = 6;
-    public const int PlateRadius = 20;
-    public const int StripRadius = 0;
-    public const int CardRadius = 24;
-    public const int PanelRadius = 22;
+    public const int MicroSize = 10;
+    public const int EngravedWordmarkSize = 18;
+    public const int ChipRadius = 999;
+    public const int PlateRadius = 28;
+    public const int StripRadius = 18;
+    public const int CardRadius = 16;
+    public const int PanelRadius = 16;
     public const int DockRadius = 32;
-    public const int PageMargin = 20;
-    public const int PromptSize = 18;
-    public const int UserSize = 15;
-    public const int ReplySize = 15;
-    public const int ListSize = 15;
-    public const int CompactSize = 44;
+    public const int BoxRadius = 16;
+    public const int StickerRadius = 999;
+    public const int FootswitchRadius = 12;
+    public const int PedalRadius = 16;
+    public const int AmpRadius = 18;
+    public const int PageMargin = 16;
+    public const int PromptSize = 15;
+    public const int UserSize = 14;
+    public const int ReplySize = 14;
+    public const int ListSize = 14;
+    public const int CompactSize = 36;
     public const int TouchSize = 44;
-    public const double PressScale = 0.98;
-    public const int IdleWidth = 52;
-    public const int ActiveWidth = 74;
-    public const int CapsuleHeight = 22;
-    public const int CompanionCardWidth = 388;
-    public const int CompanionCardHeight = 500;
-    public const int WorkbenchWidth = 400;
-    public const int WorkbenchHeight = 554;
+    public const double PressScale = 0.97;
+    public const int IdleWidth = 44;
+    public const int ActiveWidth = 64;
+    public const int CapsuleHeight = 18;
+    public const int CompanionCardWidth = 420;
+    public const int CompanionCardHeight = 560;
+    public const int WorkbenchWidth = 420;
+    public const int WorkbenchHeight = 560;
     public const int ExpandedHeight = 680;
     public const int SnapDistance = 48;
-    public const int ScreenMs = 180;
+    public const int ScreenMs = 160;
     public const int RackCollapseDelayMs = 600;
-    public const int LaunchMs = 2200;
-    public const int LaunchFadeMs = 250;
-    public const int LaunchTraceMs = 1150;
-    public const int LaunchIgniteMs = 1360;
-    public const int LaunchLitMs = 1470;
+    public const int LaunchMs = 900;
+    public const int LaunchFadeMs = 180;
+    public const int LaunchTraceMs = 450;
+    public const int LaunchIgniteMs = 550;
+    public const int LaunchLitMs = 620;
     public const int IslandSpacing = 52;
     public const int IslandDepth = 66;
     public const int IslandIdleSeconds = 4;

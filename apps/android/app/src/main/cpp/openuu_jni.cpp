@@ -1261,6 +1261,32 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendDingPinExt(
 }
 
 extern "C" JNIEXPORT jint JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendFsRequestJson(
+    JNIEnv *env,
+    jclass /*clazz*/,
+    jlong handle,
+    jstring jReqJson
+) {
+    auto entry = lookup_entry(static_cast<uint64_t>(handle));
+    if (!entry || !entry->rt) return -1;
+    std::string req = jstring_to_utf8(env, jReqJson);
+    return openuu_send_fs_request_json(entry->rt, req.c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendTermCommandJson(
+    JNIEnv *env,
+    jclass /*clazz*/,
+    jlong handle,
+    jstring jCmdJson
+) {
+    auto entry = lookup_entry(static_cast<uint64_t>(handle));
+    if (!entry || !entry->rt) return -1;
+    std::string cmd = jstring_to_utf8(env, jCmdJson);
+    return openuu_send_term_command_json(entry->rt, cmd.c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
 Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendScrollEventPhased(
     JNIEnv * /*env*/,
     jclass /*clazz*/,

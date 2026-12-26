@@ -547,6 +547,10 @@ public sealed class CloudAccountService : IDisposable
                 RelayToken = null;
                 RelayTokenUpdated?.Invoke(null);
             }
+            if (IsAuthenticated && !string.IsNullOrWhiteSpace(_boundHostId))
+            {
+                _ = NotifyHostOfflineAsync();
+            }
             return;
         }
         if (IsAuthenticated && !string.IsNullOrWhiteSpace(_boundHostId))
@@ -554,6 +558,16 @@ public sealed class CloudAccountService : IDisposable
             _ = RefreshRelayLeaseSilentlyAsync();
             _ = SendBoundHostHeartbeatIfBoundAsync();
         }
+    }
+
+    public async Task NotifyHostOfflineAsync()
+    {
+        if (!IsFeatureEnabled || !IsAuthenticated || string.IsNullOrWhiteSpace(_boundHostId)) return;
+        try
+        {
+            await SendRawAsync("POST", $"/v1/products/tally/hosts/{_boundHostId}/offline", new { }, authenticated: true, extraHeaders: null, CancellationToken.None);
+        }
+        catch { }
     }
 
     public async Task RefreshRelayLeaseSilentlyAsync()
@@ -594,13 +608,24 @@ public sealed class CloudAccountService : IDisposable
                 || (udpEl.ValueKind is JsonValueKind.True or JsonValueKind.False ? udpEl.GetBoolean() : true);
             var rawUdpPort = root.TryGetProperty("udp_relay_port", out var portEl) && portEl.TryGetInt32(out var p) ? p : 7842;
             var udpPort = udpEnabled ? Math.Clamp(rawUdpPort, 0, 65535) : 0;
+            var relayPool = new List<string>();
+            if (!string.IsNullOrWhiteSpace(relayUrl)) relayPool.Add(relayUrl);
+            if (root.TryGetProperty("relay_urls", out var rArr) && rArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in rArr.EnumerateArray())
+                {
+                    var u = (item.GetString() ?? string.Empty).Trim();
+                    if (!string.IsNullOrWhiteSpace(u) && !relayPool.Contains(u, StringComparer.OrdinalIgnoreCase))
+                        relayPool.Add(u);
+                }
+            }
             if (!string.IsNullOrWhiteSpace(ticket) && !string.IsNullOrWhiteSpace(relayUrl))
             {
                 _activeRelayTicket = ticket;
                 var token = new RelayTokenResponse(
                     CoordUrl: string.Empty,
                     RelayUrl: relayUrl,
-                    RelayUrls: new List<string> { relayUrl },
+                    RelayUrls: relayPool,
                     RelayAuthToken: ticket,
                     RelayProfile: "pro",
                     ExpiresAtMs: DateTimeOffset.UtcNow.AddSeconds(ttl).ToUnixTimeMilliseconds(),
@@ -611,6 +636,53 @@ public sealed class CloudAccountService : IDisposable
             }
         }
         catch { }
+    }
+
+    public async Task SubmitOfflineInboxAlertAsync(
+        string eventRef,
+        string sessionId,
+        string hostName,
+        string agentName,
+        string projectName,
+        string phase,
+        string title,
+        string body,
+        long occurredAtMs)
+    {
+        if (!IsFeatureEnabled || !IsAuthenticated || !_enableHostSync) return;
+        try
+        {
+            var cleanPhase = phase is "needs_attention" or "failed" or "completed" ? phase : "completed";
+            var payload = new
+            {
+                event_ref = eventRef.Length > 96 ? eventRef[..96] : eventRef,
+                session_id = sessionId.Length > 128 ? sessionId[..128] : sessionId,
+                host_name = hostName.Length > 96 ? hostName[..96] : hostName,
+                agent_name = agentName.Length > 64 ? agentName[..64] : agentName,
+                project_name = projectName.Length > 96 ? projectName[..96] : projectName,
+                phase = cleanPhase,
+                title = title.Length > 160 ? title[..160] : title,
+                body = body.Length > 400 ? body[..400] : body,
+                occurred_at_ms = occurredAtMs
+            };
+            await SendRawAsync("POST", "/v1/tally/inbox-alerts", payload, authenticated: true, extraHeaders: null, CancellationToken.None);
+        }
+        catch { }
+    }
+
+    public async Task<bool> ClaimFreeTrialAsync()
+    {
+        if (!IsFeatureEnabled || !IsAuthenticated) return false;
+        try
+        {
+            await SendRawAsync("POST", "/v1/products/tally/trials", new { offer_id = "trial" }, authenticated: true, extraHeaders: null, CancellationToken.None);
+            await SyncAccountStateSilentlyAsync();
+            return IsPro;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public async Task LogoutAsync()
@@ -667,12 +739,18 @@ public sealed class CloudAccountService : IDisposable
 
         var hostedRelay = planId == "pro";
         var hostedAlerts = true;
+        var highFps = true;
+        var highFpsLimitedFree = false;
         if (root.TryGetProperty("capabilities", out var caps) && caps.ValueKind == JsonValueKind.Object)
         {
             if (caps.TryGetProperty("hosted_relay", out var hr) && (hr.ValueKind == JsonValueKind.True || hr.ValueKind == JsonValueKind.False))
                 hostedRelay = hr.GetBoolean();
             if (caps.TryGetProperty("hosted_alerts", out var ha) && (ha.ValueKind == JsonValueKind.True || ha.ValueKind == JsonValueKind.False))
                 hostedAlerts = ha.GetBoolean();
+            if (caps.TryGetProperty("high_fps", out var hf) && (hf.ValueKind == JsonValueKind.True || hf.ValueKind == JsonValueKind.False))
+                highFps = hf.GetBoolean();
+            if (caps.TryGetProperty("high_fps_limited_free", out var hflf) && (hflf.ValueKind == JsonValueKind.True || hflf.ValueKind == JsonValueKind.False))
+                highFpsLimitedFree = hflf.GetBoolean();
         }
         var maxHosts = planId == "pro" ? 4 : 1;
         if (root.TryGetProperty("quotas", out var quotas) && quotas.ValueKind == JsonValueKind.Object)
@@ -682,7 +760,7 @@ public sealed class CloudAccountService : IDisposable
         }
         MaxBoundHosts = Math.Max(1, maxHosts);
 
-        var isPro = planId == "pro" && status != "expired";
+        var isPro = planId == "pro" && (status == "active" || status == "trialing");
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Entitlement = new EntitlementPayload(
             SchemaVersion: 2,
@@ -698,7 +776,9 @@ public sealed class CloudAccountService : IDisposable
                 ProRelay: hostedRelay,
                 AccountDeviceSync: true,
                 CloudBlindPush: hostedAlerts,
-                MobileTeleprompter: true),
+                MobileTeleprompter: true,
+                HighFps: highFps,
+                HighFpsLimitedFree: highFpsLimitedFree),
             Limits: new EntitlementLimits(
                 MaxSyncedHosts: maxHosts,
                 MaxSyncedMobiles: isPro ? 5 : 1,

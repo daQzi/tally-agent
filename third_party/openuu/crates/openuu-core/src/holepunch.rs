@@ -1365,18 +1365,38 @@ async fn run_host_stage3_udp_relay(
         return;
     }
 
-    let Some(expected_host) = crate::udp_relay::extract_relay_host(&wan.relay_url) else {
+    let allowed_hosts = crate::udp_relay::extract_all_relay_hosts(&wan.relay_url);
+    let matched_host = allowed_hosts
+        .iter()
+        .find(|h| h.eq_ignore_ascii_case(&offer.udp_relay_host))
+        .cloned();
+    let Some(expected_host) = matched_host else {
+        debug!(
+            offered_host = %offer.udp_relay_host,
+            offered_port = offer.udp_relay_port,
+            allowed_hosts = ?allowed_hosts,
+            expected_port = wan.udp_relay_port,
+            "Host rejected Stage 3 UDP relay offer for unauthorized relay host"
+        );
+        send_holepunch_signal(
+            &sig_tx,
+            pb::HolePunchSignal {
+                kind: pb::hole_punch_signal::Kind::PunchAbort as i32,
+                stage: 3,
+                session_nonce: nonce,
+                ..Default::default()
+            },
+        )
+        .await;
         return;
     };
-    if !offer.udp_relay_host.eq_ignore_ascii_case(&expected_host)
-        || offer.udp_relay_port != wan.udp_relay_port as u32
-    {
+    if offer.udp_relay_port != wan.udp_relay_port as u32 {
         debug!(
             offered_host = %offer.udp_relay_host,
             offered_port = offer.udp_relay_port,
             expected_host = %expected_host,
             expected_port = wan.udp_relay_port,
-            "Host rejected Stage 3 UDP relay offer for mismatched relay endpoint"
+            "Host rejected Stage 3 UDP relay offer for mismatched relay port"
         );
         send_holepunch_signal(
             &sig_tx,

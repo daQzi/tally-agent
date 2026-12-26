@@ -3,3 +3,5 @@
 "CFBundleName" = "Tally Agent";
 "NSCameraUsageDescription" = "O Tally usa sua câmera apenas para escanear códigos QR de pareamento exibidos no seu computador.";
 "NSLocalNetworkUsageDescription" = "O Tally usa a rede local apenas para descoberta na LAN e transmissão P2P criptografada ativada por você.";
+"NSMicrophoneUsageDescription" = "O Tally Agent acessa o microfone apenas quando você pressiona para falar ou ditar texto para o computador conectado.";
+"NSSpeechRecognitionUsageDescription" = "O Tally Agent usa o reconhecimento de fala apenas quando você dita respostas ou texto para suas sessões remotas.";

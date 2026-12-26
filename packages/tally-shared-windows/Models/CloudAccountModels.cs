@@ -38,7 +38,9 @@ public sealed record EntitlementFeatures(
     [property: JsonPropertyName("pro_relay")] bool ProRelay = false,
     [property: JsonPropertyName("account_device_sync")] bool AccountDeviceSync = true,
     [property: JsonPropertyName("cloud_blind_push")] bool CloudBlindPush = true,
-    [property: JsonPropertyName("mobile_teleprompter")] bool MobileTeleprompter = true);
+    [property: JsonPropertyName("mobile_teleprompter")] bool MobileTeleprompter = true,
+    [property: JsonPropertyName("high_fps")] bool HighFps = true,
+    [property: JsonPropertyName("high_fps_limited_free")] bool HighFpsLimitedFree = false);
 
 public sealed record EntitlementLimits(
     [property: JsonPropertyName("max_synced_hosts")] int MaxSyncedHosts = 1,

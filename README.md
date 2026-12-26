@@ -2,7 +2,7 @@
 
 # Tally Agent
 
-**Important windows, lit up when they need you · Your desktop, right in your pocket.**
+**Your coding agent pings. Your phone takes over.**
 
 Coding assistant notifications and remote control for macOS, Windows, iOS and Android. For transcription and live Q&A, see [Tally Meeting](https://github.com/daQzi/tally-meeting).
 
@@ -17,7 +17,7 @@ Coding assistant notifications and remote control for macOS, Windows, iOS and An
 
 </div>
 
-![Tally Overview — Important windows, lit up when they need you](assets/showcase/en/01-hero.jpg)
+![Tally Agent Overview — Your coding agent pings. Your phone takes over.](assets/showcase/en/01-hero.jpg)
 
 ---
 

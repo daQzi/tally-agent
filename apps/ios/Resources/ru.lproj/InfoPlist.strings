@@ -3,3 +3,5 @@
 "CFBundleName" = "Tally Agent";
 "NSCameraUsageDescription" = "Tally использует камеру только для сканирования QR-кодов сопряжения, показанных на вашем компьютере.";
 "NSLocalNetworkUsageDescription" = "Tally использует локальную сеть только для обнаружения устройств в LAN и шифрованного P2P-потока, запущенного вами.";
+"NSMicrophoneUsageDescription" = "Tally Agent использует микрофон только при голосовом ответе или диктовке текста на подключённый компьютер.";
+"NSSpeechRecognitionUsageDescription" = "Tally Agent использует распознавание речи только при диктовке ответов или текста в удалённую сессию.";

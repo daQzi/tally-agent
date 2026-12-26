@@ -82,12 +82,14 @@ struct FluidUpdatePolicyTests {
         #expect(decoded.ignoredUpdateVersion == nil)
     }
 
-    @Test("Legacy state keeps old capsule behavior while fresh installs get the compact silent defaults")
+    @Test("Legacy and fresh installs both get the quiet mini capsule defaults without forced wakeups")
     func capsuleRedesignDefaultsAndMigration() throws {
         let legacy = try JSONDecoder().decode(PersistedAppState.self, from: Data("{}".utf8))
-        #expect(legacy.studioCapsuleSizePreset == .compact)
-        #expect(legacy.studioCapsuleAllowFreeFloat == false)
-        #expect(legacy.studioWakeOnAlertWhenHidden == true)
+        #expect(legacy.studioCapsuleSizePreset == .mini)
+        #expect(legacy.studioCapsuleAllowFreeFloat == true)
+        #expect(legacy.studioWakeOnAlertWhenHidden == false)
+        #expect(legacy.studioCapsuleAlertPeekSeconds == 3)
+        #expect(legacy.autoDismissAlertsOnFocus == true)
         #expect(legacy.dockPresenceMode == .alwaysInDock)
         #expect(legacy.openHomeOnLaunch == true)
         #expect(legacy.hasCompletedInitialAgentSetup == true)
@@ -97,6 +99,9 @@ struct FluidUpdatePolicyTests {
         #expect(fresh.studioCapsuleSizePreset == .mini)
         #expect(fresh.studioCapsuleAllowFreeFloat == true)
         #expect(fresh.studioWakeOnAlertWhenHidden == false)
+        #expect(fresh.studioCapsuleAlertPeekSeconds == 3)
+        #expect(fresh.autoDismissAlertsOnFocus == true)
+        #expect(fresh.playLaunchIntroAnimation == false)
         #expect(fresh.dockPresenceMode == .dockWhenWindowOpen)
         #expect(fresh.openHomeOnLaunch == false)
         #expect(fresh.hasCompletedInitialAgentSetup == false)

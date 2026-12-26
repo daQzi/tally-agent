@@ -2,8 +2,8 @@
 "CFBundleDisplayName" = "Tally Agent";
 "CFBundleName" = "Tally Agent";
 "NSScreenCaptureUsageDescription" = "Tally uses Screen Recording to preview the windows or displays you choose, detect changes and show them on your connected devices.";
-"NSMicrophoneUsageDescription" = "Tally only accesses your microphone when you explicitly enable dual-track Smart Listen to transcribe your voice and cancel speaker bleed.";
-"NSSpeechRecognitionUsageDescription" = "Tally uses Speech Recognition only while Smart Listen is active to transcribe pinned window audio locally for your notes.";
+"NSMicrophoneUsageDescription" = "Tally Agent accesses your microphone only when you press to speak a voice reply or dictate text into a connected computer.";
+"NSSpeechRecognitionUsageDescription" = "Tally Agent uses Speech Recognition only when you dictate voice replies or text input for your coding agents and remote sessions.";
 "NSCalendarsUsageDescription" = "Tally reads your local calendar meeting titles, times, and attendees read-only to offer one-click pre-meeting listening and context briefs without modifying or uploading events.";
 "NSCalendarsFullAccessUsageDescription" = "Tally reads your local calendar meeting titles, times, and attendees read-only to offer one-click pre-meeting listening and context briefs without modifying or uploading events.";
 "NSLocalNetworkUsageDescription" = "Tally uses the local network only for LAN discovery and encrypted peer-to-peer remote streaming enabled by you.";

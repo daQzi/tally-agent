@@ -18,6 +18,9 @@ namespace DingPin.Windows.Services;
 public sealed class HostAppLibraryCatalog
 {
     private const uint WmClose = 0x0010;
+    private const uint WmKeyDown = 0x0100;
+    private const uint WmKeyUp = 0x0101;
+    private const int VkEscape = 0x1B;
     private const int SwShow = 5;
     private const int SwRestore = 9;
     private const int GwOwner = 4;
@@ -60,6 +63,9 @@ public sealed class HostAppLibraryCatalog
 
     [DllImport("user32.dll")]
     private static extern int GetWindowTextLength(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
@@ -333,6 +339,27 @@ public sealed class HostAppLibraryCatalog
                 var image = TryQueryProcessImagePath(pid);
                 if (string.IsNullOrEmpty(image) || !Path.GetFileName(image).Equals(cleanBundle, StringComparison.OrdinalIgnoreCase)) return false;
                 if (GetWindowThreadProcessId(closeHwnd, out var owner) == 0 || owner != pid) return false;
+                // WeChat preview close safety (OpenUU 5ac2f587): dismiss image/video preview windows with Esc first
+                // so closing a preview never terminates WeChat's main chat process.
+                var lowerExe = cleanBundle.ToLowerInvariant();
+                if (lowerExe is "wechat.exe" or "weixin.exe")
+                {
+                    var clsBuf = new StringBuilder(128);
+                    _ = GetClassName(closeHwnd, clsBuf, clsBuf.Capacity);
+                    var cls = clsBuf.ToString();
+                    if (cls.Contains("ImagePreview", StringComparison.OrdinalIgnoreCase) ||
+                        cls.Contains("VideoPreview", StringComparison.OrdinalIgnoreCase) ||
+                        cls.Contains("Preview", StringComparison.OrdinalIgnoreCase))
+                    {
+                        PostMessage(closeHwnd, WmKeyDown, (IntPtr)VkEscape, IntPtr.Zero);
+                        PostMessage(closeHwnd, WmKeyUp, (IntPtr)VkEscape, IntPtr.Zero);
+                        await Task.Delay(160).ConfigureAwait(false);
+                        if (!IsWindow(closeHwnd) || !IsWindowVisible(closeHwnd))
+                        {
+                            return true;
+                        }
+                    }
+                }
                 return PostMessage(closeHwnd, WmClose, IntPtr.Zero, IntPtr.Zero);
 
             case 3: // QUIT_APP

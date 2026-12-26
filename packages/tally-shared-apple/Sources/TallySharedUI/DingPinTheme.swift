@@ -148,32 +148,33 @@ public struct PrismPalette: Sendable {
         cloudSlate(isDark: isDark)
     }
 
-    /// Unified Porcelain Deck palette (warm ceramic paper light / deep espresso dark, single terracotta signal).
+    /// Unified Flight Deck palette driven from shared BrushedReelTokens (DESIGN.md).
     static func cloudSlate(isDark: Bool) -> PrismPalette {
         let p = isDark ? BrushedReelTokens.dark : BrushedReelTokens.light
-        let bg = p.plateTop                                   // #F7F5F0 / #161513
-        let sidebar = isDark ? Color(red: 0.106, green: 0.100, blue: 0.094) : Color(red: 0.949, green: 0.941, blue: 0.922) // warm recessed rail
+        let bg = p.plateTop                                   // #F5F5F7 / #1C1C1E
+        let sidebar = isDark ? p.stageBg : Color(red: 0.945, green: 0.945, blue: 0.955)
         let topbar = p.plateTop
-        let surface = p.surface                               // #FFFFFF / #211F1C
-        let recessed = p.well                                 // #EFEDE8 / #2E2C29
-        let border = p.engraveDark                            // #DAD7D0 / #3A3733
-        let ink = p.ink                                       // #111111 / #F4F2ED
-        let muted = p.secondary                               // #6E6C67 / #9D9992
-        let primaryFill = p.ink                               // #111111 / #F4F2ED
-        let primaryInk = isDark ? p.plateTop : Color.white    // #161513 / #FFFFFF
-        let selection = p.well                                // #EFEDE8 / #2E2C29
-        let pale = p.bubble                                   // #ECEAE5 / #2B2926
-        let sage = p.chipSageInk                              // #3F5A38 / #BFD3B5
-        let terracotta = p.signal                             // #D9714E
-        let butterInk = p.chipButterInk                       // #7A5A12 / #F1D58A
+        let surface = p.surface                               // #FFFFFF / #2A2A2E
+        let recessed = p.well                                 // #ECECF0 / #3A3A3F
+        let border = p.engraveDark                            // #E6E6EA / #3A3A3F hairline
+        let ink = p.ink                                       // #111114 / #FFFFFF
+        let muted = p.secondary                               // #6B6B73 / #B5B4C2
+        let primaryFill = isDark ? Color.white : p.ink        // #111114 (light) / #FFFFFF (dark)
+        let primaryInk = isDark ? Color(red: 0.067, green: 0.067, blue: 0.078) : Color.white
+        let selection = isDark ? p.selectedViolet.opacity(0.18) : p.selectedViolet.opacity(0.12)
+        let pale = p.well
+        let okGreen = p.stateOk                               // #1DB954
+        let alertRed = p.stateAlert                           // #E5383B
+        let selectedViolet = p.selectedViolet                 // #8E7CF8
+        let accentSoft = selectedViolet.opacity(isDark ? 0.22 : 0.14)
         return PrismPalette(
-            accentStart: primaryFill,
-            accentMid: primaryFill,
-            accentEnd: primaryFill,
-            accentInk: primaryInk,
-            glow: Color.black.opacity(isDark ? 0.25 : 0.06),
-            softFill: selection,
-            nsAccent: NSColor(calibratedRed: 0.851, green: 0.443, blue: 0.306, alpha: 1.0),
+            accentStart: selectedViolet,
+            accentMid: selectedViolet,
+            accentEnd: selectedViolet,
+            accentInk: Color.white,
+            glow: Color.black.opacity(isDark ? 0.32 : 0.10),
+            softFill: accentSoft,
+            nsAccent: NSColor(calibratedRed: 0.557, green: 0.486, blue: 0.973, alpha: 1.0),
             homeBackground: bg,
             homeSidebar: sidebar,
             homeTopbar: topbar,
@@ -183,39 +184,39 @@ public struct PrismPalette: Sendable {
             homeMuted: muted,
             homeAccent: primaryFill,
             homeAccentInk: primaryInk,
-            homeSwitchAccent: terracotta,
+            homeSwitchAccent: okGreen,
             homeSoftSelection: selection,
             homeCTAGradientStart: primaryFill,
             homeCTAGradientEnd: primaryFill,
             homeSoftPillTint: pale,
-            floatingGlassFill: p.strip.opacity(0.94),
-            floatingCardFill: p.stripRaised.opacity(0.92),
-            floatingBorder: Color.white.opacity(0.14),
-            floatingChipOnFill: Color.white.opacity(0.14),
-            floatingChipOnBorder: Color.white.opacity(0.24),
-            alertVermilion: terracotta,
-            darkSurfaceHighlight: p.readout,
-            capsuleBackground: p.strip,
-            capsuleInk: p.readout,
-            capsuleMuted: p.readoutDim,
-            capsuleBorder: Color.white.opacity(0.14),
+            floatingGlassFill: p.stageBg.opacity(0.96),
+            floatingCardFill: p.stagePanel.opacity(0.96),
+            floatingBorder: p.stageHairline,
+            floatingChipOnFill: selectedViolet.opacity(0.20),
+            floatingChipOnBorder: selectedViolet.opacity(0.60),
+            alertVermilion: alertRed,
+            darkSurfaceHighlight: Color.white,
+            capsuleBackground: p.stageBg,
+            capsuleInk: Color.white,
+            capsuleMuted: Color(red: 0.710, green: 0.706, blue: 0.761),
+            capsuleBorder: p.stageHairline,
             recessedBackground: recessed,
-            liveVermilion: terracotta,
-            liveEmerald: sage,
-            updateAmber: butterInk,
+            liveVermilion: alertRed,
+            liveEmerald: okGreen,
+            updateAmber: p.chipButterInk,
             updateAmberSoft: p.chipButter,
             isDark: isDark,
-            prismBlue: ink,
-            prismBlueSoft: selection,
-            homeCapsuleTint: surface.opacity(0.94),
+            prismBlue: p.stateInfo,
+            prismBlueSoft: p.stateInfo.opacity(isDark ? 0.20 : 0.12),
+            homeCapsuleTint: surface,
             homeCapsuleFallback: surface,
             homeCapsuleInk: ink,
             homeCapsuleMuted: muted,
             homeCapsuleBorder: border,
-            homeCapsuleActiveFill: selection,
-            homeCapsuleActiveBorder: border,
+            homeCapsuleActiveFill: p.well,
+            homeCapsuleActiveBorder: selectedViolet.opacity(0.35),
             homeCapsuleControlFill: pale,
-            homeCapsuleDivider: p.hairlineSoft
+            homeCapsuleDivider: border
         )
     }
 
@@ -627,33 +628,33 @@ private struct DingPinStyledButtonBody: View {
     let palette: PrismPalette
 
     var body: some View {
-        let shape = Capsule()
+        let shape = RoundedRectangle(cornerRadius: size.cornerRadius, style: .continuous)
         let activeHover = isHovered && isEnabled
         let activePress = configuration.isPressed && isEnabled
 
         configuration.label
-            .font(.system(size: size.fontSize, weight: .medium))
+            .font(.system(size: size.fontSize, weight: role == .primary ? .semibold : .medium))
             .lineLimit(1)
             .foregroundStyle(foregroundColor(hovered: activeHover))
-            .padding(.horizontal, size.horizontalPadding + 2)
+            .padding(.horizontal, size.horizontalPadding)
             .padding(.vertical, size.verticalPadding)
-            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: size.minHeight)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: max(size.minHeight, size == .regular ? 32 : 28))
             .background {
                 backgroundFill(shape: shape, hovered: activeHover)
             }
             .overlay {
-                shape
-                    .strokeBorder(borderColor(hovered: activeHover), lineWidth: 0.6)
+                if role != .primary {
+                    shape.strokeBorder(borderColor(hovered: activeHover), lineWidth: 0.75)
+                }
             }
-            .clipShape(shape)
+            .scaleEffect(activePress ? 0.97 : 1.0)
             .contentShape(shape)
-            .scaleEffect(activePress && !reduceMotion && !ThemeManager.shouldReduceMotion ? 0.98 : 1.0)
-            .opacity(isEnabled ? (activePress ? 0.88 : 1.0) : 0.42)
+            .opacity(isEnabled ? 1.0 : 0.45)
             .onHover { hovering in
                 isHovered = hovering
             }
-            .animation(reduceMotion || ThemeManager.shouldReduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
-            .animation(reduceMotion || ThemeManager.shouldReduceMotion ? nil : ThemeManager.snappySpring, value: configuration.isPressed)
+            .animation(reduceMotion || ThemeManager.shouldReduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.68), value: configuration.isPressed)
+            .animation(reduceMotion || ThemeManager.shouldReduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
     }
 
     private func foregroundColor(hovered: Bool) -> Color {
@@ -665,25 +666,21 @@ private struct DingPinStyledButtonBody: View {
         case .subtle:
             return hovered ? palette.homeInk : palette.homeMuted
         case .destructive:
-            return palette.alertVermilion
+            return Color.white
         }
     }
 
     @ViewBuilder
-    private func backgroundFill(shape: Capsule, hovered: Bool) -> some View {
+    private func backgroundFill(shape: RoundedRectangle, hovered: Bool) -> some View {
         switch role {
         case .primary:
-            shape
-                .fill(palette.homeAccent)
-                .overlay(
-                    shape.fill(Color.white.opacity(hovered ? 0.08 : 0))
-                )
+            shape.fill(hovered ? palette.homeAccent.opacity(0.90) : palette.homeAccent)
         case .secondary:
-            shape.fill(hovered ? palette.homeSoftSelection : palette.homeSurface)
+            shape.fill(hovered ? palette.recessedBackground : palette.homeSurface)
         case .subtle:
-            shape.fill(hovered ? palette.homeSoftSelection : Color.clear)
+            shape.fill(hovered ? palette.recessedBackground.opacity(0.75) : Color.clear)
         case .destructive:
-            shape.fill(palette.alertVermilion.opacity(hovered ? 0.14 : 0.08))
+            shape.fill(hovered ? palette.alertVermilion.opacity(0.90) : palette.alertVermilion)
         }
     }
 
@@ -692,21 +689,10 @@ private struct DingPinStyledButtonBody: View {
         case .primary:
             return Color.clear
         case .secondary:
-            return hovered ? palette.homeInk.opacity(0.28) : palette.homeBorder
+            return hovered ? palette.homeBorder.opacity(1.0) : palette.homeBorder
         case .subtle:
-            return hovered ? palette.homeBorder : palette.homeBorder.opacity(0.75)
+            return hovered ? palette.homeBorder : Color.clear
         case .destructive:
-            return palette.alertVermilion.opacity(hovered ? 0.42 : 0.24)
-        }
-    }
-
-    private func shadowColor(hovered: Bool) -> Color {
-        switch role {
-        case .primary:
-            return Color.black.opacity(hovered ? 0.14 : 0.08)
-        case .secondary:
-            return Color.black.opacity(0.03)
-        case .subtle, .destructive:
             return Color.clear
         }
     }

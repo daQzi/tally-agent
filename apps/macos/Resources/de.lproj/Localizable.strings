@@ -122,8 +122,8 @@
 "power.benchmark.copy" = "Energie-Benchmark kopieren";
 "app.name" = "Tally Agent";
 "app.promise" = "Behalte es im Blick. Gib mir Bescheid. Notiere das Wichtigste.";
-"app.story" = "Das rote Tally-Licht zeigt, welche Studiokamera auf Sendung ist. Auf dem Desktop zeigt Tally, welches Fenster dich braucht.";
-"app.tagline" = "Wichtige Fenster im Blick. Signal nur bei Bedarf.";
+"app.story" = "Im Studio zeigt das rote Tally-Licht Einsatzbereitschaft. Brauchen Claude Code, Codex oder Cursor dich, meldet Tally sich sofort – und du übernimmst direkt vom Handy.";
+"app.tagline" = "Dein Coding-Agent ruft. Dein Handy übernimmt.";
 "bot.finish" = "Beenden";
 "bot.home" = "Arbeitsbereich";
 "bot.library" = "Vorlagen";

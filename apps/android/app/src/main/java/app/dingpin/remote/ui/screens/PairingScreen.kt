@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.LaptopMac
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -104,6 +105,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dingpin.remote.core.cloud.CloudDeviceItem
+import app.dingpin.remote.ui.components.FlightDeckOnlineSummaryPill
+import app.dingpin.remote.ui.components.FlightDeckQuotaPill
 import app.dingpin.remote.ui.theme.BrushedReelTokens
 import app.dingpin.remote.ui.theme.DingPinColors
 import app.dingpin.remote.ui.theme.LocalDingPinColors
@@ -123,6 +126,13 @@ import ren.onekb.openuu.ConnectionStageState
 import ren.onekb.openuu.DeviceBookEntry
 import ren.onekb.openuu.DiscoveredPeer
 import ren.onekb.openuu.OpenUUViewModel
+import app.dingpin.remote.ui.components.FlightDeckLiveDot
+import app.dingpin.remote.ui.components.FlightDeckPrimaryButton
+import app.dingpin.remote.ui.components.FlightDeckSecondaryButton
+import app.dingpin.remote.ui.components.FlightDeckStageSurface
+import app.dingpin.remote.ui.components.FlightDeckStatePill
+import app.dingpin.remote.ui.components.FlightDeckStateTone
+import app.dingpin.remote.ui.components.ProUpgradePaywallSheet
 import ren.onekb.openuu.RelayProPromptState
 import ren.onekb.openuu.tr
 
@@ -161,6 +171,7 @@ fun PairingScreen(viewModel: OpenUUViewModel) {
     var tailscaleInput by rememberSaveable { mutableStateOf("") }
     var showPin by rememberSaveable { mutableStateOf(false) }
     var showAddDeviceSheet by rememberSaveable { mutableStateOf(false) }
+    var showPaywallSheet by rememberSaveable { mutableStateOf(false) }
     var editingDeviceId by rememberSaveable { mutableStateOf<String?>(null) }
     var isPullRefreshing by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
@@ -244,6 +255,21 @@ fun PairingScreen(viewModel: OpenUUViewModel) {
             onRemove = { viewModel.deleteDeviceBookEntry(editingDevice.id) },
             onDismiss = { editingDeviceId = null }
         )
+    }
+
+    if (showPaywallSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showPaywallSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.canvas,
+            contentColor = colors.ink,
+            dragHandle = null
+        ) {
+            ProUpgradePaywallSheet(
+                viewModel = viewModel,
+                onDismiss = { showPaywallSheet = false }
+            )
+        }
     }
 
     if (showAddDeviceSheet && !phase.isConnected) {
@@ -434,19 +460,13 @@ fun PairingScreen(viewModel: OpenUUViewModel) {
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.canvas)
-            .brushedReel(colors.isDark)
-            .statusBarsPadding()
-    ) {
+    FlightDeckStageSurface(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = activeTab,
             transitionSpec = { fadeIn(tween(280)) togetherWith fadeOut(tween(180)) },
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxSize()
+                .statusBarsPadding(),
             label = "Devices tab"
         ) { tab ->
             if (tab == LobbyBottomTab.DEVICES) {
@@ -482,24 +502,53 @@ fun PairingScreen(viewModel: OpenUUViewModel) {
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
-                                .padding(bottom = 24.dp),
+                                .padding(bottom = 112.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            val quotaBadgeText = if (cloudUi.isCloudEnabled && cloudUi.isLoggedIn) {
+                            val quotaCountText = if (cloudUi.isCloudEnabled && cloudUi.isLoggedIn) {
                                 val boundCount = cloudUi.syncedDevices.count { it.deviceRole.equals("host", ignoreCase = true) }
-                                "${tr("hosts.quota_badge", boundCount.toString(), cloudUi.effectiveMaxBoundHosts.toString())} · ${cloudUi.entitlement.badgeLabel}"
+                                tr("hosts.quota_badge", boundCount.toString(), cloudUi.effectiveMaxBoundHosts.toString())
                             } else {
                                 null
                             }
-                            SectionHeaderBar(
-                                title = tr("lobby.recent_devices"),
-                                badgeText = quotaBadgeText,
-                                metal = metal,
-                                isDark = colors.isDark,
-                                canRefresh = !isConnecting,
-                                refreshing = isRefreshingDevices && deviceBook.isNotEmpty(),
-                                onRefresh = viewModel::refreshDevices
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = BrushedReelTokens.pageMargin.dp)
+                                    .padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (!quotaCountText.isNullOrBlank()) {
+                                    FlightDeckQuotaPill(
+                                        quotaText = quotaCountText,
+                                        planLabel = cloudUi.entitlement.badgeLabel,
+                                        isPro = cloudUi.isPro,
+                                        onClick = { showPaywallSheet = true }
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
+                                IconButton(
+                                    onClick = viewModel::refreshDevices,
+                                    enabled = !isConnecting,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    if (isRefreshingDevices && deviceBook.isNotEmpty()) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.muted
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = tr("btn.refresh"),
+                                            tint = if (!isConnecting) colors.muted else colors.muted.copy(alpha = 0.4f),
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
+                            }
 
                             val progressSnapshot = connectionProgress
                             if (progressSnapshot != null && (isConnecting || relayProPrompt != null)) {
@@ -520,7 +569,7 @@ fun PairingScreen(viewModel: OpenUUViewModel) {
                                     metal = metal,
                                     onUpgradePro = {
                                         viewModel.dismissRelayProPrompt()
-                                        activeTab = LobbyBottomTab.SETTINGS
+                                        showPaywallSheet = true
                                     },
                                     onSwitchTailscale = {
                                         val targetDevice = deviceBook.firstOrNull { it.id == proPrompt.deviceId }
@@ -640,19 +689,20 @@ fun PairingScreen(viewModel: OpenUUViewModel) {
         DingPinBottomNavBar(
             items = listOf(
                 DingPinNavTabItem(
-                    label = tr("lobby.recent_devices"),
+                    label = tr("mobile.tab.devices"),
                     icon = Icons.Rounded.DesktopMac,
                     selected = activeTab == LobbyBottomTab.DEVICES,
                     onClick = { activeTab = LobbyBottomTab.DEVICES }
                 ),
                 DingPinNavTabItem(
-                    label = tr("wb.tab_settings"),
-                    icon = Icons.Rounded.Settings,
+                    label = tr("mobile.tab.mine"),
+                    icon = Icons.Rounded.Person,
                     selected = activeTab == LobbyBottomTab.SETTINGS,
                     onClick = { if (!isConnecting) activeTab = LobbyBottomTab.SETTINGS }
                 )
             ),
-            colors = colors
+            colors = colors,
+            modifier = Modifier.align(Alignment.BottomCenter)
         )
     }
 }
@@ -668,85 +718,55 @@ private fun LobbyReadoutHeader(
     onAddDevice: () -> Unit
 ) {
     val addDesc = tr("lobby.add_device")
-    Column(
+    val litOnline = deviceCount > 0 && onlineCount > 0
+    val statusChip = when {
+        deviceCount == 0 -> null
+        isCheckingInitialStatus -> tr("lobby.checking_status")
+        else -> tr("lobby.online_summary", onlineCount.toString(), deviceCount.toString())
+    }
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.canvas)
-            .padding(horizontal = BrushedReelTokens.pageMargin.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .height(52.dp)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = tr("app.name"),
-                    color = colors.ink,
-                    fontSize = 30.sp,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Normal,
-                    letterSpacing = (-0.5).sp
-                )
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(metal.signal)
-                )
-            }
-            Surface(
-                onClick = onAddDevice,
-                enabled = canAdd,
-                color = colors.surface,
-                shape = CircleShape,
-                border = BorderStroke(0.8.dp, colors.border),
-                modifier = Modifier
-                    .size(44.dp)
-                    .semantics { contentDescription = addDesc }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        tint = if (canAdd) colors.ink else colors.muted,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
+        PrismBrandMark(size = 24.dp)
+        Text(
+            text = tr("app.name"),
+            color = colors.ink,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.4).sp,
+            maxLines = 1
+        )
+        if (!statusChip.isNullOrBlank()) {
+            FlightDeckOnlineSummaryPill(
+                text = statusChip,
+                online = litOnline
+            )
         }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Spacer(Modifier.weight(1f))
+        Surface(
+            onClick = onAddDevice,
+            enabled = canAdd,
+            color = colors.surface,
+            shape = CircleShape,
+            border = BorderStroke(0.6.dp, colors.border),
+            modifier = Modifier
+                .size(36.dp)
+                .semantics { contentDescription = addDesc }
         ) {
-            val litOnline = deviceCount > 0 && onlineCount > 0
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(if (litOnline) colors.emerald else colors.muted.copy(alpha = 0.4f))
-            )
-
-            val readoutText = when {
-                deviceCount == 0 -> tr("app.tagline")
-                isCheckingInitialStatus -> tr("lobby.checking_status")
-                else -> tr("lobby.online_summary", onlineCount.toString(), deviceCount.toString())
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    tint = if (canAdd) colors.ink else colors.tertiary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
-            Text(
-                text = readoutText,
-                color = if (litOnline) colors.ink else colors.muted,
-                fontSize = 13.sp,
-                fontWeight = if (litOnline) FontWeight.Medium else FontWeight.Normal,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }
@@ -913,20 +933,19 @@ private fun DeviceDeckCard(
     val deviceIcon = if (isLaptopName(name)) Icons.Rounded.LaptopMac else Icons.Rounded.DesktopMac
 
     Surface(
-        onClick = { if (connecting) onCancel() else if (canConnect) onConnect() },
-        enabled = connecting || canConnect,
-        interactionSource = interactions,
-        color = cardColors.surface.copy(alpha = cardAlpha),
-        shape = RoundedCornerShape(BrushedReelTokens.cardRadius.dp),
-        border = BorderStroke(0.8.dp, cardColors.border),
+        color = if (isDark) cardColors.stagePanel else cardColors.surface,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(0.5.dp, if (isDark) cardColors.stageHairline else cardColors.border),
+        shadowElevation = if (isDark) 0.dp else 4.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = BrushedReelTokens.pageMargin.dp)
+            .padding(horizontal = 16.dp)
             .bringIntoViewRequester(requester)
-            .graphicsLayer {
-                scaleX = if (pressed) BrushedReelTokens.pressScale else 1f
-                scaleY = scaleX
-            }
+            .clickable(
+                interactionSource = interactions,
+                indication = null,
+                enabled = connecting || canConnect
+            ) { if (connecting) onCancel() else if (canConnect) onConnect() }
     ) {
         Column(
             modifier = Modifier
@@ -1042,23 +1061,7 @@ private fun DeviceDeckCard(
                             )
                         }
                         online -> {
-                            Box(
-                                modifier = Modifier.size(14.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .clip(CircleShape)
-                                        .background(metal.ink.copy(alpha = 0.16f))
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(metal.ink)
-                                )
-                            }
+                            FlightDeckLiveDot(color = cardColors.stateOk, active = true, size = 7.dp)
                             Text(
                                 text = status,
                                 color = metal.ink,
@@ -1132,29 +1135,29 @@ private fun MachinedConnectKey(
     isDark: Boolean,
     metal: BrushedReelTokens.Palette
 ) {
-    val shape = CircleShape
+    val cardColors = LocalDingPinColors.current
     val containerColor = when {
-        connecting -> metal.ink.copy(alpha = 0.08f)
-        frozenOverQuota -> metal.ink.copy(alpha = 0.12f)
-        online -> if (isDark) metal.ink else metal.strip
-        else -> metal.ink.copy(alpha = 0.07f)
+        connecting -> cardColors.recessed
+        frozenOverQuota -> cardColors.stateCaution
+        online -> cardColors.ctaStart
+        else -> cardColors.recessed
     }
     val textColor = when {
-        connecting -> metal.ink
-        frozenOverQuota -> metal.ink
-        online -> if (isDark) metal.strip else metal.readout
-        else -> metal.label
+        connecting -> cardColors.ink
+        frozenOverQuota -> Color(0xFF111114)
+        online -> cardColors.ctaInk
+        else -> cardColors.muted
     }
-    val border = if (!online || connecting || frozenOverQuota) BorderStroke(0.9.dp, metal.engraveDark) else null
 
-    Surface(
-        color = containerColor,
-        shape = shape,
-        border = border,
-        modifier = Modifier.heightIn(min = 38.dp)
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(containerColor)
+            .heightIn(min = 34.dp)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -1166,7 +1169,7 @@ private fun MachinedConnectKey(
                 },
                 color = textColor,
                 fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1
             )
             if (online && !connecting && !frozenOverQuota) {
@@ -1347,11 +1350,11 @@ private fun RelayRequiresProCard(
 ) {
     Surface(
         color = colors.surface,
-        shape = RoundedCornerShape(BrushedReelTokens.cardRadius.dp),
-        border = BorderStroke(0.9.dp, colors.amber.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(0.75.dp, colors.stateCaution.copy(alpha = 0.55f)),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = BrushedReelTokens.pageMargin.dp)
+            .padding(horizontal = 16.dp)
     ) {
         Column(
             modifier = Modifier
@@ -1363,11 +1366,11 @@ private fun RelayRequiresProCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Rounded.Bolt, contentDescription = null, tint = colors.amber, modifier = Modifier.size(18.dp))
+                FlightDeckStatePill(text = "PRO 中继", tone = FlightDeckStateTone.CAUTION)
                 Text(
                     text = tr("conn.relay_requires_pro_title"),
                     color = colors.ink,
-                    fontSize = 14.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
                 )
@@ -1379,8 +1382,9 @@ private fun RelayRequiresProCard(
             if (prompt.localNat.isNotBlank() || prompt.remoteNat.isNotBlank()) {
                 Text(
                     text = "${natTypeLabel(prompt.localNat)} ↔ ${natTypeLabel(prompt.remoteNat)}",
-                    color = colors.amber,
-                    fontSize = 12.sp,
+                    color = colors.tertiary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium
                 )
             }
@@ -1396,35 +1400,21 @@ private fun RelayRequiresProCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
+                FlightDeckPrimaryButton(
+                    text = tr("conn.upgrade_pro_relay"),
+                    containerColor = colors.ctaStart,
+                    contentColor = colors.ctaInk,
+                    minHeight = 40.dp,
                     onClick = onUpgradePro,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (colors.isDark) metal.ink else metal.strip,
-                        contentColor = if (colors.isDark) metal.strip else metal.readout
-                    ),
-                    modifier = Modifier.weight(1f).heightIn(min = 42.dp)
-                ) {
-                    Text(tr("conn.upgrade_pro_relay"), fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Surface(
+                    modifier = Modifier.weight(1f)
+                )
+                FlightDeckSecondaryButton(
+                    text = tr("conn.switch_tailscale"),
+                    tintColor = colors.ink,
+                    minHeight = 40.dp,
                     onClick = onSwitchTailscale,
-                    color = colors.recessed,
-                    shape = CircleShape,
-                    border = BorderStroke(0.8.dp, colors.border),
-                    modifier = Modifier.weight(1f).heightIn(min = 42.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp)) {
-                        Text(
-                            text = tr("conn.switch_tailscale"),
-                            color = colors.ink,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }

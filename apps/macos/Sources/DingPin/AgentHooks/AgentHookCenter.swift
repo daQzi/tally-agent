@@ -14,12 +14,15 @@ import Foundation
     var syncedBinaryPath: String = AgentHookInstaller.defaultHookBinaryURL().path
     var statusMessage: String = ""
 
-    @ObservationIgnored private var unpinnedWindowTargets: [UUID: (pid: Int32, ancestorPIDs: [Int32], windowID: UInt32?, cwd: String, projectName: String, agent: AgentKind)] = [:]
+    @ObservationIgnored private var unpinnedWindowTargets: [UUID: (pid: Int32, ancestorPIDs: [Int32], windowID: UInt32?, cwd: String, projectName: String, agent: AgentKind, sessionID: String, envContext: [String: String]?)] = [:]
     @ObservationIgnored private var recentHookByPin: [UUID: Date] = [:]
     @ObservationIgnored private var lastHookActivityByPin: [UUID: Date] = [:]
     @ObservationIgnored private var lastHookActivityByAgent: [AgentKind: Date] = [:]
     @ObservationIgnored private var lastUnpinnedCooldown: [String: Date] = [:]
     @ObservationIgnored private var staleSweepTask: Task<Void, Never>?
+    @ObservationIgnored private var workspaceActivationObserver: NSObjectProtocol?
+    @ObservationIgnored private var focusDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var focusPollTask: Task<Void, Never>?
 
     var codexStatus = ""
     private var checkingCodex = false
@@ -31,6 +34,7 @@ import Foundation
                 self?.handleRawPayload(payload)
             }
         }
+        startFocusMonitoring()
         staleSweepTask?.cancel()
         staleSweepTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -258,7 +262,7 @@ import Foundation
                   let hooks = entry["hooks"] as? [[String: Any]] else {
                 return ("manual", nil)
             }
-            let events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Stop", "Interrupt"]
+            let events = AgentHookInstaller.expectedEventNames(for: .codex)
             var pendingPairs: [[Any]] = []
             var updates: [String: [String: String]] = [:]
             for name in events {
@@ -324,9 +328,145 @@ import Foundation
     }
 
     func stop() {
+        stopFocusMonitoring()
         staleSweepTask?.cancel()
         staleSweepTask = nil
         server.stop()
+    }
+
+    private func startFocusMonitoring() {
+        stopFocusMonitoring()
+        workspaceActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleFocusedWindowAutoDismiss()
+            }
+        }
+        // Lightweight periodic check while unread alerts exist so switching tabs/windows inside
+        // the already-frontmost IDE or terminal also auto-clears matching session alerts.
+        focusPollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(900))
+                guard !Task.isCancelled, let self else { break }
+                guard !self.unpinnedAlerts.isEmpty else { continue }
+                self.reconcileFocusedWindowAutoDismiss()
+            }
+        }
+    }
+
+    private func stopFocusMonitoring() {
+        if let obs = workspaceActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            workspaceActivationObserver = nil
+        }
+        focusDebounceTask?.cancel()
+        focusDebounceTask = nil
+        focusPollTask?.cancel()
+        focusPollTask = nil
+    }
+
+    private func scheduleFocusedWindowAutoDismiss() {
+        focusDebounceTask?.cancel()
+        guard !unpinnedAlerts.isEmpty else { return }
+        focusDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(240))
+            guard !Task.isCancelled, let self else { return }
+            self.reconcileFocusedWindowAutoDismiss()
+        }
+    }
+
+    func reconcileFocusedWindowAutoDismiss() {
+        guard let host,
+              host.persisted.autoDismissAlertsOnFocus,
+              !unpinnedAlerts.isEmpty,
+              !host.isHostScreenLocked,
+              let frontApp = NSWorkspace.shared.frontmostApplication else { return }
+
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let frontPID = frontApp.processIdentifier
+        guard frontPID > 0, frontPID != ownPID else { return }
+
+        let frontBundleID = frontApp.bundleIdentifier ?? ""
+        let frontAppName = frontApp.localizedName ?? ""
+
+        var focusedWindowID: UInt32?
+        var focusedWindowTitle: String?
+        var frontAppWindowCount = 1
+        if AXIsProcessTrusted() {
+            focusedWindowID = AXWindowLookup.focusedWindowID(pid: frontPID)
+            let axWindows = AXWindowLookup.allWindows(pid: frontPID)
+            frontAppWindowCount = max(1, axWindows.count)
+            if let focusedWindowID,
+               let axWin = axWindows.first(where: { AXWindowLookup.windowID(of: $0) == focusedWindowID }) {
+                focusedWindowTitle = AXWindowLookup.title(of: axWin)
+            } else if let firstWin = axWindows.first {
+                focusedWindowTitle = AXWindowLookup.title(of: firstWin)
+            }
+        }
+
+        let unreadCountForFrontPID = unpinnedAlerts.reduce(into: 0) { count, alert in
+            let meta = unpinnedWindowTargets[alert.id]
+            let pid = meta?.pid ?? alert.matchedPID
+            let ancestors = meta?.ancestorPIDs ?? []
+            if pid == frontPID || ancestors.contains(frontPID) {
+                count += 1
+            }
+        }
+
+        var matchedAlertIDs = Set<UUID>()
+        var matchedSessionIDs = Set<String>()
+
+        for alert in unpinnedAlerts {
+            let meta = unpinnedWindowTargets[alert.id]
+            let alertAgent = meta?.agent ?? AgentKind.fromCLIIdentifier(alert.source)
+            let alertPID = meta?.pid ?? alert.matchedPID
+            let alertAncestors = meta?.ancestorPIDs ?? []
+            let alertWindowID = meta?.windowID ?? alert.matchedWindowID
+            let alertProject = meta?.projectName ?? alert.projectName ?? ""
+            let alertCwd = meta?.cwd ?? alert.cwd ?? ""
+            let alertSessionID = meta?.sessionID ?? alert.sessionID
+
+            if AgentFocusMatcher.matchesFocusedWindow(
+                frontPID: frontPID,
+                frontBundleID: frontBundleID,
+                frontAppName: frontAppName,
+                focusedWindowID: focusedWindowID,
+                focusedWindowTitle: focusedWindowTitle,
+                frontAppWindowCount: frontAppWindowCount,
+                alertAgent: alertAgent,
+                alertPID: alertPID,
+                alertAncestorPIDs: alertAncestors,
+                alertWindowID: alertWindowID,
+                alertProjectName: alertProject,
+                alertCwd: alertCwd,
+                unreadCountForSamePID: unreadCountForFrontPID
+            ) {
+                matchedAlertIDs.insert(alert.id)
+                if let alertSessionID, !alertSessionID.isEmpty {
+                    matchedSessionIDs.insert(alertSessionID)
+                }
+            }
+        }
+
+        guard !matchedAlertIDs.isEmpty else { return }
+        markUnpinnedAlertsRead(matchedAlertIDs)
+        for sid in matchedSessionIDs {
+            clearPendingPhaseForSession(sid)
+        }
+        if !matchedSessionIDs.isEmpty {
+            onSessionsChanged?()
+            host.companionController?.pushAgentHooksFeed()
+        }
+    }
+
+    private func clearPendingPhaseForSession(_ sessionID: String) {
+        guard var session = sessions[sessionID],
+              session.phase == .needsAttention || session.phase == .failed else { return }
+        session.phase = .completed
+        sessions[sessionID] = session
     }
 
     func refreshStatuses() {
@@ -406,11 +546,19 @@ import Foundation
 
     func visitUnpinnedAlert(_ event: ObservationEvent) {
         let meta = unpinnedWindowTargets.removeValue(forKey: event.id)
-        unpinnedAlerts.removeAll { $0.id == event.id }
-        if !event.id.uuidString.isEmpty {
-            MacSystemNotificationNotifier.shared.dismissBotAlerts([event.id])
+        let sessionID = meta?.sessionID ?? event.sessionID
+        var idsToClear: Set<UUID> = [event.id]
+        if let sessionID, !sessionID.isEmpty {
+            for alert in unpinnedAlerts where alert.sessionID == sessionID {
+                idsToClear.insert(alert.id)
+            }
         }
-        host?.refreshSpatialHUDs()
+        markUnpinnedAlertsRead(idsToClear)
+        if let sessionID, !sessionID.isEmpty {
+            clearPendingPhaseForSession(sessionID)
+            onSessionsChanged?()
+            host?.companionController?.pushAgentHooksFeed()
+        }
         if let meta {
             activateAgentWindow(
                 agent: meta.agent,
@@ -418,8 +566,13 @@ import Foundation
                 cwd: meta.cwd,
                 matchedPID: meta.pid > 0 ? meta.pid : nil,
                 ancestorPIDs: meta.ancestorPIDs,
-                matchedWindowID: meta.windowID
+                matchedWindowID: meta.windowID,
+                envContext: meta.envContext
             )
+            return
+        }
+        if let sessionID, let session = sessions[sessionID] {
+            activateSessionWindow(session)
             return
         }
         if let fallbackSession = sessions.values
@@ -437,6 +590,71 @@ import Foundation
         }
         MacSystemNotificationNotifier.shared.dismissBotAlerts(ids)
         host?.refreshSpatialHUDs()
+    }
+
+    func markSessionHandled(_ sessionID: String) {
+        let matchingIDs = Set(unpinnedAlerts.filter { alert in
+            if let sid = alert.sessionID, !sid.isEmpty {
+                return sid == sessionID
+            }
+            if let session = sessions[sessionID] {
+                return alert.source == session.agent.displayName
+            }
+            return false
+        }.map(\.id))
+        markUnpinnedAlertsRead(matchingIDs)
+        clearPendingPhaseForSession(sessionID)
+        onSessionsChanged?()
+        host?.companionController?.pushAgentHooksFeed()
+    }
+
+    func markAllAlertsRead() {
+        let allIDs = Set(unpinnedAlerts.map(\.id))
+        markUnpinnedAlertsRead(allIDs)
+        for (sid, session) in sessions where session.phase == .needsAttention || session.phase == .failed {
+            var copy = session
+            copy.phase = .completed
+            sessions[sid] = copy
+        }
+        onSessionsChanged?()
+        host?.companionController?.pushAgentHooksFeed()
+    }
+
+    func dismissSession(_ sessionID: String) {
+        let trimmed = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        clearAlertsForSession(trimmed)
+        sessions.removeValue(forKey: trimmed)
+        lastUnpinnedCooldown = lastUnpinnedCooldown.filter { !$0.key.contains(trimmed) }
+        host?.refreshSpatialHUDs()
+        onSessionsChanged?()
+        host?.companionController?.pushAgentHooksFeed()
+    }
+
+    func clearSessions(keepWorking: Bool = false) {
+        if keepWorking {
+            let removedIDs = Set(sessions.filter { $0.value.phase != .working }.map(\.key))
+            for sid in removedIDs {
+                clearAlertsForSession(sid)
+                sessions.removeValue(forKey: sid)
+                lastUnpinnedCooldown = lastUnpinnedCooldown.filter { !$0.key.contains(sid) }
+            }
+        } else {
+            let allIDs = Set(unpinnedAlerts.map(\.id))
+            markUnpinnedAlertsRead(allIDs)
+            sessions.removeAll()
+            lastUnpinnedCooldown.removeAll()
+        }
+        host?.refreshSpatialHUDs()
+        onSessionsChanged?()
+        host?.companionController?.pushAgentHooksFeed()
+    }
+
+    private func clearAlertsForSession(_ sessionID: String) {
+        let matchingIDs = Set(unpinnedAlerts.filter { $0.sessionID == sessionID }.map(\.id))
+        if !matchingIDs.isEmpty {
+            markUnpinnedAlertsRead(matchingIDs)
+        }
     }
 
     func handleRawPayload(_ raw: AgentHookRawPayload) {
@@ -458,8 +676,44 @@ import Foundation
 
         let resolvedAncestors = expandedAncestorChain(from: event.ancestorPIDs + (event.pid > 0 ? [event.pid] : []))
         let previousSession = sessions[event.sessionID]
-        let resolvedGUIPID = resolveLiveGUIPID(from: resolvedAncestors)
-            ?? previousSession?.matchedPID
+        let runningApps = collectRunningAppCandidates()
+        let resolvedGUIPID = AgentWindowTargetResolver.resolveGUIProcessID(
+            candidatePIDs: resolvedAncestors,
+            runningApps: runningApps
+        ) ?? previousSession?.matchedPID
+        let resolvedBundleID = runningApps.first(where: { $0.pid == resolvedGUIPID })?.bundleID
+            ?? previousSession?.matchedBundleID
+        let resolvedEnvContext = event.envContext ?? previousSession?.envContext
+
+        // Snapshot exact window ID on active events so multi-window IDEs / terminals stay pinned to this session.
+        var resolvedWindowID = previousSession?.matchedWindowID
+        if let frontApp = NSWorkspace.shared.frontmostApplication, AXIsProcessTrusted() {
+            let frontPID = frontApp.processIdentifier
+            let frontMatches = (resolvedGUIPID == frontPID)
+                || resolvedAncestors.contains(frontPID)
+                || AgentWindowTargetResolver.isDirectAgentApp(
+                    bundleID: frontApp.bundleIdentifier ?? "",
+                    appName: frontApp.localizedName ?? "",
+                    agent: event.agent
+                )
+            if frontMatches, let focusedWID = AXWindowLookup.focusedWindowID(pid: frontPID), focusedWID != 0 {
+                resolvedWindowID = focusedWID
+            }
+        }
+        if resolvedWindowID == nil {
+            let liveWindows = collectLiveWindowCandidates(runningApps: runningApps)
+            resolvedWindowID = AgentWindowTargetResolver.resolveTarget(
+                agent: event.agent,
+                projectName: event.projectName,
+                cwd: event.cwd,
+                matchedPID: resolvedGUIPID,
+                ancestorPIDs: resolvedAncestors,
+                matchedWindowID: nil,
+                runningApps: runningApps,
+                windows: liveWindows
+            )?.windowID
+        }
+
         let resolvedSessionTitle = event.sessionTitle.isEmpty
             ? (previousSession?.sessionTitle ?? "")
             : event.sessionTitle
@@ -479,60 +733,111 @@ import Foundation
             detail: event.detail,
             markdownBody: resolvedMarkdownBody,
             matchedPinID: nil,
-            matchedWindowID: previousSession?.matchedWindowID,
+            matchedWindowID: resolvedWindowID,
             matchedPID: resolvedGUIPID,
+            matchedBundleID: resolvedBundleID,
             ancestorPIDs: resolvedAncestors.isEmpty ? (previousSession?.ancestorPIDs ?? []) : resolvedAncestors,
+            envContext: resolvedEnvContext,
             updatedAt: now,
             lastAlertAt: event.phase.shouldNotify(notifyOnCompletion: cfg.notifyOnCompletion) ? now : previousSession?.lastAlertAt
         )
+
+        // When the session resumes working (user submitted prompt / approved tool), auto-clear its old alerts!
+        if event.phase == .working {
+            clearAlertsForSession(event.sessionID)
+        }
+
         _ = reconcileStaleWorkingSessions(now: now, notify: false)
         pruneOldSessions()
         onSessionsChanged?()
+        host.companionController?.pushAgentHooksFeed()
 
         // Strict global mute / pause kill-switch: always update internal session state, never notify or push.
-        guard !host.persisted.watchAlertsPaused, !isMuted else { return }
+        guard !host.isAlertsMutedEffective, !isMuted else { return }
 
         guard event.phase.shouldNotify(notifyOnCompletion: cfg.notifyOnCompletion) else {
             return
         }
 
-        dispatchUnpinnedAlert(event, host: host)
+        dispatchUnpinnedAlert(
+            event,
+            resolvedGUIPID: resolvedGUIPID,
+            resolvedAncestors: resolvedAncestors,
+            resolvedWindowID: resolvedWindowID,
+            resolvedEnvContext: resolvedEnvContext,
+            host: host
+        )
     }
 
-    /// Receives a Sharkode-style voice-to-draft or quick-chip reply from the paired mobile client,
-    /// activates the corresponding coding agent window, and injects the text via pasteboard + optional Return.
-    @discardableResult
-    func receiveMobileVoiceDraftReply(_ reply: AgentVoiceReplyPayload) -> Bool {
+    /// Receives a voice-to-draft or quick-chip reply from the paired mobile client,
+    /// activates the corresponding coding agent window/session, waits for activation settlement,
+    /// injects text via clipboard save/restore barrier + optional Return, and returns honest ACK status.
+    func receiveMobileVoiceDraftReplyDetailed(_ reply: AgentVoiceReplyPayload) async -> (ok: Bool, reason: String) {
         let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return false }
+        guard !text.isEmpty else { return (false, "empty_text") }
+        guard AXIsProcessTrusted() else { return (false, "accessibility_denied") }
+
         let target = sessions[reply.sessionID]
             ?? sessions.values.sorted(by: { $0.updatedAt > $1.updatedAt }).first(where: {
                 reply.agent.isEmpty || $0.agent.rawValue.caseInsensitiveCompare(reply.agent) == .orderedSame
             })
-        guard let target else { return false }
+        guard let target else { return (false, "session_not_found") }
 
         activateSessionWindow(target)
+
+        // Wait up to 350ms for the target app/window to become frontmost before pasting.
+        let targetPIDs = Set(([target.matchedPID].compactMap { $0 } + target.ancestorPIDs).filter { $0 > 0 })
+        let deadline = Date().addingTimeInterval(0.35)
+        while Date() < deadline {
+            if let front = NSWorkspace.shared.frontmostApplication {
+                let frontPID = front.processIdentifier
+                let pidOk = targetPIDs.contains(frontPID) || AgentWindowTargetResolver.isDirectAgentApp(
+                    bundleID: front.bundleIdentifier ?? "",
+                    appName: front.localizedName ?? "",
+                    agent: target.agent
+                )
+                if pidOk {
+                    if let expectedWID = target.matchedWindowID, expectedWID != 0 {
+                        if AXWindowLookup.focusedWindowID(pid: frontPID) == expectedWID { break }
+                    } else {
+                        break
+                    }
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        try? await Task.sleep(for: .milliseconds(45))
+
         let pb = NSPasteboard.general
+        let savedString = pb.string(forType: .string)
         pb.clearContents()
         pb.setString(text, forType: .string)
+        let injectedChangeCount = pb.changeCount
 
-        if AXIsProcessTrusted() {
-            let src = CGEventSource(stateID: .hidSystemState)
-            // Cmd+V
-            if let vDown = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: true),
-               let vUp = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: false) {
-                vDown.flags = .maskCommand
-                vUp.flags = .maskCommand
-                vDown.post(tap: .cghidEventTap)
-                vUp.post(tap: .cghidEventTap)
+        let src = CGEventSource(stateID: .hidSystemState)
+        if let vDown = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: true),
+           let vUp = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: false) {
+            vDown.flags = .maskCommand
+            vUp.flags = .maskCommand
+            vDown.post(tap: .cghidEventTap)
+            vUp.post(tap: .cghidEventTap)
+        }
+        if reply.submit {
+            try? await Task.sleep(for: .milliseconds(85))
+            if let rDown = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: true),
+               let rUp = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: false) {
+                rDown.post(tap: .cghidEventTap)
+                rUp.post(tap: .cghidEventTap)
             }
-            if reply.submit {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    if let rDown = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: true),
-                       let rUp = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: false) {
-                        rDown.post(tap: .cghidEventTap)
-                        rUp.post(tap: .cghidEventTap)
-                    }
+        }
+
+        // Restore previous user clipboard after paste settles if nothing else modified it.
+        if let savedString {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(220))
+                if pb.changeCount == injectedChangeCount {
+                    pb.clearContents()
+                    pb.setString(savedString, forType: .string)
                 }
             }
         }
@@ -548,16 +853,26 @@ import Foundation
             phase: .working,
             headline: "已收到手机指令 · 正在执行",
             detail: "来自手机草稿：\(String(text.prefix(160)))",
-            markdownBody: target.markdownBody,
+            markdownBody: "",
             matchedPinID: target.matchedPinID,
             matchedWindowID: target.matchedWindowID,
             matchedPID: target.matchedPID,
+            matchedBundleID: target.matchedBundleID,
             ancestorPIDs: target.ancestorPIDs,
+            envContext: target.envContext,
             updatedAt: now,
             lastAlertAt: target.lastAlertAt
         )
-        unpinnedAlerts.removeAll { $0.source == target.agent.displayName }
+        clearAlertsForSession(target.sessionID)
         onSessionsChanged?()
+        return (true, "ok")
+    }
+
+    @discardableResult
+    func receiveMobileVoiceDraftReply(_ reply: AgentVoiceReplyPayload) -> Bool {
+        Task { @MainActor [weak self] in
+            _ = await self?.receiveMobileVoiceDraftReplyDetailed(reply)
+        }
         return true
     }
 
@@ -568,8 +883,123 @@ import Foundation
             cwd: session.cwd,
             matchedPID: session.matchedPID,
             ancestorPIDs: session.ancestorPIDs,
-            matchedWindowID: session.matchedWindowID
+            matchedWindowID: session.matchedWindowID,
+            envContext: session.envContext
         )
+    }
+
+    private func focusTerminalSessionIfAvailable(envContext: [String: String]?) {
+        guard let ctx = envContext, !ctx.isEmpty else { return }
+
+        // 1. tmux exact window + pane focus
+        if let tmuxPane = ctx["TMUX_PANE"], !tmuxPane.isEmpty {
+            let socketPath = ctx["TMUX"]?.split(separator: ",").first.map(String.init)
+            Task.detached(priority: .userInitiated) {
+                let candidates = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]
+                guard let tmuxBin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return }
+                var baseArgs: [String] = []
+                if let socketPath, !socketPath.isEmpty {
+                    baseArgs += ["-S", socketPath]
+                }
+                Self.runQuickCLI(tmuxBin, args: baseArgs + ["select-window", "-t", tmuxPane])
+                Self.runQuickCLI(tmuxBin, args: baseArgs + ["select-pane", "-t", tmuxPane])
+            }
+        }
+
+        // 2. WezTerm exact pane focus
+        if let paneID = ctx["WEZTERM_PANE"], !paneID.isEmpty {
+            Task.detached(priority: .userInitiated) {
+                let candidates = [
+                    "/opt/homebrew/bin/wezterm",
+                    "/usr/local/bin/wezterm",
+                    "/Applications/WezTerm.app/Contents/MacOS/wezterm",
+                ]
+                guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return }
+                Self.runQuickCLI(bin, args: ["cli", "activate-pane", "--pane-id", paneID])
+            }
+            return
+        }
+
+        // 3. Kitty exact window focus
+        if let kittyWin = ctx["KITTY_WINDOW_ID"], !kittyWin.isEmpty {
+            let listenOn = ctx["KITTY_LISTEN_ON"]
+            Task.detached(priority: .userInitiated) {
+                let candidates = [
+                    "/opt/homebrew/bin/kitty",
+                    "/usr/local/bin/kitty",
+                    "/Applications/kitty.app/Contents/MacOS/kitty",
+                ]
+                guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return }
+                var args = ["@", "focus-window", "--match", "id:\(kittyWin)"]
+                if let listenOn, !listenOn.isEmpty {
+                    args = ["@", "--to", listenOn, "focus-window", "--match", "id:\(kittyWin)"]
+                }
+                Self.runQuickCLI(bin, args: args)
+            }
+            return
+        }
+
+        // 4. iTerm2 exact session/tab focus (best-effort; silently ignored if Automation denied)
+        if let itermSession = ctx["ITERM_SESSION_ID"], !itermSession.isEmpty {
+            let cleanID = itermSession.split(separator: ":").last.map(String.init) ?? itermSession
+            let escaped = cleanID.replacingOccurrences(of: "\"", with: "")
+            Task.detached(priority: .userInitiated) {
+                let script = """
+                tell application "iTerm2"
+                    repeat with w in windows
+                        repeat with t in tabs of w
+                            repeat with s in sessions of t
+                                if (unique ID of s) contains "\(escaped)" then
+                                    select t
+                                    select s
+                                    return
+                                end if
+                            end repeat
+                        end repeat
+                    end repeat
+                end tell
+                """
+                Self.runQuickCLI("/usr/bin/osascript", args: ["-e", script])
+            }
+            return
+        }
+
+        // 5. Apple Terminal.app exact TTY tab focus (best-effort)
+        if ctx["TERM_PROGRAM"] == "Apple_Terminal", let tty = ctx["TTY"], !tty.isEmpty {
+            let escaped = tty.replacingOccurrences(of: "\"", with: "")
+            Task.detached(priority: .userInitiated) {
+                let script = """
+                tell application "Terminal"
+                    repeat with w in windows
+                        repeat with t in tabs of w
+                            if (tty of t) is "\(escaped)" then
+                                set selected of t to true
+                                set index of w to 1
+                                return
+                            end if
+                        end repeat
+                    end repeat
+                end tell
+                """
+                Self.runQuickCLI("/usr/bin/osascript", args: ["-e", script])
+            }
+        }
+    }
+
+    nonisolated private static func runQuickCLI(_ path: String, args: [String]) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do {
+            try p.run()
+            let deadline = Date().addingTimeInterval(0.6)
+            while p.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            if p.isRunning { p.terminate() }
+        } catch {}
     }
 
     private func activateAgentWindow(
@@ -578,8 +1008,10 @@ import Foundation
         cwd: String,
         matchedPID: Int32?,
         ancestorPIDs: [Int32],
-        matchedWindowID: UInt32?
+        matchedWindowID: UInt32?,
+        envContext: [String: String]? = nil
     ) {
+        focusTerminalSessionIfAvailable(envContext: envContext)
         let runningApps = collectRunningAppCandidates()
         let liveWindows = collectLiveWindowCandidates(runningApps: runningApps)
         let expandedAncestors = expandedAncestorChain(
@@ -757,19 +1189,31 @@ import Foundation
         return result
     }
 
-    private func dispatchUnpinnedAlert(_ event: AgentHookEvent, host: AppState) {
-        let dedupKey = "\(event.sessionID):\(event.phase.rawValue):\(event.headline)"
-        if let prev = lastUnpinnedCooldown[dedupKey], Date().timeIntervalSince(prev) < 10 {
+    private func dispatchUnpinnedAlert(
+        _ event: AgentHookEvent,
+        resolvedGUIPID: Int32?,
+        resolvedAncestors: [Int32],
+        resolvedWindowID: UInt32?,
+        resolvedEnvContext: [String: String]?,
+        host: AppState
+    ) {
+        let dedupKey = "\(event.sessionID):\(event.phase.rawValue)"
+        if let prev = lastUnpinnedCooldown[dedupKey], Date().timeIntervalSince(prev) < 30 {
             return
         }
         lastUnpinnedCooldown[dedupKey] = Date()
-        lastUnpinnedCooldown = lastUnpinnedCooldown.filter { Date().timeIntervalSince($0.value) < 60 }
+        lastUnpinnedCooldown = lastUnpinnedCooldown.filter { Date().timeIntervalSince($0.value) < 90 }
 
+        let targetPIDs = ([resolvedGUIPID].compactMap { $0 } + [event.pid] + resolvedAncestors).filter { $0 > 0 }
         let routing = host.presenceRoutingDecision(
-            forPIDs: [event.pid] + event.ancestorPIDs,
-            windowID: nil,
+            forPIDs: targetPIDs,
+            windowID: resolvedWindowID,
             allowRemote: host.companionController?.allowControl ?? false
         )
+
+        guard routing != .silent else {
+            return
+        }
 
         let severity: WatchAlertSeverity = switch event.phase {
         case .failed: .warning
@@ -778,11 +1222,17 @@ import Foundation
         case .working, .idle: .info
         }
 
+        let guiPID = resolvedGUIPID ?? event.ancestorPIDs.first ?? event.pid
         let obs = ObservationEvent(
             source: event.agent.displayName,
             text: event.summaryText,
             at: Date(),
             pinID: nil,
+            sessionID: event.sessionID,
+            matchedPID: guiPID > 0 ? guiPID : nil,
+            matchedWindowID: resolvedWindowID,
+            projectName: event.projectName,
+            cwd: event.cwd,
             handled: routing.updateCapsuleAndDock ? false : true,
             title: event.displayTitle,
             markdown: event.markdownText,
@@ -790,21 +1240,28 @@ import Foundation
         )
 
         if routing.updateCapsuleAndDock {
+            // Replace any prior alert for the same session so alerts never pile up for one conversation.
+            let staleIDs = Set(unpinnedAlerts.filter { $0.sessionID == event.sessionID }.map(\.id))
+            if !staleIDs.isEmpty {
+                unpinnedAlerts.removeAll { staleIDs.contains($0.id) }
+                for id in staleIDs { unpinnedWindowTargets.removeValue(forKey: id) }
+                MacSystemNotificationNotifier.shared.dismissBotAlerts(staleIDs)
+            }
             unpinnedAlerts.insert(obs, at: 0)
             if unpinnedAlerts.count > 24 {
                 let overflow = unpinnedAlerts.dropFirst(24)
                 for old in overflow { unpinnedWindowTargets.removeValue(forKey: old.id) }
                 unpinnedAlerts = Array(unpinnedAlerts.prefix(24))
             }
-            let expanded = expandedAncestorChain(from: event.ancestorPIDs + (event.pid > 0 ? [event.pid] : []))
-            let guiPID = resolveLiveGUIPID(from: expanded) ?? event.ancestorPIDs.first ?? event.pid
             unpinnedWindowTargets[obs.id] = (
                 pid: guiPID,
-                ancestorPIDs: expanded,
-                windowID: nil,
+                ancestorPIDs: resolvedAncestors,
+                windowID: resolvedWindowID,
                 cwd: event.cwd,
                 projectName: event.projectName,
-                agent: event.agent
+                agent: event.agent,
+                sessionID: event.sessionID,
+                envContext: resolvedEnvContext
             )
         }
 
@@ -844,13 +1301,44 @@ import Foundation
         host.ensureCapsuleVisibleForAlert()
         host.refreshSpatialHUDs()
         host.companionController?.pushAgentHooksFeed()
+        let tsMs = Int64(obs.at.timeIntervalSince1970 * 1000)
         host.companionController?.notifyMobileAgentAlert(
             agentName: event.agent.displayName,
             projectName: event.projectName,
             headline: event.headline,
             body: event.markdownText,
-            timestampMs: UInt64(obs.at.timeIntervalSince1970 * 1000)
+            timestampMs: UInt64(max(0, tsMs))
         )
+        // When no mobile peer is directly connected over P2P, forward a compact offline inbox alert
+        // to Tally Cloud so disconnected / backgrounded mobile devices still receive the push.
+        if !(host.companionController?.isClientConnected ?? false),
+           host.cloudAccount.isFeatureEnabled,
+           host.cloudAccount.isAuthenticated {
+            let hide = host.persisted.watchNotificationHideDetails
+            let phaseKey: String = {
+                switch event.phase {
+                case .failed: return "failed"
+                case .needsAttention: return "needs_attention"
+                default: return "completed"
+                }
+            }()
+            let cloudTitle = hide ? "有新的 Agent 提醒" : event.headline
+            let cloudBody = hide ? "打开 Tally Agent 查看并接管会话" : (event.detail.isEmpty ? event.markdownText : event.detail)
+            let hostDisplayName = Host.current().localizedName ?? "Mac"
+            Task { @MainActor [weak host] in
+                await host?.cloudAccount.submitOfflineInboxAlert(
+                    eventRef: obs.id.uuidString,
+                    sessionID: event.sessionID,
+                    hostName: hostDisplayName,
+                    agentName: event.agent.displayName,
+                    projectName: event.projectName,
+                    phase: phaseKey,
+                    title: cloudTitle,
+                    body: cloudBody,
+                    occurredAtMs: tsMs
+                )
+            }
+        }
     }
 
     private func isLikelyAgentContainer(bundleID: String, appName: String, agent: AgentKind) -> Bool {

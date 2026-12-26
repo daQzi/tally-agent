@@ -5,11 +5,11 @@
     <Style x:Key="FluidPrimaryButtonStyle" TargetType="Button">
         <Setter Property="Background" Value="{DynamicResource DpAccentBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource DpAccentInkBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource DpBorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="Padding" Value="14,7" />
-        <Setter Property="FontWeight" Value="Medium" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="16,8" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="13" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Template">
             <Setter.Value>
@@ -18,7 +18,7 @@
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="6"
+                            CornerRadius="10"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
@@ -27,7 +27,7 @@
                             <Setter TargetName="Bd" Property="Opacity" Value="0.90" />
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="Bd" Property="Opacity" Value="0.60" />
+                            <Setter TargetName="Bd" Property="Opacity" Value="0.80" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Bd" Property="Opacity" Value="0.45" />
@@ -39,7 +39,7 @@
     </Style>
 
     <Style x:Key="FluidGhostButtonStyle" TargetType="Button">
-        <Setter Property="Background" Value="{DynamicResource DpElevatedBrush}" />
+        <Setter Property="Background" Value="{DynamicResource DpSurfaceBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource DpInkBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource DpBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
@@ -54,21 +54,21 @@
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="6"
+                            CornerRadius="10"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="styles:FluidAttachedProps.IsActive" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{DynamicResource DpAccentSoftBrush}" />
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource DpBorderStrongBrush}" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="#8E7CF8" />
+                            <Setter Property="Foreground" Value="#8E7CF8" />
                         </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource DpBorderStrongBrush}" />
-                            <Setter TargetName="Bd" Property="Opacity" Value="0.92" />
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource DpElevatedBrush}" />
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="Bd" Property="Opacity" Value="0.60" />
+                            <Setter TargetName="Bd" Property="Opacity" Value="0.78" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Bd" Property="Opacity" Value="0.45" />
@@ -153,9 +153,9 @@
     </Style>
 
     <Style x:Key="ReelPageTitleStyle" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="Segoe UI Variable Display, Microsoft YaHei UI" />
-        <Setter Property="FontSize" Value="30" />
-        <Setter Property="FontWeight" Value="Light" />
+        <Setter Property="FontFamily" Value="Segoe UI Variable Text, Microsoft YaHei UI" />
+        <Setter Property="FontSize" Value="17" />
+        <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource DpInkBrush}" />
     </Style>
 
@@ -214,8 +214,8 @@
                     </StackPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Track" Property="Background" Value="{DynamicResource DpSuccessBrush}" />
-                            <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource DpSuccessBrush}" />
+                            <Setter TargetName="Track" Property="Background" Value="{DynamicResource DpAccentBrush}" />
+                            <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource DpAccentBrush}" />
                             <Setter TargetName="Thumb" Property="Fill" Value="{DynamicResource DpAccentInkBrush}" />
                             <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right" />
                             <Setter TargetName="Thumb" Property="Margin" Value="0,0,2,0" />

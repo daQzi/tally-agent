@@ -2,6 +2,7 @@ import AppKit
 import DingPinCore
 import Foundation
 import os
+@preconcurrency import Speech
 import TallySharedUI
 
 @Observable
@@ -9,6 +10,7 @@ import TallySharedUI
 public final class CompanionController {
     public var isRunning: Bool = false
     public var isStarting: Bool = false
+    public var isClientConnected: Bool { openuuClientConnected }
     public var port: UInt16 = 0
     public var sessionToken: String = CompanionSecurityToken.generateHexToken(byteCount: 16)
     public var allowControl: Bool = true {
@@ -31,8 +33,15 @@ public final class CompanionController {
                 }
             }
             if oldValue != allowControl { pushHostStatusSnapshot() }
+            syncRemoteToolsPolicy()
             refreshAccessNotice()
         }
+    }
+
+    public func syncRemoteToolsPolicy() {
+        let allowFiles = allowControl && (appState?.persisted.allowRemoteFiles ?? true)
+        let allowTerminal = allowControl && (appState?.persisted.allowRemoteTerminal ?? true)
+        openuuBridge?.setRemoteToolsPolicy(allowFiles: allowFiles, allowTerminal: allowTerminal)
     }
 
     public var openuuPort: UInt16 = 0
@@ -93,6 +102,7 @@ public final class CompanionController {
 
     private let server = CompanionServer()
     private let privacyCurtainManager = MacPrivacyCurtainManager()
+    private let screenUnlocker = MacScreenUnlocker()
 
     private var openuuBridge: OpenUUBridge?
     private var pendingCloudRelayToken: RelayTokenResponse?
@@ -121,6 +131,7 @@ public final class CompanionController {
     private var connectionCleanup: Task<Void, Never>?
     private var openSequence: UInt64 = 0
     private var openStartedAt: TimeInterval = 0
+    private var suspendedForSystemSleep: Bool = false
     public let linkDiagnosticsCoordinator = LinkDiagnosticsCoordinator()
     private let mobileViewportCoordinator = MobileViewportCoordinator()
     private let hostAppLibraryCatalog = HostAppLibraryCatalog()
@@ -506,7 +517,15 @@ public final class CompanionController {
         let pins: [String] = []
         let watchRules: [String: String] = [:]
         let hostScreenLocked: Bool
+        let hostDisplayAsleep: Bool
         let keepAwakeActive: Bool
+    }
+
+    private struct OpenUUPowerStateExt: Encodable {
+        let hostScreenLocked: Bool
+        let hostDisplayAsleep: Bool
+        let keepAwakeActive: Bool
+        let reason: String
     }
 
     private struct OpenUUPrivacyStateExt: Codable {
@@ -598,6 +617,7 @@ public final class CompanionController {
         let enabled: Bool?
         let lockOnExit: Bool?
         let magneticSnapEnabled: Bool?
+        let macNativeGesturesEnabled: Bool?
         let bundleId: String?
         let pid: UInt32?
         let action: Int32?
@@ -641,6 +661,9 @@ public final class CompanionController {
         let capManager = MultiWindowCaptureManager()
 
         _ = bridge.setDirectOnly(directOnlyNoRelay)
+        let initAllowFiles = allowControl && (appState?.persisted.allowRemoteFiles ?? true)
+        let initAllowTerminal = allowControl && (appState?.persisted.allowRemoteTerminal ?? true)
+        bridge.setRemoteToolsPolicy(allowFiles: initAllowFiles, allowTerminal: initAllowTerminal)
 
         capManager.virtualDisplayManager = openuuVirtualDisplay
         capManager.useVirtualDisplayMode = false
@@ -670,13 +693,22 @@ public final class CompanionController {
                 )
             }
         }
-        capManager.onCaptureState = { [weak self, weak bridge, weak capManager] id, state in
+        capManager.onCaptureState = { [weak self, weak bridge, weak capManager] id, state, reason in
             guard let self, let bridge, let capManager, self.openuuBridge === bridge,
                   self.openuuClientConnected, capManager.currentSessionGeneration == bridge.captureGeneration.current else { return }
             let ms = Int((ProcessInfo.processInfo.systemUptime - self.openStartedAt) * 1000)
-            OpenUULogger.shared.info("CAPTURE", "state=\(state) win=\(id) open=\(self.openSequence) elapsedMs=\(ms)")
-            _ = bridge.sendDingPinExt(kind: "capture_state", payloadJSON: #"{"windowId":\#(id),"state":"\#(state)"}"#)
+            OpenUULogger.shared.info("CAPTURE", "state=\(state) reason=\(reason ?? "-") win=\(id) open=\(self.openSequence) elapsedMs=\(ms)")
+            let reasonPart = reason.map { #","reason":"\#($0)""# } ?? ""
+            _ = bridge.sendDingPinExt(kind: "capture_state", payloadJSON: #"{"windowId":\#(id),"state":"\#(state)"\#(reasonPart)}"#)
         }
+        capManager.ensureDisplayAwakeProvider = { [weak self] in
+            guard let appState = self?.appState else { return CGDisplayIsAsleep(CGMainDisplayID()) == 0 }
+            return await appState.ensureDisplayAwakeForRemote(timeoutSeconds: 3.0)
+        }
+        capManager.isScreenLockedProvider = { [weak self] in
+            self?.appState?.isHostScreenLocked ?? PowerManager.queryScreenLocked()
+        }
+        capManager.setHighFPSAllowed(appState?.isCloudHighFPSAllowed ?? true)
         capManager.onTopologyChanged = { [weak self, weak bridge, weak capManager] items in
             guard let self, let bridge, let capManager,
                   self.openuuBridge === bridge,
@@ -710,6 +742,11 @@ public final class CompanionController {
         openuuInjector.silentMode = true
         openuuInjector.hoverCursorSync = true
         openuuInjector.magneticSnapEnabled = true
+        openuuInjector.onInputActivity = { [weak capManager] winID in
+            Task { @MainActor [weak capManager] in
+                capManager?.notifyInputActivity(windowID: winID)
+            }
+        }
         openuuInjector.onWindowLeftClickReleased = { [weak self, weak capManager] id, uptime in
             Task { @MainActor [weak self, weak capManager] in
                 guard let self, let capManager, self.openuuCaptureManager === capManager,
@@ -964,6 +1001,15 @@ public final class CompanionController {
             self?.openuuCaptureManager?.notifyWindowResized(windowID: winID)
             self?.openuuCaptureManager?.requestKeyframe(windowID: winID)
         }
+        mobileViewportCoordinator.onRequestVirtualDisplayWidth = { [weak self] minWidth in
+            guard let self else { return }
+            let cur = self.openuuVirtualDisplay.configuredLogicalSize
+            let targetW = max(CGFloat(cur.width), min(2560, minWidth))
+            let targetH = CGFloat(cur.height)
+            _ = await self.openuuVirtualDisplay.reconfigureIfNeededAndWait(
+                preferredLogicalSize: CGSize(width: targetW, height: targetH)
+            )
+        }
         refreshOpenUUDiagState()
         openuuPort = result.boundPort
         openuuPin = result.pin
@@ -1143,6 +1189,7 @@ public final class CompanionController {
             appState?.cloudAccount.currentRelayCap
         }
         openuuCaptureManager?.setEntitlementRelayCap(cap)
+        openuuCaptureManager?.setHighFPSAllowed(appState?.isCloudHighFPSAllowed ?? true)
     }
 
     public func pushHostStatusSnapshot() {
@@ -1150,10 +1197,24 @@ public final class CompanionController {
         let ext = OpenUUHostStateExt(
             allowControl: allowControl,
             hostScreenLocked: appState?.isHostScreenLocked ?? false,
+            hostDisplayAsleep: appState?.isHostDisplayAsleep ?? false,
             keepAwakeActive: appState?.isKeepAwakeActive ?? false
         )
         if let json = Self.encodeJSONString(ext) {
             _ = bridge.sendDingPinExt(kind: "watch_pins_snapshot", payloadJSON: json)
+        }
+    }
+
+    public func pushPowerState(reason: String) {
+        guard openuuClientConnected, let bridge = openuuBridge else { return }
+        let ext = OpenUUPowerStateExt(
+            hostScreenLocked: appState?.isHostScreenLocked ?? false,
+            hostDisplayAsleep: appState?.isHostDisplayAsleep ?? false,
+            keepAwakeActive: appState?.isKeepAwakeActive ?? false,
+            reason: reason
+        )
+        if let json = Self.encodeJSONString(ext) {
+            _ = bridge.sendDingPinExt(kind: "host_power_state", payloadJSON: json)
         }
     }
 
@@ -1172,6 +1233,8 @@ public final class CompanionController {
             let detail: String
             let markdown_body: String
             let updated_at_ms: Int64
+            let matched_window_id: UInt32?
+            let matched_bundle_id: String
         }
         struct FeedPayload: Encodable {
             let sessions: [AgentSessionDTO]
@@ -1191,7 +1254,9 @@ public final class CompanionController {
                     headline: s.headline,
                     detail: s.detail,
                     markdown_body: s.effectiveMarkdown,
-                    updated_at_ms: Int64(s.updatedAt.timeIntervalSince1970 * 1000)
+                    updated_at_ms: Int64(s.updatedAt.timeIntervalSince1970 * 1000),
+                    matched_window_id: s.matchedWindowID,
+                    matched_bundle_id: s.matchedBundleID ?? ""
                 )
             }
         if let json = Self.encodeJSONString(FeedPayload(sessions: Array(items))) {
@@ -1621,18 +1686,32 @@ public final class CompanionController {
             }
             openuuCaptureManager?.networkTier = tier
             openuuCaptureManager?.linkRTTMs = rtt
+            let activeUnlimited = openuuCaptureManager?.clientQuality.mode == .unlimited
+                && (appState?.persisted.allowUnlimitedDirectQuality ?? false)
+                && tier != .wanRelay
+            openuuBridge?.setVideoUnlimitedDirect(activeUnlimited)
 
         case "stream_quality":
-            let qMode = StreamQualityMode(rawValue: evt.quality_mode ?? 0) ?? .auto
+            let requestedMode = StreamQualityMode(rawValue: evt.quality_mode ?? 0) ?? .auto
+            let hostAllowsUnlimited = appState?.persisted.allowUnlimitedDirectQuality ?? false
+            let isRelay = openuuLinkMode == "wan_relay"
+            let effectiveMode: StreamQualityMode
+            if requestedMode == .unlimited {
+                effectiveMode = (hostAllowsUnlimited && !isRelay) ? .unlimited : (isRelay ? .locked : .high)
+            } else {
+                effectiveMode = requestedMode
+            }
             let hevcUnsupported = evt.hevc_unsupported ?? false
             let cfg = ClientStreamQualityConfig(
-                mode: qMode,
+                mode: effectiveMode,
                 maxLongEdge: Int(evt.max_long_edge ?? 0),
                 maxFPS: Int(evt.max_fps ?? 0),
                 maxBitrateKbps: Int(evt.max_bitrate_kbps ?? 0),
                 preferHEVC: (evt.prefer_hevc ?? false) && !hevcUnsupported,
                 hevcUnsupported: hevcUnsupported
             )
+            openuuBridge?.setVideoUnlimitedDirect(effectiveMode == .unlimited && !isRelay)
+            openuuCaptureManager?.setHighFPSAllowed(appState?.isCloudHighFPSAllowed ?? true)
             openuuCaptureManager?.clientQuality = cfg
             refreshOpenUUDiagState()
 
@@ -1692,6 +1771,7 @@ public final class CompanionController {
                 resetLayoutFocus(requested)
             }
             openuuActiveBundleID = bid
+            openuuCaptureManager?.setHighFPSAllowed(appState?.isCloudHighFPSAllowed ?? true)
             openuuInjector.magneticSnapEnabled = bid != MultiWindowCaptureManager.fullDesktopBundleID
             pushOpenUUAdaptState()
             await openuuCaptureManager?.addSharedApp(bundleID: bid, requestedWindowID: requested)
@@ -1779,9 +1859,60 @@ public final class CompanionController {
         case "agent_voice_reply":
             if let data = payloadJSON.data(using: .utf8),
                let reply = try? JSONDecoder().decode(AgentVoiceReplyPayload.self, from: data) {
-                _ = appState?.agentHooks.receiveMobileVoiceDraftReply(reply)
+                struct AckPayload: Encodable {
+                    let request_id: String
+                    let session_id: String
+                    let ok: Bool
+                    let reason: String
+                }
+                let result: (ok: Bool, reason: String)
+                if !allowControl {
+                    result = (false, "control_disabled")
+                } else if let hookCenter = appState?.agentHooks {
+                    result = await hookCenter.receiveMobileVoiceDraftReplyDetailed(reply)
+                } else {
+                    result = (false, "host_stopped")
+                }
+                if let bridge = openuuBridge,
+                   let ackJSON = Self.encodeJSONString(AckPayload(
+                       request_id: reply.requestID ?? "",
+                       session_id: reply.sessionID,
+                       ok: result.ok,
+                       reason: result.reason
+                   )) {
+                    _ = bridge.sendDingPinExt(kind: "agent_voice_reply_ack", payloadJSON: ackJSON)
+                }
                 pushAgentHooksFeed()
             }
+
+        case "agent_mark_handled":
+            if let data = payloadJSON.data(using: .utf8),
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let sid = obj["session_id"] as? String, !sid.isEmpty {
+                appState?.agentHooks.markSessionHandled(sid)
+                pushAgentHooksFeed()
+            }
+
+        case "agent_dismiss_session":
+            if let data = payloadJSON.data(using: .utf8),
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let sid = obj["session_id"] as? String, !sid.isEmpty {
+                appState?.agentHooks.dismissSession(sid)
+                pushAgentHooksFeed()
+            }
+
+        case "agent_clear_sessions":
+            var keepWorking = false
+            if let data = payloadJSON.data(using: .utf8),
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let kw = obj["keep_working"] as? Bool {
+                keepWorking = kw
+            }
+            appState?.agentHooks.clearSessions(keepWorking: keepWorking)
+            pushAgentHooksFeed()
+
+        case "agent_voice_transcribe":
+            handleMobileVoiceTranscribeRequest(payloadJSON)
 
         case "request_agent_hooks_feed":
             pushAgentHooksFeed()
@@ -1810,10 +1941,60 @@ public final class CompanionController {
             appState?.refreshWatchListenKeepAwake()
 
         case "wake_display":
-            appState?.wakeDisplayForRemote()
+            let woke = await (appState?.ensureDisplayAwakeForRemote(timeoutSeconds: 2.5) ?? true)
+            let locked = appState?.isHostScreenLocked ?? false
             pushHostStatusSnapshot()
+            pushPowerState(reason: locked ? "screen_locked" : (woke ? "awake" : "display_asleep"))
             pushOpenUUPrivacyState()
-            lastActionToast = "已响应手机熄屏唤醒请求"
+            if woke && !locked {
+                openuuCaptureManager?.displayDidWake()
+            }
+            lastActionToast = locked ? "屏幕已唤醒（当前处于锁屏界面）" : "已响应手机熄屏唤醒请求"
+
+        case "unlock_host":
+            struct UnlockResultPayload: Encodable {
+                let requestId: String
+                let ok: Bool
+                let reason: String
+                let message: String
+            }
+            let obj = (payloadJSON.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any]
+            let requestId = (obj?["requestId"] as? String) ?? ""
+            let password = (obj?["password"] as? String) ?? ""
+            let outcome: MacScreenUnlocker.UnlockOutcome
+            if !allowControl {
+                outcome = .init(ok: false, reason: "control_disabled", message: "当前为只读观看模式，无法解锁电脑")
+            } else {
+                outcome = await screenUnlocker.attemptUnlock(
+                    password: password,
+                    isScreenLocked: { [weak self] in self?.appState?.isHostScreenLocked ?? false },
+                    ensureDisplayAwake: { [weak self] in
+                        await (self?.appState?.ensureDisplayAwakeForRemote(timeoutSeconds: 2.5) ?? true)
+                    }
+                )
+            }
+            if let bridge = openuuBridge,
+               let resultJSON = Self.encodeJSONString(UnlockResultPayload(
+                   requestId: requestId,
+                   ok: outcome.ok,
+                   reason: outcome.reason,
+                   message: outcome.message
+               )) {
+                _ = bridge.sendDingPinExt(kind: "unlock_host_result", payloadJSON: resultJSON)
+            }
+            if outcome.ok {
+                pushHostStatusSnapshot()
+                pushPowerState(reason: "screen_unlocked")
+                pushOpenUUPrivacyState()
+                openuuCaptureManager?.displayDidWake()
+                lastActionToast = "已响应手机远程解锁"
+            }
+
+        case "lock_host":
+            guard allowControl else { return }
+            if screenUnlocker.lockScreen() {
+                pushPowerState(reason: "screen_locked")
+            }
 
         case "keep_awake_toggle":
             guard allowControl else {
@@ -1851,6 +2032,9 @@ public final class CompanionController {
         case "touch_native_config":
             guard allowControl else { return }
             openuuInjector.magneticSnapEnabled = incoming?.magneticSnapEnabled ?? true
+            if let nativeGestures = incoming?.macNativeGesturesEnabled {
+                openuuInjector.macNativeGesturesEnabled = nativeGestures
+            }
 
         default:
             break
@@ -1917,28 +2101,72 @@ public final class CompanionController {
 
     func remoteDisplayDidSleep() {
         guard openuuClientConnected else { return }
-        openuuCaptureManager?.displayDidSleep()
+        let locked = appState?.isHostScreenLocked ?? false
+        pushHostStatusSnapshot()
+        pushPowerState(reason: locked ? "screen_locked" : "display_asleep")
+        openuuCaptureManager?.displayDidSleep(reason: locked ? "screen_locked" : "display_asleep")
     }
 
     func remoteDisplayDidWake() {
         guard openuuClientConnected else { return }
-        openuuCaptureManager?.displayDidWake()
+        let locked = appState?.isHostScreenLocked ?? false
+        pushHostStatusSnapshot()
+        pushPowerState(reason: locked ? "screen_locked" : "awake")
+        if !locked {
+            openuuCaptureManager?.displayDidWake()
+        }
+    }
+
+    func remoteScreenLockDidChange(_ locked: Bool) {
+        guard openuuClientConnected else { return }
+        pushHostStatusSnapshot()
+        pushPowerState(reason: locked ? "screen_locked" : "screen_unlocked")
+        if locked {
+            openuuCaptureManager?.displayDidSleep(reason: "screen_locked")
+        } else {
+            openuuCaptureManager?.displayDidWake()
+        }
     }
 
     func remoteSystemDidSleep() {
         OpenUULogger.shared.info("REMOTE", "system will sleep isRunning=\(isRunning) connected=\(openuuClientConnected)")
-        guard openuuClientConnected else { return }
-        openuuCaptureManager?.displayDidSleep()
+        if openuuClientConnected {
+            pushPowerState(reason: "system_sleep")
+            openuuCaptureManager?.displayDidSleep(reason: "system_sleep")
+        }
+        // Proactively mark host offline in Coord & Cloud before macOS freezes networking
+        // so mobile clients immediately see offline instead of lingering as "跨网在线".
+        if isRunning {
+            suspendedForSystemSleep = true
+            let cloud = appState?.cloudAccount
+            Task.detached(priority: .userInitiated) {
+                await cloud?.notifyHostOfflineNow()
+            }
+            stop(synchronousForShutdown: true)
+        }
     }
 
     func remoteSystemDidWake() {
-        OpenUULogger.shared.info("REMOTE", "system did wake isRunning=\(isRunning) connected=\(openuuClientConnected)")
+        OpenUULogger.shared.info("REMOTE", "system did wake isRunning=\(isRunning) suspendedForSleep=\(suspendedForSystemSleep) connected=\(openuuClientConnected)")
+        if suspendedForSystemSleep {
+            suspendedForSystemSleep = false
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(600))
+                await self?.start()
+            }
+            return
+        }
         if isRunning {
             openuuBridge?.notifyNetworkChange()
             refreshNetworkAddresses()
         }
         if openuuClientConnected {
-            openuuCaptureManager?.displayDidWake()
+            let locked = appState?.isHostScreenLocked ?? false
+            pushHostStatusSnapshot()
+            pushPowerState(reason: locked ? "screen_locked" : "awake")
+            if !locked {
+                openuuCaptureManager?.displayDidWake()
+            }
         }
     }
 
@@ -1959,6 +2187,118 @@ public final class CompanionController {
 
     public func runTargetLinkDiagnosis(target: String, pin: String) {
         linkDiagnosticsCoordinator.runTargetDiagnosis(bridge: openuuBridge, target: target, pin: pin)
+    }
+
+    // MARK: - Host-Side Native Speech Transcription (Android OEM ROM Bypass)
+
+    private func handleMobileVoiceTranscribeRequest(_ payloadJSON: String) {
+        struct Req: Decodable {
+            let request_id: String
+            let locale: String?
+            let audio_wav_b64: String
+        }
+        struct Resp: Encodable {
+            let request_id: String
+            let ok: Bool
+            let text: String
+            let error: String
+        }
+        guard let data = payloadJSON.data(using: .utf8),
+              let req = try? JSONDecoder().decode(Req.self, from: data),
+              let wavData = Data(base64Encoded: req.audio_wav_b64),
+              !wavData.isEmpty,
+              wavData.count <= 4 * 1024 * 1024
+        else {
+            if let data = payloadJSON.data(using: .utf8),
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let rid = obj["request_id"] as? String,
+               let json = Self.encodeJSONString(Resp(request_id: rid, ok: false, text: "", error: "invalid_audio_payload")) {
+                _ = openuuBridge?.sendDingPinExt(kind: "agent_voice_transcribe_result", payloadJSON: json)
+            }
+            return
+        }
+
+        let requestID = req.request_id
+        let localeID = (req.locale ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        Task { @MainActor [weak self] in
+            let sendReply: @MainActor (Bool, String, String) -> Void = { ok, text, err in
+                guard let self,
+                      let json = Self.encodeJSONString(Resp(request_id: requestID, ok: ok, text: text, error: err))
+                else { return }
+                _ = self.openuuBridge?.sendDingPinExt(kind: "agent_voice_transcribe_result", payloadJSON: json)
+            }
+
+            let authStatus: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { cont in
+                let cur = SFSpeechRecognizer.authorizationStatus()
+                if cur == .notDetermined {
+                    SFSpeechRecognizer.requestAuthorization { status in
+                        cont.resume(returning: status)
+                    }
+                } else {
+                    cont.resume(returning: cur)
+                }
+            }
+            guard authStatus == .authorized else {
+                sendReply(false, "", "host_speech_permission_denied")
+                return
+            }
+
+            let candidates: [Locale] = [
+                localeID.isEmpty ? nil : Locale(identifier: localeID),
+                Locale(identifier: "zh-Hans"),
+                Locale(identifier: "zh-CN"),
+                Locale.current,
+                Locale(identifier: "en-US")
+            ].compactMap { $0 }
+            let recognizer = candidates
+                .compactMap { SFSpeechRecognizer(locale: $0) }
+                .first(where: { $0.isAvailable })
+                ?? SFSpeechRecognizer()
+            guard let recognizer, recognizer.isAvailable else {
+                sendReply(false, "", "host_speech_unavailable")
+                return
+            }
+
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("tally-voice-\(UUID().uuidString).wav")
+            do {
+                try wavData.write(to: tempURL, options: .atomic)
+            } catch {
+                sendReply(false, "", "host_audio_io_failed")
+                return
+            }
+
+            let result: (Bool, String, String) = await withCheckedContinuation { cont in
+                var resumed = false
+                let finish: (Bool, String, String) -> Void = { ok, text, err in
+                    guard !resumed else { return }
+                    resumed = true
+                    try? FileManager.default.removeItem(at: tempURL)
+                    cont.resume(returning: (ok, text, err))
+                }
+                let speechReq = SFSpeechURLRecognitionRequest(url: tempURL)
+                speechReq.shouldReportPartialResults = false
+                if recognizer.supportsOnDeviceRecognition {
+                    speechReq.requiresOnDeviceRecognition = true
+                }
+                let task = recognizer.recognitionTask(with: speechReq) { recResult, err in
+                    if let recResult, recResult.isFinal {
+                        let text = recResult.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                        finish(!text.isEmpty, text, text.isEmpty ? "empty_transcript" : "")
+                    } else if let err {
+                        finish(false, "", err.localizedDescription)
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) {
+                    if !resumed {
+                        task.cancel()
+                        finish(false, "", "transcribe_timeout")
+                    }
+                }
+            }
+            sendReply(result.0, result.1, result.2)
+        }
     }
 
     public func cancelLinkDiagnosis() {

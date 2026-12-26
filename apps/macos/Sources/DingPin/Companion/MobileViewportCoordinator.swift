@@ -13,6 +13,7 @@ final class MobileViewportCoordinator {
     var virtualDisplayIDProvider: () -> CGDirectDisplayID
     var virtualDisplayOriginalFrameProvider: (UInt32) -> CGRect? = { _ in nil }
     var onSyncVirtualDisplayOriginalFrame: ((UInt32, pid_t, CGRect) -> Void)?
+    var onRequestVirtualDisplayWidth: ((CGFloat) async -> Void)?
 
     private var activeSpec: MobileViewportRequestSpec? {
         didSet {
@@ -24,6 +25,10 @@ final class MobileViewportCoordinator {
     }
     private var activeSheetSize: CGSize?
     private var sheetObservationTask: Task<Void, Never>?
+    private var sheetAXObserver: AXObserver?
+    private var sheetObservedElement: AXUIElement?
+    private var sheetObservedWindowID: UInt32 = 0
+    private var sheetObservedAllowBypass: Bool = false
 
     private var placedRecords: [UInt32: PlacedMobileWindowRecord] = [:]
     private var ledgerLoaded = false
@@ -298,13 +303,73 @@ final class MobileViewportCoordinator {
     private func stopSheetObservation() {
         sheetObservationTask?.cancel()
         sheetObservationTask = nil
+        if let observer = sheetAXObserver {
+            if let element = sheetObservedElement {
+                AXObserverRemoveNotification(observer, element, kAXSheetCreatedNotification as CFString)
+                AXObserverRemoveNotification(observer, element, kAXUIElementDestroyedNotification as CFString)
+            }
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+            sheetAXObserver = nil
+        }
+        sheetObservedElement = nil
+        sheetObservedWindowID = 0
+        sheetObservedAllowBypass = false
     }
 
-    private func observeSheets(of window: AXUIElement, windowID: UInt32, allowRigidMinWidthBypass: Bool) {
-        guard sheetObservationTask == nil else { return }
+    private func handleSheetAXNotification() {
+        let windowID = sheetObservedWindowID
+        let allowBypass = sheetObservedAllowBypass
+        guard let element = sheetObservedElement,
+              let spec = activeSpec, spec.enabled, spec.targetWindowID == windowID,
+              placedRecords[windowID]?.hasPlacedGeometry == true,
+              placedRecords[windowID]?.userOverridden != true,
+              !inFlightFitWindows.contains(windowID) else { return }
+        Task { @MainActor [weak self] in
+            // Allow Open/Save sheet layout 90ms to settle before measuring size.
+            try? await Task.sleep(for: .milliseconds(90))
+            guard let self, self.activeSpec == spec, !Task.isCancelled else { return }
+            guard case let .measured(size) = AXWindowLookup.attachedSheetSize(of: element),
+                  size != self.activeSheetSize else { return }
+            await self.fitTargetWindow(
+                spec: spec, prevSpec: spec,
+                allowRigidMinWidthBypass: allowBypass
+            )
+        }
+    }
+
+    private func observeSheets(of window: AXUIElement, windowID: UInt32, pid: pid_t, allowRigidMinWidthBypass: Bool) {
+        if sheetObservedWindowID == windowID && (sheetAXObserver != nil || sheetObservationTask != nil) {
+            return
+        }
+        stopSheetObservation()
+        sheetObservedElement = window
+        sheetObservedWindowID = windowID
+        sheetObservedAllowBypass = allowRigidMinWidthBypass
+
+        // Snug v2.15.2: event-driven AXObserver for Open/Save sheets (kAXSheetCreated / Destroyed),
+        // falling back to a lightweight poll only if AXObserverCreate fails for this app.
+        let callback: AXObserverCallback = { _, _, _, refcon in
+            guard let refcon else { return }
+            let coordinator = Unmanaged<MobileViewportCoordinator>.fromOpaque(refcon).takeUnretainedValue()
+            Task { @MainActor in
+                coordinator.handleSheetAXNotification()
+            }
+        }
+        var observer: AXObserver?
+        if AXObserverCreate(pid, callback, &observer) == .success, let observer {
+            let refcon = Unmanaged.passUnretained(self).toOpaque()
+            let addedSheet = AXObserverAddNotification(observer, window, kAXSheetCreatedNotification as CFString, refcon)
+            _ = AXObserverAddNotification(observer, window, kAXUIElementDestroyedNotification as CFString, refcon)
+            if addedSheet == .success || addedSheet == .notificationAlreadyRegistered {
+                CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+                sheetAXObserver = observer
+                return
+            }
+        }
+
         sheetObservationTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
                 guard let self, let spec = self.activeSpec, spec.enabled, spec.targetWindowID == windowID else {
                     return
                 }
@@ -525,9 +590,18 @@ final class MobileViewportCoordinator {
                 bundleID: bundleID
             )
         } else if !geometryUnchanged && record.userOverridden != true {
-            let liveFrame = AXWindowLookup.frame(of: axWin) ?? record.originalFrame
-            let workArea = Self.inPlaceScreenWorkArea(for: liveFrame)
+            var liveFrame = AXWindowLookup.frame(of: axWin) ?? record.originalFrame
+            var workArea = Self.inPlaceScreenWorkArea(for: liveFrame)
             let onVirtualDisplay = isOnVirtualDisplay(liveFrame)
+            // Snug v2.15.2: if an attached Open/Save sheet is wider than the virtual display,
+            // widen the virtual display first so the sheet is never clipped off-screen.
+            if onVirtualDisplay, let sheetSize, sheetSize.width + 48 > workArea.width,
+               let widen = onRequestVirtualDisplayWidth {
+                await widen(sheetSize.width + 64)
+                guard !Task.isCancelled, activeSpec == spec else { return }
+                liveFrame = AXWindowLookup.frame(of: axWin) ?? liveFrame
+                workArea = Self.inPlaceScreenWorkArea(for: liveFrame)
+            }
             var effectiveSpec = spec
             if onVirtualDisplay &&
                 spec.deviceKind == "phone" &&
@@ -610,7 +684,7 @@ final class MobileViewportCoordinator {
         }
 
         if record.hasPlacedGeometry == true && record.userOverridden != true {
-            observeSheets(of: axWin, windowID: spec.targetWindowID, allowRigidMinWidthBypass: allowRigidMinWidthBypass)
+            observeSheets(of: axWin, windowID: spec.targetWindowID, pid: pid, allowRigidMinWidthBypass: allowRigidMinWidthBypass)
         }
         onWindowFitted?(spec.targetWindowID)
     }

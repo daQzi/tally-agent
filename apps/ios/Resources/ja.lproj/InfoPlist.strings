@@ -3,3 +3,5 @@
 "CFBundleName" = "Tally Agent";
 "NSCameraUsageDescription" = "Tally は、パソコン画面のペアリング QR コードを読み取る場合にのみカメラを使用します。";
 "NSLocalNetworkUsageDescription" = "Tally は、ローカル探索やユーザーが明示的に開始したローカル暗号化リモート接続でのみローカルネットワークを使用します。";
+"NSMicrophoneUsageDescription" = "Tally Agent は、音声返信やリモート音声入力を操作している間のみマイクを使用します。";
+"NSSpeechRecognitionUsageDescription" = "Tally Agent は、音声入力を開始したときのみ音声をテキストに変換して返信や入力に利用します。";

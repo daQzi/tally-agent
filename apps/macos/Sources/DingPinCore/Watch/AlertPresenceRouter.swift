@@ -80,6 +80,11 @@ public enum AlertPresenceRouter {
             )
         }
 
+        // User is actively looking at the target window right now: stay completely quiet.
+        if snapshot.isTargetWindowFocused {
+            return .silent
+        }
+
         return AlertRoutingDecision(
             showDesktopBanner: true,
             updateCapsuleAndDock: true,

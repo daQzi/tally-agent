@@ -125,6 +125,9 @@ public static class WinMediaBridge
     [DllImport(NativeDll, EntryPoint = "dp_win_set_keep_awake", CallingConvention = CallingConvention.Cdecl)]
     public static extern int dp_win_set_keep_awake(int enabled);
 
+    [DllImport(NativeDll, EntryPoint = "dp_win_wake_display", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int dp_win_wake_display();
+
     [DllImport(NativeDll, EntryPoint = "dp_win_lock_workstation", CallingConvention = CallingConvention.Cdecl)]
     public static extern int dp_win_lock_workstation();
 

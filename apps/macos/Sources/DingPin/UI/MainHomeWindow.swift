@@ -13,8 +13,8 @@ public enum MainHomeSection: String, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
-        case .bots: return "Agent 伴侣"
-        case .phoneRemote: return L10n.tr("nav.remote", default: "手机远控")
+        case .bots: return "会话"
+        case .phoneRemote: return "远控"
         case .settings: return L10n.tr("nav.settings", default: "设置")
         }
     }
@@ -45,6 +45,7 @@ public final class MainHomeWindowController: NSObject, NSWindowDelegate {
     ) {
         self.appState = appState
         uiState.selectedSection = section
+        uiState.showsAgentDetail = false
         if let settingsSection {
             uiState.selectedSettingsSection = settingsSection
         }
@@ -58,7 +59,7 @@ public final class MainHomeWindowController: NSObject, NSWindowDelegate {
         }
 
         let win = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 388, height: 500),
+            contentRect: CGRect(x: 0, y: 0, width: 420, height: 560),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -68,7 +69,7 @@ public final class MainHomeWindowController: NSObject, NSWindowDelegate {
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = true
         win.appearance = ThemeManager.shared.preferredNSAppearance
-        win.minSize = NSSize(width: 360, height: 440)
+        win.minSize = NSSize(width: 390, height: 480)
         win.isReleasedWhenClosed = false
         win.delegate = self
 
@@ -80,7 +81,7 @@ public final class MainHomeWindowController: NSObject, NSWindowDelegate {
         )
         hosting.sizingOptions = []
         win.contentViewController = hosting
-        win.setContentSize(NSSize(width: 388, height: 500))
+        win.setContentSize(NSSize(width: 420, height: 560))
         win.center()
         window = win
         onWindowVisibilityChanged?()
@@ -148,7 +149,7 @@ private struct MainHomeRootView: View {
                         .background(palette.homeBackground)
                         .foregroundStyle(palette.homeInk)
                 } else {
-                    compactArea(palette: palette)
+                    unifiedShell(palette: palette)
                         .background(palette.homeBackground)
                         .foregroundStyle(palette.homeInk)
                 }
@@ -171,7 +172,6 @@ private struct MainHomeRootView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-
         }
         .preferredColorScheme(ThemeManager.shared.preferredSwiftUIColorScheme)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -209,12 +209,13 @@ private struct MainHomeRootView: View {
     private func launchUpdateDialog(_ release: MacUpdateRelease, required: Bool) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(L10n.tr(required ? "update.required_title" : "update.available_title", default: "Tally Update"))
-                .font(.title3.bold())
+                .font(.system(size: 16, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             Text(L10n.format(
                 required ? "update.required_message" : "update.available",
                 default: "Update to %@.", "v\(release.shortVersion)"
             ))
+            .font(.system(size: 13))
             .foregroundStyle(palette.homeMuted)
             if appState.isCheckingForUpdates {
                 ProgressView(L10n.tr("update.checking", default: "Checking for updates…"))
@@ -242,40 +243,127 @@ private struct MainHomeRootView: View {
                     .disabled(appState.isCheckingForUpdates)
             }
         }
-        .frame(width: 380)
-        .padding(24)
-        .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(palette.homeBorder))
+        .frame(maxWidth: 356)
+        .padding(20)
+        .background(palette.homeSurface, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(palette.homeBorder))
     }
 
-    // MARK: - Desktop navigation
+    // MARK: - Unified 3-Tab Precision Utility Shell (会话 / 远控 / 设置 + Capsule toggle)
 
-    private func compactArea(palette: PrismPalette) -> some View {
-        Group {
-            if uiState.selectedSection == .settings {
-                SettingsRootView(
-                    appState: appState,
-                    selectedSection: $uiState.selectedSettingsSection,
-                    onBack: {
-                        uiState.selectedSection = .bots
-                        uiState.showsAgentDetail = false
+    private func unifiedShell(palette: PrismPalette) -> some View {
+        let paper = colorScheme == .dark ? BrushedReelTokens.dark : BrushedReelTokens.light
+        let unreadCount = appState.totalUnreadCapsuleCount
+        let remoteConnected = appState.companionController?.openuuClientConnected == true
+
+        return VStack(spacing: 0) {
+            // Integrated 40pt top bar (traffic-light inset safe on left)
+            HStack(spacing: 6) {
+                Spacer().frame(width: 58)
+
+                // Segmented 3-tab navigation bar
+                HStack(spacing: 2) {
+                    ForEach(MainHomeSection.allCases) { section in
+                        let active = uiState.selectedSection == section
+                        Button {
+                            uiState.selectedSection = section
+                            uiState.showsAgentDetail = false
+                            if section == .settings {
+                                uiState.selectedSettingsSection = .general
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(section.title)
+                                    .font(.system(size: 12, weight: active ? .semibold : .medium))
+                                if section == .bots && unreadCount > 0 {
+                                    Circle()
+                                        .fill(paper.signal)
+                                        .frame(width: 5.5, height: 5.5)
+                                } else if section == .phoneRemote && remoteConnected {
+                                    Circle()
+                                        .fill(paper.chipSageInk)
+                                        .frame(width: 5.5, height: 5.5)
+                                }
+                            }
+                            .foregroundStyle(active ? palette.homeInk : palette.homeMuted)
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
+                            .background(
+                                active ? palette.homeSurface : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            )
+                            .overlay {
+                                if active {
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(palette.homeBorder, lineWidth: 0.6)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                )
-            } else if uiState.showsAgentDetail {
-                CompactAgentDetailView(
-                    appState: appState,
-                    onBack: { uiState.showsAgentDetail = false }
-                )
-            } else {
-                CompactCompanionHomeView(
-                    appState: appState,
-                    onOpenSettings: {
-                        uiState.selectedSettingsSection = .general
-                        uiState.selectedSection = .settings
-                    },
-                    onOpenAgentDetail: { uiState.showsAgentDetail = true }
-                )
+                }
+                .padding(2)
+                .background(palette.recessedBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                Spacer(minLength: 4)
+
+                // Compact Capsule Toggle in header
+                Button {
+                    appState.setCapsuleVisible(!appState.studioDrawerState.isVisible)
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(appState.studioDrawerState.isVisible ? paper.chipSageInk : paper.tertiary.opacity(0.55))
+                            .frame(width: 5.5, height: 5.5)
+                        Text(appState.studioDrawerState.isVisible ? "胶囊开" : "胶囊关")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(appState.studioDrawerState.isVisible ? palette.homeInk : palette.homeMuted)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(palette.homeSurface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.homeBorder, lineWidth: 0.6))
+                }
+                .buttonStyle(.plain)
+                .help(appState.studioDrawerState.isVisible ? "隐藏桌面胶囊" : "显示桌面胶囊")
             }
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .background(palette.homeTopbar)
+
+            Rectangle().fill(palette.homeBorder).frame(height: 0.5)
+
+            Group {
+                switch uiState.selectedSection {
+                case .bots:
+                    CompactCompanionHomeView(
+                        appState: appState,
+                        onOpenSettings: {
+                            uiState.selectedSettingsSection = .watchAndListen
+                            uiState.selectedSection = .settings
+                        },
+                        onOpenRemote: {
+                            uiState.selectedSection = .phoneRemote
+                        }
+                    )
+                case .phoneRemote:
+                    CompactRemoteHubView(
+                        appState: appState,
+                        onOpenNetworkSettings: {
+                            uiState.selectedSettingsSection = .phoneRemote
+                            uiState.selectedSection = .settings
+                        }
+                    )
+                case .settings:
+                    SettingsRootView(
+                        appState: appState,
+                        selectedSection: $uiState.selectedSettingsSection,
+                        hideRootTopBar: true
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -290,14 +378,14 @@ private struct HostQuotaExceededSheet: View {
     @State private var selectedHostID: String = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Image(systemName: "desktopcomputer.trianglebadge.exclamationmark")
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L10n.tr("hosts.quota_full_title", default: "已达账号绑定电脑上限"))
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(palette.homeInk)
                     Text(
                         L10n.format(
@@ -306,50 +394,51 @@ private struct HostQuotaExceededSheet: View {
                             "\(info.maxBoundHosts)"
                         )
                     )
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 12))
                     .foregroundStyle(palette.homeMuted)
                     .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            EngravedLine()
+            Divider()
 
             if info.activeHosts.isEmpty {
                 Text("当前已绑定设备列表为空，请稍后刷新重试。")
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 12))
                     .foregroundStyle(palette.homeMuted)
             } else {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
                     ForEach(info.activeHosts) { host in
                         let isSelected = selectedHostID == host.hostID
                         Button {
                             selectedHostID = host.hostID
                         } label: {
-                            HStack(spacing: 10) {
+                            HStack(spacing: 8) {
                                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(isSelected ? palette.homeAccent : palette.homeMuted)
                                 Circle()
                                     .fill(host.online ? Color.green : palette.homeMuted.opacity(0.4))
-                                    .frame(width: 7, height: 7)
-                                VStack(alignment: .leading, spacing: 2) {
+                                    .frame(width: 6.5, height: 6.5)
+                                VStack(alignment: .leading, spacing: 1) {
                                     Text(host.displayName)
-                                        .font(.system(size: 13, weight: .medium))
+                                        .font(.system(size: 12.5, weight: .medium))
                                         .foregroundStyle(palette.homeInk)
+                                        .lineLimit(1)
                                     Text("\(host.platform.uppercased()) · \(host.online ? "在线" : "离线")")
-                                        .font(.system(size: 11))
+                                        .font(.system(size: 10.5))
                                         .foregroundStyle(palette.homeMuted)
                                 }
                                 Spacer()
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
                             .background(
                                 isSelected ? palette.homeSoftSelection : palette.homeSurface,
-                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .strokeBorder(isSelected ? palette.homeAccent : palette.homeBorder, lineWidth: 1)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(isSelected ? palette.homeAccent : palette.homeBorder, lineWidth: 0.8)
                             )
                         }
                         .buttonStyle(.plain)
@@ -359,25 +448,11 @@ private struct HostQuotaExceededSheet: View {
 
             if let err = cloudAccount.errorMessage, !err.isEmpty {
                 Text(err)
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.red)
             }
 
-            HStack(spacing: 10) {
-                Button(L10n.tr("hosts.local_only_continue", default: "暂不绑定，仅本机使用")) {
-                    cloudAccount.dismissHostQuotaExceededPrompt()
-                }
-                .buttonStyle(DingPinButtonStyle(.subtle, size: .compact, palette: palette))
-
-                Spacer()
-
-                if !cloudAccount.isPro {
-                    Button("升级 Pro（解锁 4 台）") {
-                        onUpgradePro()
-                    }
-                    .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
-                }
-
+            VStack(spacing: 8) {
                 Button(cloudAccount.isBusy ? "替换中…" : L10n.tr("hosts.replace_selected", default: "替换选中的电脑")) {
                     let target = selectedHostID
                     Task {
@@ -385,11 +460,26 @@ private struct HostQuotaExceededSheet: View {
                     }
                 }
                 .buttonStyle(DingPinButtonStyle(.primary, size: .compact, palette: palette))
+                .frame(maxWidth: .infinity)
                 .disabled(cloudAccount.isBusy || selectedHostID.isEmpty)
+
+                HStack(spacing: 8) {
+                    Button(L10n.tr("hosts.local_only_continue", default: "暂不绑定")) {
+                        cloudAccount.dismissHostQuotaExceededPrompt()
+                    }
+                    .buttonStyle(DingPinButtonStyle(.subtle, size: .compact, palette: palette))
+                    Spacer()
+                    if !cloudAccount.isPro {
+                        Button("升级 Pro（解锁 4 台）") {
+                            onUpgradePro()
+                        }
+                        .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+                    }
+                }
             }
         }
-        .padding(22)
-        .frame(width: 480)
+        .padding(18)
+        .frame(width: 372)
         .background(palette.homeBackground)
         .onAppear {
             if selectedHostID.isEmpty {

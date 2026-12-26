@@ -55,10 +55,12 @@ final class InputInjector: @unchecked Sendable {
     var silentMode: Bool = true
     var hoverCursorSync: Bool = true
     var magneticSnapEnabled: Bool = true
+    var macNativeGesturesEnabled: Bool = false
     var onDebugLog: (@Sendable (String) -> Void)?
     var onCursorKindChanged: (@Sendable (String) -> Void)?
     var onWindowResized: (@Sendable (UInt32) -> Void)?
     var onNormalWindowInteracted: (@Sendable (UInt32) -> Void)?
+    var onInputActivity: (@Sendable (UInt32) -> Void)?
     var onWindowLeftClickReleased: (@Sendable (_ windowID: UInt32, _ uptime: TimeInterval) -> Void)?
     var onDragOutFilesDetected: (@Sendable ([URL]) -> Void)?
     var onSmartTouchFeedback: (@MainActor @Sendable (_ windowID: UInt32, _ snapped: Bool, _ label: String, _ role: String, _ normX: Float, _ normY: Float, _ imeFocused: Bool) -> Void)?
@@ -384,6 +386,9 @@ final class InputInjector: @unchecked Sendable {
                 (resolved.layer <= 25 && resolved.frame.width >= 200 && resolved.frame.height >= 180)
             onNormalWindowInteracted?(isInteractiveWindow ? effectiveWinID : 0)
         }
+        if msg.type == "mouse" || msg.type == "scroll" || msg.type == "key" || msg.type == "text_commit" {
+            onInputActivity?(effectiveWinID)
+        }
         let inset = windowContentInsets[effectiveWinID] ?? .zero
         let relative = RemotePointerGeometry.relativePoint(
             x: msg.x ?? 0, y: msg.y ?? 0, normalized: msg.normalized == true,
@@ -642,18 +647,41 @@ final class InputInjector: @unchecked Sendable {
         let mainBounds = CGDisplayBounds(CGMainDisplayID())
         let relative = RemotePointerGeometry.relativePoint(x: msg.x ?? 0, y: msg.y ?? 0, normalized: msg.normalized == true, size: mainBounds.size)
         let flags = cgFlags(from: msg.modifiers ?? 0)
+        let desktopWinID: UInt32 = 0xFFFF_FFFF
 
         switch msg.type {
         case "mouse":
             let type = msg.event_type ?? 0
             guard type != 4 else { return }
-            let point = CGPoint(
+            var point = CGPoint(
                 x: mainBounds.origin.x + relative.x,
                 y: mainBounds.origin.y + relative.y
             )
             let button = msg.button ?? 0
             let clickCount = Int64(msg.click_count ?? 1)
             let cgButton: CGMouseButton = button == 1 ? .right : (button == 2 ? .center : .left)
+            if macNativeGesturesEnabled && cgButton == .left && clickCount == 1 {
+                if type == 1 {
+                    snappedMouseDownPoint = nil
+                    if isAXTrustedCached(), let top = topmostWindowAtPoint(point), top.pid > 0 {
+                        bootstrapEnhancedUIIfNeeded(pid: top.pid)
+                        if let snap = probeMagneticAXControl(at: point, pid: top.pid) {
+                            point = snap.center
+                            snappedMouseDownPoint = snap.center
+                            let nx = Float((snap.center.x - mainBounds.minX) / max(1, mainBounds.width))
+                            let ny = Float((snap.center.y - mainBounds.minY) / max(1, mainBounds.height))
+                            if let feedback = onSmartTouchFeedback {
+                                Task { @MainActor in
+                                    feedback(desktopWinID, snap.isCompactSnap, snap.label, snap.role, nx, ny, snap.isTextInput)
+                                }
+                            }
+                        }
+                    }
+                } else if type == 2, let savedSnap = snappedMouseDownPoint {
+                    point = savedSnap
+                    snappedMouseDownPoint = nil
+                }
+            }
             let cgType: CGEventType
             switch (type, cgButton) {
             case (0, _): cgType = .mouseMoved
@@ -703,6 +731,7 @@ final class InputInjector: @unchecked Sendable {
             if type == 0 || type == 1 || type == 2 {
                 inspectAndEmitCursorShape()
             }
+            onInputActivity?(desktopWinID)
 
         case "scroll":
             let point = CGPoint(
@@ -710,6 +739,7 @@ final class InputInjector: @unchecked Sendable {
                 y: mainBounds.origin.y + relative.y
             )
             postPhasedScrollEvent(at: point, msg: msg)
+            onInputActivity?(desktopWinID)
 
         case "key":
             let rawModifiers = msg.modifiers ?? 0
@@ -732,6 +762,7 @@ final class InputInjector: @unchecked Sendable {
                 }
                 postRemoteKey(ev, code: keyCode, down: isDown)
             }
+            onInputActivity?(desktopWinID)
 
         case "text_commit":
             guard let text = msg.text, !text.isEmpty else { return }
@@ -751,6 +782,7 @@ final class InputInjector: @unchecked Sendable {
                 }
                 idx = end
             }
+            onInputActivity?(desktopWinID)
 
         default:
             break
@@ -1681,28 +1713,87 @@ final class InputInjector: @unchecked Sendable {
     }
 
     private func injectUnicodeText(_ text: String) {
-        let utf16 = Array(text.utf16)
-        let chunkSize = 16
-        var idx = 0
-        while idx < utf16.count {
-            let end = min(idx + chunkSize, utf16.count)
-            var slice = Array(utf16[idx..<end])
-            if let down = CGEvent(keyboardEventSource: keyboardSource, virtualKey: 0, keyDown: true),
-               let up = CGEvent(keyboardEventSource: keyboardSource, virtualKey: 0, keyDown: false) {
-                down.flags = []
-                up.flags = []
-                down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
-                up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
-                if silentMode {
-                    down.postToPid(targetPID)
-                    up.postToPid(targetPID)
-                } else {
+        let targetIsFrontmost = (NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID)
+        let useHidTap = !silentMode || targetIsFrontmost
+
+        func postSpecialKey(_ keyCode: CGKeyCode) {
+            guard let down = CGEvent(keyboardEventSource: keyboardSource, virtualKey: keyCode, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: keyboardSource, virtualKey: keyCode, keyDown: false) else { return }
+            down.flags = []
+            up.flags = []
+            if useHidTap {
+                if !silentMode {
                     bringTargetWindowToFront(windowID: targetWindowID, rawFrame: fallbackFrame, windowLayer: 0, clickPoint: nil)
-                    down.post(tap: .cghidEventTap)
-                    up.post(tap: .cghidEventTap)
+                }
+                down.post(tap: .cghidEventTap)
+                up.post(tap: .cghidEventTap)
+            } else {
+                down.postToPid(targetPID)
+                up.postToPid(targetPID)
+            }
+            usleep(3_000)
+        }
+
+        func postPlainSegment(_ segment: String) {
+            let utf16 = Array(segment.utf16)
+            let chunkSize = 16
+            var idx = 0
+            while idx < utf16.count {
+                var end = min(idx + chunkSize, utf16.count)
+                // Never split a UTF-16 surrogate pair (Emoji / CJK Ext-B) across CGEvent chunks.
+                if end < utf16.count, (0xD800...0xDBFF).contains(utf16[end - 1]), end > idx + 1 {
+                    end -= 1
+                }
+                var slice = Array(utf16[idx..<end])
+                if let down = CGEvent(keyboardEventSource: keyboardSource, virtualKey: 0, keyDown: true),
+                   let up = CGEvent(keyboardEventSource: keyboardSource, virtualKey: 0, keyDown: false) {
+                    down.flags = []
+                    up.flags = []
+                    down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
+                    up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
+                    if useHidTap {
+                        if !silentMode {
+                            bringTargetWindowToFront(windowID: targetWindowID, rawFrame: fallbackFrame, windowLayer: 0, clickPoint: nil)
+                        }
+                        down.post(tap: .cghidEventTap)
+                        up.post(tap: .cghidEventTap)
+                    } else {
+                        down.postToPid(targetPID)
+                        up.postToPid(targetPID)
+                    }
+                }
+                idx = end
+                if idx < utf16.count {
+                    usleep(3_000)
                 }
             }
-            idx = end
+        }
+
+        var segment = ""
+        let chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "\r" || ch == "\n" {
+                if !segment.isEmpty {
+                    postPlainSegment(segment)
+                    segment = ""
+                }
+                if ch == "\r" && i + 1 < chars.count && chars[i + 1] == "\n" { i += 1 }
+                postSpecialKey(36)
+            } else if ch == "\t" {
+                if !segment.isEmpty {
+                    postPlainSegment(segment)
+                    segment = ""
+                }
+                postSpecialKey(48)
+            } else {
+                segment.append(ch)
+            }
+            i += 1
+        }
+        if !segment.isEmpty {
+            postPlainSegment(segment)
         }
     }
 

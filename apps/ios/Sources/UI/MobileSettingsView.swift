@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Settings shared by the pairing and connected workspaces.
+/// Compact Precision Utility Settings & Profile screen shared by lobby and connected workspaces.
 public struct MobileSettingsView: View {
     public var viewModel: MobileSessionViewModel
     public let isConnected: Bool
@@ -10,6 +10,10 @@ public struct MobileSettingsView: View {
     private let l10n = L10nStore.shared
 
     @State private var showDiagSheet = false
+    @State private var showLogoutConfirm = false
+    @State private var showPaywallSheet = false
+    @AppStorage("tally.ios.unlimited_direct_quality") private var allowUnlimitedDirectQuality: Bool = false
+    @AppStorage("tally.ios.mac_native_gestures") private var macNativeGesturesEnabled: Bool = false
 
     public init(viewModel: MobileSessionViewModel, isConnected: Bool) {
         self.viewModel = viewModel
@@ -20,147 +24,179 @@ public struct MobileSettingsView: View {
         let palette = DingPinMobilePalette.palette(for: colorScheme)
 
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: BrushedReelTokens.sectionGap) {
-                    WorkbenchTitle(title: l10n.t("mobile.tab.mine", default: "我的"), palette: palette)
-                    if viewModel.cloudAccount.isCloudEnabled {
-                        cloudAccountPlate(palette: palette)
-                    }
+            ZStack {
+                FlightDeckStageBackground(palette: palette)
 
-                    // Common preferences surfaced directly
-                    ReelSettingsSection {
-                        Toggle(
-                            isOn: Binding(
-                                get: { viewModel.autoReconnectLastHost },
-                                set: { viewModel.setAutoReconnectLastHost($0) }
-                            )
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(l10n.t("mobile.tab.mine", default: "我的"))
+                                .font(.system(size: 24, weight: .bold))
+                                .tracking(-0.4)
+                                .foregroundStyle(palette.ink)
+                            Spacer()
+                            Text("v\(AppUpdateService.currentVersion)")
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                .foregroundStyle(palette.tertiary)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+
+                        if viewModel.cloudAccount.isCloudEnabled {
+                            compactAccountCard(palette: palette)
+                                .padding(.horizontal, 16)
+                        }
+
+                        FlightDeckRisingSheet(
+                            title: l10n.t("mobile.settings.section_remote"),
+                            meta: l10n.t("settings.group_general", default: "通用"),
+                            palette: palette
                         ) {
-                            HStack(spacing: 12) {
-                                Image(systemName: "bolt")
-                                    .font(.system(size: 16, weight: .regular))
-                                    .foregroundStyle(palette.ink)
-                                    .frame(width: 22)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(l10n.t("pair.auto_reconnect", default: "启动自动重连"))
-                                        .foregroundStyle(palette.ink)
-                                    Text(l10n.t("connection.reconnect_method"))
-                                        .font(.caption)
-                                        .foregroundStyle(palette.muted)
+                            VStack(alignment: .leading, spacing: 14) {
+                                // Group 1: Remote Control preferences
+                                PrecisionSettingsGroup(title: "", palette: palette) {
+                                    Toggle(
+                                        isOn: Binding(
+                                            get: { viewModel.autoReconnectLastHost },
+                                            set: { viewModel.setAutoReconnectLastHost($0) }
+                                        )
+                                    ) {
+                                        settingsIconLabel("bolt.fill", l10n.t("pair.auto_reconnect", default: "启动自动重连"), palette: palette)
+                                    }
+                                    .tint(palette.stateOk)
+
+                                    Divider().overlay(palette.border)
+
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text(l10n.t("ws.default_quality"))
+                                            .font(.system(size: 13.5, weight: .medium))
+                                            .foregroundStyle(palette.ink)
+                                        compactQualitySegmentBar(palette: palette)
+                                    }
+
+                                    Divider().overlay(palette.border)
+
+                                    Toggle(isOn: $macNativeGesturesEnabled) {
+                                        settingsIconLabel("hand.draw", l10n.t("mobile.settings.mac_native_gestures"), palette: palette)
+                                    }
+                                    .tint(palette.stateOk)
+                                    .onChange(of: macNativeGesturesEnabled) { _, _ in
+                                        viewModel.refreshRemotePreferences()
+                                    }
+
+                                    Divider().overlay(palette.border)
+
+                                    Toggle(isOn: $allowUnlimitedDirectQuality) {
+                                        settingsIconLabel("sparkles.tv", l10n.t("mobile.settings.unlimited_quality"), palette: palette)
+                                    }
+                                    .tint(palette.stateOk)
+                                    .onChange(of: allowUnlimitedDirectQuality) { _, _ in
+                                        viewModel.refreshRemotePreferences()
+                                    }
+                                }
+
+                                // Group 2: General
+                                PrecisionSettingsGroup(title: l10n.t("settings.group_general", default: "通用"), palette: palette) {
+                                    NavigationLink {
+                                        AppearanceModePickerSubView(viewModel: viewModel, palette: palette)
+                                    } label: {
+                                        settingsNavRow(
+                                            icon: "circle.lefthalf.filled",
+                                            title: l10n.t("theme.title", default: "外观主题"),
+                                            value: l10n.t(viewModel.appearanceMode.labelKey),
+                                            palette: palette
+                                        )
+                                    }
+
+                                    Divider().overlay(palette.border)
+
+                                    NavigationLink {
+                                        LanguagePickerSubView(palette: palette)
+                                    } label: {
+                                        settingsNavRow(
+                                            icon: "globe",
+                                            title: l10n.t("lang.title", default: "界面语言"),
+                                            value: l10n.language.fixedDisplayName,
+                                            palette: palette
+                                        )
+                                    }
+                                }
+
+                                // Group 3: Advanced & About
+                                PrecisionSettingsGroup(title: l10n.t("mobile.settings.section_advanced"), palette: palette) {
+                                    Button {
+                                        showDiagSheet = true
+                                    } label: {
+                                        settingsNavRow(
+                                            icon: "speedometer",
+                                            title: l10n.t("tab.link_diagnostics"),
+                                            value: "",
+                                            palette: palette
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Divider().overlay(palette.border)
+
+                                    NavigationLink {
+                                        AboutDingPinSubView(
+                                            viewModel: viewModel,
+                                            palette: palette,
+                                            onOpenDiagnostics: { showDiagSheet = true }
+                                        )
+                                    } label: {
+                                        settingsNavRow(
+                                            icon: "info.circle",
+                                            title: l10n.t("update.about_title", default: "关于与更新"),
+                                            value: "v\(AppUpdateService.currentVersion)",
+                                            palette: palette
+                                        )
+                                    }
+                                }
+
+                                // Anti-misclick Hold-to-Confirm Logout (hold-to-confirm-fill-button)
+                                if viewModel.cloudAccount.isCloudEnabled {
+                                    HoldToConfirmFillButton(
+                                        text: "长按 \(l10n.t("cloud.account.logout", default: "退出登录"))",
+                                        holdingHint: "继续按住退出账号…",
+                                        nudgeText: "请长按 1 秒以防误触",
+                                        doneText: "正在退出…",
+                                        accentColor: palette.stateAlert,
+                                        palette: palette
+                                    ) {
+                                        Task {
+                                            viewModel.disconnect()
+                                            await viewModel.cloudAccount.logout()
+                                        }
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.top, 6)
                                 }
                             }
+                            .padding(.bottom, 28)
+                            .foregroundStyle(palette.ink)
                         }
-                        .tint(palette.vermilion)
-
-                        Divider()
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(l10n.t("ws.default_quality"))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(palette.ink)
-                            compactQualitySegmentBar(palette: palette)
-                            Text(l10n.t("ws.default_quality_hint"))
-                                .font(.caption)
-                                .foregroundStyle(palette.muted)
-                        }
-
-                        Divider()
-
-                        NavigationLink {
-                            AppearanceModePickerSubView(viewModel: viewModel, palette: palette)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "circle.lefthalf.filled")
-                                    .font(.system(size: 16, weight: .regular))
-                                    .foregroundStyle(palette.ink)
-                                    .frame(width: 22)
-                                Text(l10n.t("theme.title", default: "外观主题"))
-                                    .foregroundStyle(palette.ink)
-                                Spacer()
-                                Text(l10n.t(viewModel.appearanceMode.labelKey))
-                                    .font(.subheadline)
-                                    .foregroundStyle(palette.muted)
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-
-                        NavigationLink {
-                            LanguagePickerSubView(palette: palette)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "globe")
-                                    .font(.system(size: 16, weight: .regular))
-                                    .foregroundStyle(palette.ink)
-                                    .frame(width: 22)
-                                Text(l10n.t("lang.title", default: "界面语言"))
-                                    .foregroundStyle(palette.ink)
-                                Spacer()
-                                Text(l10n.language.fixedDisplayName)
-                                    .font(.subheadline)
-                                    .foregroundStyle(palette.muted)
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                    } header: {
-                        Text(l10n.t("settings.group_general", default: "通用"))
-                    }
-
-                    // More tools & About
-                    ReelSettingsSection {
-                        Button {
-                            showDiagSheet = true
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "speedometer")
-                                    .font(.system(size: 16, weight: .regular))
-                                    .foregroundStyle(palette.ink)
-                                    .frame(width: 22)
-                                Text(l10n.t("tab.link_diagnostics"))
-                                    .foregroundStyle(palette.ink)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-
-                        NavigationLink {
-                            AboutDingPinSubView(
-                                viewModel: viewModel,
-                                palette: palette,
-                                onOpenDiagnostics: { showDiagSheet = true }
-                            )
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "info.circle")
-                                    .font(.system(size: 16, weight: .regular))
-                                    .foregroundStyle(palette.ink)
-                                    .frame(width: 22)
-                                Text(l10n.t("update.about_title", default: "About & Updates"))
-                                    .foregroundStyle(palette.ink)
-                                Spacer()
-                                Text("v\(AppUpdateService.currentVersion)")
-                                    .font(.subheadline.monospacedDigit())
-                                    .foregroundStyle(palette.muted)
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                    } header: {
-                        Text(l10n.t("settings.group_about", default: "关于"))
                     }
                 }
-                .padding(.horizontal, BrushedReelTokens.pageMargin)
-                .padding(.bottom, BrushedReelTokens.pageMargin)
-                .foregroundStyle(palette.ink)
-                .tint(palette.azure)
             }
-            .background(BrushedReelBackdrop(isDark: palette.isDark).ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            .alert(l10n.t("mobile.settings.logout_confirm_title"), isPresented: $showLogoutConfirm) {
+                Button(l10n.t("btn.cancel"), role: .cancel) {}
+                Button(l10n.t("cloud.account.logout", default: "退出登录"), role: .destructive) {
+                    Task {
+                        viewModel.disconnect()
+                        await viewModel.cloudAccount.logout()
+                    }
+                }
+            } message: {
+                Text(l10n.t("mobile.settings.logout_confirm_body"))
+            }
+            .sheet(isPresented: $showPaywallSheet) {
+                ProUpgradePaywallSheetView(
+                    cloudAccount: viewModel.cloudAccount,
+                    onDismiss: { showPaywallSheet = false }
+                )
+            }
             .sheet(isPresented: $showDiagSheet) {
                 LinkDiagnosticsSheetView(
                     store: viewModel.diagStore,
@@ -180,8 +216,42 @@ public struct MobileSettingsView: View {
         }
     }
 
+    private func settingsIconLabel(_ icon: String, _ title: String, palette: DingPinMobilePalette) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(palette.muted)
+                .frame(width: 20)
+            Text(title)
+                .font(.system(size: 14))
+                .foregroundStyle(palette.ink)
+        }
+    }
+
+    private func settingsNavRow(icon: String, title: String, value: String, palette: DingPinMobilePalette) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(palette.muted)
+                .frame(width: 20)
+            Text(title)
+                .font(.system(size: 14))
+                .foregroundStyle(palette.ink)
+            Spacer()
+            if !value.isEmpty {
+                Text(value)
+                    .font(.system(size: 13).monospacedDigit())
+                    .foregroundStyle(palette.muted)
+            }
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(palette.muted.opacity(0.6))
+        }
+        .contentShape(Rectangle())
+    }
+
     private func compactQualitySegmentBar(palette: DingPinMobilePalette) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach(StreamQualityPreset.compactCases) { tier in
                 let selected = viewModel.streamQualityPreset.compactTier == tier
                 Button {
@@ -190,124 +260,133 @@ public struct MobileSettingsView: View {
                     }
                 } label: {
                     Text(tier.compactLabel)
-                        .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                        .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                         .foregroundStyle(selected ? palette.ctaInk : palette.ink)
                         .frame(maxWidth: .infinity)
-                        .frame(minHeight: 34)
-                        .background(selected ? palette.ctaStart : Color.clear, in: Capsule())
-                        .contentShape(Capsule())
+                        .frame(height: 30)
+                        .background(selected ? palette.ctaStart : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(3)
-        .background(palette.recessed, in: Capsule())
+        .background(palette.recessed, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
-    /// iOS App Store compliant read-only cloud account & membership plate in Porcelain Deck craft.
-    private func cloudAccountPlate(palette: DingPinMobilePalette) -> some View {
+    /// Flight Deck cockpit account panel with 3-col telemetry strip and Pro upgrade trigger.
+    private func compactAccountCard(palette: DingPinMobilePalette) -> some View {
         let account = viewModel.cloudAccount
-        let metal = palette.isDark ? BrushedReelTokens.dark : BrushedReelTokens.light
         let ent = account.entitlement
-        return VStack(alignment: .leading, spacing: 14) {
+        let displayName = account.user?.displayName.isEmpty == false
+            ? account.user!.displayName
+            : (account.user?.identifier ?? "Tally")
+
+        return VStack(spacing: 12) {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
+                Circle()
+                    .fill(palette.surface)
+                    .overlay(Circle().strokeBorder(palette.border, lineWidth: 0.75))
+                    .frame(width: 42, height: 42)
+                    .overlay {
+                        Text(String(displayName.prefix(1)).uppercased())
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(palette.ink)
+                    }
+
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
-                        Text(account.user?.displayName.isEmpty == false ? account.user!.displayName : (account.user?.identifier ?? "Tally"))
-                            .font(.system(size: 20, weight: .medium, design: .serif))
+                        Text(displayName)
+                            .font(.system(size: 17, weight: .bold))
                             .foregroundStyle(palette.ink)
                             .lineLimit(1)
-                        Text(ent.plan.badgeLabel)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(account.isPro ? metal.chipButterInk : metal.chipMistInk)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(account.isPro ? metal.chipButter : metal.chipMist, in: Capsule())
+                        if account.isPro {
+                            FlightDeckStatePill(
+                                ent.plan.badgeLabel,
+                                tone: .ok,
+                                palette: palette
+                            )
+                        } else {
+                            Text(ent.plan.badgeLabel)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.muted)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(palette.tabWell, in: Capsule())
+                                .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.6))
+                        }
                     }
-                    if let email = account.user?.identifier, !email.isEmpty {
-                        Text(email)
-                            .font(.caption)
+                    if !account.planExpiresAtText.isEmpty {
+                        Text(account.planExpiresAtText)
+                            .font(.system(size: 12))
                             .foregroundStyle(palette.muted)
+                            .lineLimit(1)
                     }
                 }
-                Spacer()
+
+                Spacer(minLength: 4)
+
                 Button {
                     Task { await account.refreshAll() }
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.ink)
-                        .frame(width: 38, height: 38)
-                        .background(palette.recessed, in: Circle())
+                        .frame(width: 36, height: 36)
+                        .background(palette.surface, in: Circle())
+                        .overlay(Circle().strokeBorder(palette.border, lineWidth: 0.6))
                 }
                 .buttonStyle(.plain)
             }
 
-            HStack(spacing: 10) {
-                quotaChip(label: "绑定上限", value: "\(ent.limits.maxSyncedHosts) 台", palette: palette)
-                quotaChip(label: "托管中继", value: ent.features.proRelay ? "Pro 已开" : "自动直连", palette: palette)
-            }
-
-            Text(l10n.t("cloud.ios.synced_readonly_note", default: "会员与配额状态已通过云端账号自动同步。"))
-                .font(.caption)
-                .foregroundStyle(palette.muted)
+            FlightDeckStatStrip(
+                items: [
+                    ("主机配额", "\(viewModel.savedDevices.count) / \(account.effectiveMaxBoundHosts)"),
+                    ("全球中继", ent.features.proRelay ? "已开通" : "Pro 专属"),
+                    ("当前方案", account.isPro ? "PRO" : "FREE")
+                ],
+                palette: palette
+            )
 
             Button {
-                Task {
-                    viewModel.disconnect()
-                    await account.logout()
-                }
+                showPaywallSheet = true
             } label: {
-                Text(l10n.t("cloud.account.logout", default: "退出登录"))
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(palette.ink)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 42)
-                    .background(palette.recessed, in: Capsule())
-                    .overlay(Capsule().strokeBorder(palette.borderStrong, lineWidth: 0.7))
+                HStack(spacing: 6) {
+                    Image(systemName: "bolt.fill")
+                    Text(account.isPro ? "续费或兑换 Pro 权益" : "升级 Tally Pro")
+                }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                FlightDeckButtonStyle(
+                    background: palette.ctaStart,
+                    foreground: palette.ctaInk,
+                    minHeight: 44
+                )
+            )
         }
-        .padding(20)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(palette.border, lineWidth: 0.6))
-        .shadow(color: .black.opacity(palette.isDark ? 0 : 0.04), radius: 16, y: 5)
-    }
-
-    private func quotaChip(label: String, value: String, palette: DingPinMobilePalette) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(.system(size: 11))
-                .foregroundStyle(palette.muted)
-            Text(value)
-                .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(palette.ink)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.recessed, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
-private struct ReelSettingsSection<Content: View, Header: View>: View {
-    @Environment(\.colorScheme) private var scheme
+private struct PrecisionSettingsGroup<Content: View>: View {
+    let title: String
+    let palette: DingPinMobilePalette
     @ViewBuilder var content: () -> Content
-    @ViewBuilder var header: () -> Header
 
     var body: some View {
-        let p = scheme == .dark ? BrushedReelTokens.dark : BrushedReelTokens.light
-        VStack(alignment: .leading, spacing: 10) {
-            header()
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(p.secondary)
-                .padding(.horizontal, 4)
-            VStack(alignment: .leading, spacing: 16) { content() }
+        VStack(alignment: .leading, spacing: 0) {
+            if !title.isEmpty {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(palette.tertiary)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 6)
+                Rectangle().fill(palette.border).frame(height: 0.5)
+            }
+            VStack(alignment: .leading, spacing: 11) { content() }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(BrushedReelTokens.cardPadding)
-                .font(.system(size: 15, weight: .regular))
-                .background(ReelPlate())
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            Rectangle().fill(palette.border).frame(height: 0.5)
         }
     }
 }
@@ -318,31 +397,44 @@ private struct AppearanceModePickerSubView: View {
     private let l10n = L10nStore.shared
 
     var body: some View {
-        List {
-            Section {
-                ForEach(AppAppearanceMode.allCases) { mode in
-                    Button {
-                        viewModel.setAppearanceMode(mode)
-                    } label: {
-                        HStack {
-                            Text(l10n.t(mode.labelKey))
-                                .foregroundStyle(palette.ink)
-                            Spacer()
-                            if viewModel.appearanceMode == mode {
-                                Image(systemName: "checkmark")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(palette.azure)
-                            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(l10n.t("theme.subtitle"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.tertiary)
+                    .padding(.horizontal, 4)
+                VStack(spacing: 0) {
+                    ForEach(Array(AppAppearanceMode.allCases.enumerated()), id: \.element.id) { idx, mode in
+                        if idx > 0 {
+                            Rectangle().fill(palette.border).frame(height: 0.5).padding(.horizontal, 16)
                         }
+                        Button {
+                            viewModel.setAppearanceMode(mode)
+                        } label: {
+                            HStack {
+                                Text(l10n.t(mode.labelKey))
+                                    .font(.system(size: 14.5, weight: .medium))
+                                    .foregroundStyle(palette.ink)
+                                Spacer()
+                                if viewModel.appearanceMode == mode {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(palette.selectedViolet)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 48)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-            } footer: {
-                Text(l10n.t("theme.subtitle"))
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.border, lineWidth: 0.6))
             }
+            .padding(BrushedReelTokens.pageMargin)
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(BrushedReelBackdrop(isDark: palette.isDark).ignoresSafeArea())
+        .background(palette.canvas.ignoresSafeArea())
         .navigationTitle(l10n.t("theme.title", default: "外观主题"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -353,31 +445,44 @@ private struct LanguagePickerSubView: View {
     private let l10n = L10nStore.shared
 
     var body: some View {
-        List {
-            Section {
-                ForEach(AppLanguage.allCases) { lang in
-                    Button {
-                        l10n.setLanguage(lang)
-                    } label: {
-                        HStack {
-                            Text(lang.fixedDisplayName)
-                                .foregroundStyle(palette.ink)
-                            Spacer()
-                            if l10n.language == lang {
-                                Image(systemName: "checkmark")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(palette.azure)
-                            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(l10n.t("lang.subtitle"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.tertiary)
+                    .padding(.horizontal, 4)
+                VStack(spacing: 0) {
+                    ForEach(Array(AppLanguage.allCases.enumerated()), id: \.element.id) { idx, lang in
+                        if idx > 0 {
+                            Rectangle().fill(palette.border).frame(height: 0.5).padding(.horizontal, 16)
                         }
+                        Button {
+                            l10n.setLanguage(lang)
+                        } label: {
+                            HStack {
+                                Text(lang.fixedDisplayName)
+                                    .font(.system(size: 14.5, weight: .medium))
+                                    .foregroundStyle(palette.ink)
+                                Spacer()
+                                if l10n.language == lang {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(palette.selectedViolet)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 48)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-            } footer: {
-                Text(l10n.t("lang.subtitle"))
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.border, lineWidth: 0.6))
             }
+            .padding(BrushedReelTokens.pageMargin)
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(BrushedReelBackdrop(isDark: palette.isDark).ignoresSafeArea())
+        .background(palette.canvas.ignoresSafeArea())
         .navigationTitle(l10n.t("lang.title", default: "界面语言"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -394,59 +499,65 @@ private struct AboutDingPinSubView: View {
     @State private var openDiagnosticsOnDismiss = false
 
     var body: some View {
-        List {
-            Section {
-                HStack(spacing: 14) {
-                    PrismBrandMark(size: 48)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(l10n.t("app.name")).font(.title2)
-                        Text(l10n.t("app.tagline"))
-                        Text(l10n.t("app.story")).font(.body).foregroundStyle(palette.muted)
-                            .fixedSize(horizontal: false, vertical: true)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 12) {
+                        PrismBrandMark(size: 40)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(l10n.t("app.name")).font(.system(size: 16, weight: .semibold)).foregroundStyle(palette.ink)
+                            Text(l10n.t("app.tagline")).font(.system(size: 12.5)).foregroundStyle(palette.muted)
+                        }
                     }
+                    Text(l10n.t("app.story"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.muted)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.vertical, 6)
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border, lineWidth: 0.6))
 
-
-            }
-
-            Section {
-                UpdateCheckSection(
-                    channel: viewModel.updateChannel,
-                    state: viewModel.updateState,
-                    palette: palette,
-                    onSelectChannel: { viewModel.setUpdateChannel($0) },
-                    onCheck: { viewModel.checkForUpdates() },
-                    onVersionTap: {
-                        let now = ContinuousClock().now
-                        if let lastVersionTap, lastVersionTap.duration(to: now) >= .seconds(2) {
-                            versionTaps = 0
+                VStack(alignment: .leading, spacing: 10) {
+                    UpdateCheckSection(
+                        channel: viewModel.updateChannel,
+                        state: viewModel.updateState,
+                        palette: palette,
+                        onSelectChannel: { viewModel.setUpdateChannel($0) },
+                        onCheck: { viewModel.checkForUpdates() },
+                        onVersionTap: {
+                            let now = ContinuousClock().now
+                            if let lastVersionTap, lastVersionTap.duration(to: now) >= .seconds(2) {
+                                versionTaps = 0
+                            }
+                            lastVersionTap = now
+                            versionTaps += 1
+                            if versionTaps == 10 {
+                                versionTaps = 0
+                                showOperations = true
+                            }
                         }
-                        lastVersionTap = now
-                        versionTaps += 1
-                        if versionTaps == 10 {
-                            versionTaps = 0
-                            showOperations = true
-                        }
-                    }
-                )
-            }
-            if !DingPinTransportBridge.managedNetworkEndpoints.is_cloud_managed {
-                Section(header: Text(l10n.t("ops.network.selfhost_section", default: "Self-Hosted Network Service"))) {
-                    Text(l10n.t("ops.network.selfhost_desc", default: "LAN, direct IP, and Tailscale work without a server."))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Button(l10n.t("ops.network.title", default: "Operations & Diagnostics")) {
+                    )
+                }
+                .padding(14)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border, lineWidth: 0.6))
+
+                if !DingPinTransportBridge.managedNetworkEndpoints.is_cloud_managed {
+                    Button(l10n.t("ops.network.title", default: "自建与网络运维")) {
                         showOperations = true
                     }
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(palette.azure)
+                    .padding(.horizontal, 4)
                 }
             }
-
+            .padding(BrushedReelTokens.pageMargin)
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(BrushedReelBackdrop(isDark: palette.isDark).ignoresSafeArea())
-        .navigationTitle(l10n.t("update.about_title", default: "About & Updates"))
+        .background(palette.canvas.ignoresSafeArea())
+        .navigationTitle(l10n.t("update.about_title", default: "关于与更新"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showOperations, onDismiss: {
             if openDiagnosticsOnDismiss {

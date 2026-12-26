@@ -2,8 +2,8 @@
 "CFBundleDisplayName" = "Tally Agent";
 "CFBundleName" = "Tally Agent";
 "NSScreenCaptureUsageDescription" = "O Tally usa a gravação de tela para visualizar as janelas ou telas escolhidas, detectar alterações e exibi-las nos dispositivos conectados.";
-"NSMicrophoneUsageDescription" = "O Tally acessa seu microfone apenas quando você ativa a escuta de duas faixas para transcrever sua voz e cancelar ecos.";
-"NSSpeechRecognitionUsageDescription" = "O Tally usa o reconhecimento de fala apenas com a escuta ativa para transcrever o áudio da janela localmente.";
+"NSMicrophoneUsageDescription" = "O Tally Agent acessa o microfone apenas quando você pressiona para falar ou ditar texto para o computador conectado.";
+"NSSpeechRecognitionUsageDescription" = "O Tally Agent usa o reconhecimento de fala apenas quando você dita respostas ou texto para suas sessões remotas.";
 "NSCalendarsUsageDescription" = "O Tally lê seus eventos de calendário em modo somente leitura para oferecer escuta rápida pré-reunião sem alterar ou enviar dados.";
 "NSCalendarsFullAccessUsageDescription" = "O Tally lê seus eventos de calendário em modo somente leitura para oferecer escuta rápida pré-reunião sem alterar ou enviar dados.";
 "NSLocalNetworkUsageDescription" = "O Tally usa a rede local apenas para descoberta na LAN e transmissão P2P criptografada ativada por você.";

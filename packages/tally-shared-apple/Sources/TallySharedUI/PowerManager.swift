@@ -84,6 +84,7 @@ public final class PowerManager {
     }
 
     nonisolated(unsafe) private var tokens: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var distributedTokens: [NSObjectProtocol] = []
     private let assertionBox = AssertionBox()
 
     public private(set) var isKeepAwakeActive: Bool = false
@@ -93,11 +94,13 @@ public final class PowerManager {
     public var onWake: (() -> Void)?
     public var onSystemSleep: (() -> Void)?
     public var onSystemWake: (() -> Void)?
+    public var onScreenLockChanged: ((Bool) -> Void)?
     public var onScreenParametersChanged: (() -> Void)?
 
     public init() {
         self.isScreenLocked = Self.queryScreenLocked()
         let wsCenter = NSWorkspace.shared.notificationCenter
+        let distCenter = DistributedNotificationCenter.default()
 
         tokens.append(wsCenter.addObserver(
             forName: NSWorkspace.willSleepNotification,
@@ -111,14 +114,27 @@ public final class PowerManager {
         })
 
         tokens.append(wsCenter.addObserver(
+            forName: NSWorkspace.willPowerOffNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                DiagnosticLogger.power.info("System will power off -> notifying remote host")
+                self?.onSystemSleep?()
+            }
+        })
+
+        tokens.append(wsCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.isScreenLocked = Self.queryScreenLocked()
-                DiagnosticLogger.power.info("System did wake -> refreshing transport and cloud state")
+                let locked = Self.queryScreenLocked()
+                self?.isScreenLocked = locked
+                DiagnosticLogger.power.info("System did wake (locked=\(locked)) -> refreshing transport and cloud state")
                 self?.onSystemWake?()
+                self?.onScreenLockChanged?(locked)
             }
         })
 
@@ -128,9 +144,11 @@ public final class PowerManager {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.isScreenLocked = Self.queryScreenLocked()
-                DiagnosticLogger.power.info("Screens did sleep -> pausing active capture streams")
+                let locked = Self.queryScreenLocked()
+                self?.isScreenLocked = locked
+                DiagnosticLogger.power.info("Screens did sleep (locked=\(locked)) -> pausing active capture streams")
                 self?.onSleep?()
+                self?.onScreenLockChanged?(locked)
             }
         })
 
@@ -143,6 +161,7 @@ public final class PowerManager {
                 self?.isScreenLocked = true
                 DiagnosticLogger.power.info("Session locked/resigned -> pausing active capture streams")
                 self?.onSleep?()
+                self?.onScreenLockChanged?(true)
             }
         })
 
@@ -152,9 +171,11 @@ public final class PowerManager {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.isScreenLocked = Self.queryScreenLocked()
-                DiagnosticLogger.power.info("Screens did wake -> resuming/reconnecting active pins")
+                let locked = Self.queryScreenLocked()
+                self?.isScreenLocked = locked
+                DiagnosticLogger.power.info("Screens did wake (locked=\(locked)) -> resuming/reconnecting active pins")
                 self?.onWake?()
+                self?.onScreenLockChanged?(locked)
             }
         })
 
@@ -164,8 +185,35 @@ public final class PowerManager {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
+                let locked = Self.queryScreenLocked()
+                self?.isScreenLocked = locked
+                DiagnosticLogger.power.info("Session active (locked=\(locked)) -> resuming/reconnecting active pins")
+                self?.onWake?()
+                self?.onScreenLockChanged?(locked)
+            }
+        })
+
+        distributedTokens.append(distCenter.addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.isScreenLocked = true
+                DiagnosticLogger.power.info("Screen locked notification received")
+                self?.onScreenLockChanged?(true)
+            }
+        })
+
+        distributedTokens.append(distCenter.addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
                 self?.isScreenLocked = false
-                DiagnosticLogger.power.info("Session active -> resuming/reconnecting active pins")
+                DiagnosticLogger.power.info("Screen unlocked notification received")
+                self?.onScreenLockChanged?(false)
                 self?.onWake?()
             }
         })
@@ -199,12 +247,45 @@ public final class PowerManager {
         )
         if status == kIOReturnSuccess {
             DiagnosticLogger.power.info("Declared user activity to wake display cleanly")
+            if activityID != 0 {
+                Task.detached {
+                    try? await Task.sleep(for: .seconds(2))
+                    IOPMAssertionRelease(activityID)
+                }
+            }
         }
+    }
+
+    /// Wakes the main display if currently asleep and waits up to `timeoutSeconds` for WindowServer to wake.
+    /// Returns true when the display is awake (still re-check `queryScreenLocked()` afterwards).
+    public func ensureDisplayAwake(timeoutSeconds: Double = 3.0) async -> Bool {
+        if !Self.queryDisplayAsleep() {
+            return true
+        }
+        wakeDisplayIfNeeded()
+        let deadline = Date().addingTimeInterval(max(0.4, timeoutSeconds))
+        while Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(150))
+            if !Self.queryDisplayAsleep() {
+                return true
+            }
+        }
+        return !Self.queryDisplayAsleep()
+    }
+
+    public static func queryDisplayAsleep() -> Bool {
+        CGDisplayIsAsleep(CGMainDisplayID()) != 0
     }
 
     public static func queryScreenLocked() -> Bool {
         guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
             return false
+        }
+        if let onConsole = dict[kCGSessionOnConsoleKey as String] as? Bool, !onConsole {
+            return true
+        }
+        if let onConsoleNum = dict[kCGSessionOnConsoleKey as String] as? NSNumber, !onConsoleNum.boolValue {
+            return true
         }
         if let locked = dict["CGSSessionScreenIsLocked"] as? Bool {
             return locked
@@ -220,6 +301,9 @@ public final class PowerManager {
         for token in tokens {
             NSWorkspace.shared.notificationCenter.removeObserver(token)
             NotificationCenter.default.removeObserver(token)
+        }
+        for token in distributedTokens {
+            DistributedNotificationCenter.default().removeObserver(token)
         }
     }
 }

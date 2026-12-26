@@ -177,6 +177,10 @@ public final class AppState {
         studioDrawer?.close()
         homeWindowController.close()
         permissionGuideWindow.close()
+        let cloud = cloudAccount
+        Task.detached(priority: .userInitiated) {
+            await cloud.notifyHostOfflineNow()
+        }
         companionController?.stop(synchronousForShutdown: true)
         agentHooks.stop()
         cloudAccount.stopBackgroundLifecycle()
@@ -211,6 +215,10 @@ public final class AppState {
             guard let self, self.canUseMainFeatures else { return }
             self.companionController?.remoteSystemDidWake()
             self.cloudAccount.refreshAfterSystemWake()
+        }
+
+        powerManager.onScreenLockChanged = { [weak self] locked in
+            self?.companionController?.remoteScreenLockDidChange(locked)
         }
 
         powerManager.onScreenParametersChanged = { [weak self] in
@@ -666,6 +674,25 @@ public final class AppState {
         return max(0, min(k, min(m, c)))
     }
 
+    var isAlertsMutedEffective: Bool {
+        if persisted.watchAlertsPaused { return true }
+        if let until = persisted.alertsMutedUntil, until > Date() { return true }
+        return false
+    }
+
+    func muteAlertsFor(minutes: Int) {
+        persisted.alertsMutedUntil = Date().addingTimeInterval(TimeInterval(max(1, minutes) * 60))
+        schedulePersist()
+        refreshSpatialHUDs()
+    }
+
+    func resumeAlerts() {
+        persisted.watchAlertsPaused = false
+        persisted.alertsMutedUntil = nil
+        schedulePersist()
+        refreshSpatialHUDs()
+    }
+
     func presenceRoutingDecision(forPIDs pids: [Int32], windowID: UInt32?, allowRemote: Bool) -> AlertRoutingDecision {
         let cfg = persisted.agentHookConfig
         let locked = isHostScreenLocked
@@ -673,7 +700,7 @@ public final class AppState {
         if !locked, let frontApp = NSWorkspace.shared.frontmostApplication {
             let frontPID = frontApp.processIdentifier
             if pids.contains(frontPID) {
-                if let windowID, AXIsProcessTrusted(), let focusedID = AXWindowLookup.focusedWindowID(pid: frontPID) {
+                if let windowID, windowID != 0, AXIsProcessTrusted(), let focusedID = AXWindowLookup.focusedWindowID(pid: frontPID) {
                     isTargetFocused = (focusedID == windowID)
                 } else {
                     isTargetFocused = true
@@ -688,7 +715,7 @@ public final class AppState {
             hasConnectedMobile: hasMobile,
             awayThresholdSeconds: cfg.presenceAwaySeconds,
             alwaysExternalPush: cfg.alwaysDispatchExternalPush,
-            alertsPaused: persisted.watchAlertsPaused
+            alertsPaused: isAlertsMutedEffective
         )
         let webhookReady = cfg.botExternalPushEnabled && persisted.webhookConfig.provider != .disabled
         return AlertPresenceRouter.route(snapshot, allowRemote: allowRemote, externalPushConfigured: webhookReady)
@@ -727,6 +754,18 @@ public final class AppState {
         agentHooks.markUnpinnedAlertsRead([event.id])
     }
 
+    func markAllCapsuleAlertsRead() {
+        agentHooks.markAllAlertsRead()
+    }
+
+    func jumpToLatestCapsuleAlert() {
+        if let first = totalUnreadCapsuleAlerts.first {
+            visitCapsuleAlert(first)
+        } else if let latest = agentHooks.sessions.values.sorted(by: { $0.updatedAt > $1.updatedAt }).first {
+            agentHooks.activateSessionWindow(latest)
+        }
+    }
+
     func visitSingleCapsuleAlert() -> Bool {
         guard totalUnreadCapsuleCount == 1, let event = totalUnreadCapsuleAlerts.first else { return false }
         visitCapsuleAlert(event)
@@ -754,6 +793,15 @@ public final class AppState {
         PowerManager.queryScreenLocked()
     }
 
+    public var isHostDisplayAsleep: Bool {
+        PowerManager.queryDisplayAsleep()
+    }
+
+    public var isCloudHighFPSAllowed: Bool {
+        guard cloudAccount.isFeatureEnabled, cloudAccount.isAuthenticated else { return true }
+        return cloudAccount.entitlementPayload.features.highFPS
+    }
+
     public var isKeepAwakeActive: Bool {
         keepAwakeAssertionActive || powerManager.isKeepAwakeActive
     }
@@ -764,6 +812,10 @@ public final class AppState {
 
     public func wakeDisplayForRemote() {
         powerManager.wakeDisplayIfNeeded()
+    }
+
+    public func ensureDisplayAwakeForRemote(timeoutSeconds: Double = 3.0) async -> Bool {
+        await powerManager.ensureDisplayAwake(timeoutSeconds: timeoutSeconds)
     }
 
     public func setManualKeepAwake(_ enabled: Bool) {

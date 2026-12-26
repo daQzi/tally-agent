@@ -1,6 +1,5 @@
 package app.dingpin.remote.ui.theme
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
@@ -11,12 +10,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ren.onekb.openuu.L10n
@@ -45,12 +39,12 @@ enum class DingPinThemeMode(val labelKey: String) {
 }
 
 object StudioBezelColors {
-    val Housing = BrushedReelTokens.dark.strip
-    val Surface = BrushedReelTokens.dark.stripRaised
-    val Pressed = BrushedReelTokens.dark.stripDim
-    val Border = BrushedReelTokens.dark.engraveDark
+    val Housing = BrushedReelTokens.dark.stageBg
+    val Surface = BrushedReelTokens.dark.stagePanel
+    val Pressed = BrushedReelTokens.dark.stageHairline
+    val Border = BrushedReelTokens.dark.stageHairline
     val Ink = BrushedReelTokens.dark.readout
-    val Muted = BrushedReelTokens.dark.sleeve
+    val Muted = BrushedReelTokens.dark.readoutDim
 }
 
 @Immutable
@@ -70,6 +64,7 @@ data class DingPinColors(
     val borderStrong: Color,
     val ink: Color,
     val muted: Color,
+    val tertiary: Color,
     val azure: Color,
     val azureTop: Color,
     val azureSoft: Color,
@@ -84,83 +79,150 @@ data class DingPinColors(
     val dockGlass: Color,
     val ctaStart: Color,
     val ctaEnd: Color,
-    val ctaInk: Color
+    val ctaInk: Color,
+    // Flight Deck cockpit & state roles (DESIGN.md)
+    val stageBg: Color,
+    val stageShadow: Color,
+    val stagePanel: Color,
+    val stageHairline: Color,
+    val stageInk: Color,
+    val stageSecondary: Color,
+    val stageTertiary: Color,
+    val tabWell: Color,
+    val stateOk: Color,
+    val stateCaution: Color,
+    val stateAlert: Color,
+    val stateInfo: Color,
+    val selectedViolet: Color,
+    // Semantic compatibility aliases mapped cleanly onto Flight Deck
+    val cobalt: Color,
+    val tomato: Color,
+    val yellow: Color,
+    val pink: Color,
+    val green: Color,
+    val steel: Color,
+    val onInk: Color,
+    val shadowInk: Color
 )
 
-private fun cloudSlateLightColors(): DingPinColors {
+private fun flightDeckLightColors(): DingPinColors {
     val p = BrushedReelTokens.light
     return DingPinColors(
         isDark = false,
-        canvas = p.plateTop,                 // #F7F5F0 warm porcelain
-        canvasBottom = p.plateTop,
-        subtle = p.bubble,                   // #ECEAE5 assistant bubble
-        surface = p.surface,                 // #FFFFFF card surface
+        canvas = p.plateTop,                 // #F5F5F7 light reading canvas
+        canvasBottom = p.plateBottom,
+        subtle = p.well,                     // #ECECF0 tab-well / subtle tint
+        surface = p.surface,                 // #FFFFFF reading sheet
         elevated = p.surface,
-        recessed = p.well,                   // #EFEDE8 selection well
-        capsuleBg = p.strip,                 // #161513 warm espresso
-        capsuleInk = p.readout,              // #F4F2ED
-        capsuleMuted = p.readoutDim,         // #9D9992
-        capsuleBorder = Color(0x24FFFFFF),
-        border = p.engraveDark,              // #DAD7D0 0.5pt hairline
-        borderStrong = p.sleeve,             // #CFCBC3 pill outline
-        ink = p.ink,                         // #111111
-        muted = p.secondary,                 // #6E6C67
-        azure = p.ink,                       // solid ink primary (no saturated Tailwind blue)
-        azureTop = p.ink,
-        azureSoft = p.well,                  // #EFEDE8 well fill
-        indigo = p.chipMistInk,              // #454A6B pastel mist
-        indigoSoft = p.chipMist,             // #E1E2EC
-        emerald = p.chipSageInk,             // #3F5A38 pastel sage
-        emeraldSoft = p.chipSage,            // #DCE5D4
-        vermilion = p.signal,                // #D9714E single terracotta dot
-        vermilionSoft = p.signal.copy(alpha = 0.12f),
-        amber = p.chipButterInk,             // #7A5A12 pastel butter
-        amberSoft = p.chipButter,            // #F6E1A8
-        dockGlass = p.surface,
-        ctaStart = p.ink,                    // #111111 solid black pill
+        recessed = p.well,                   // #ECECF0
+        capsuleBg = p.stageBg,               // #1C1C1E cockpit stage
+        capsuleInk = p.readout,              // #FFFFFF
+        capsuleMuted = p.readoutDim,         // #B5B4C2
+        capsuleBorder = p.stageHairline,     // #3A3A3F
+        border = p.engraveDark,              // #E6E6EA 0.5dp hairline
+        borderStrong = Color(0xFFD0D0D8),
+        ink = p.ink,                         // #111114
+        muted = p.secondary,                 // #6B6B73
+        tertiary = p.tertiary,               // #A3A3AB
+        azure = p.stateInfo,                 // #2F7BF6 info state
+        azureTop = p.stateInfo,
+        azureSoft = Color(0x1F2F7BF6),
+        indigo = p.selectedViolet,           // #8E7CF8 selected tab violet
+        indigoSoft = Color(0x1F8E7CF8),
+        emerald = p.stateOk,                 // #1DB954 OK live state
+        emeraldSoft = Color(0x1F1DB954),
+        vermilion = p.stateAlert,            // #E5383B alert state
+        vermilionSoft = Color(0x1AE5383B),
+        amber = p.stateCaution,              // #F5A623 caution state
+        amberSoft = Color(0x26F5A623),
+        dockGlass = p.surface,               // #FFFFFF floating tab capsule
+        ctaStart = p.ink,                    // #111114 primary CTA
         ctaEnd = p.ink,
-        ctaInk = Color(0xFFFFFFFF)
+        ctaInk = Color.White,
+        stageBg = p.stageBg,                 // #1C1C1E
+        stageShadow = p.stageShadow,         // #262436 violet-leaning top glow
+        stagePanel = p.stagePanel,           // #2A2A2E
+        stageHairline = p.stageHairline,     // #3A3A3F
+        stageInk = Color.White,
+        stageSecondary = Color(0xFFB5B4C2),
+        stageTertiary = Color(0xFF77768A),
+        tabWell = p.well,                    // #ECECF0
+        stateOk = p.stateOk,                 // #1DB954
+        stateCaution = p.stateCaution,       // #F5A623
+        stateAlert = p.stateAlert,           // #E5383B
+        stateInfo = p.stateInfo,             // #2F7BF6
+        selectedViolet = p.selectedViolet,   // #8E7CF8
+        cobalt = p.stateInfo,
+        tomato = p.stateAlert,
+        yellow = p.stateCaution,
+        pink = p.selectedViolet,
+        green = p.stateOk,
+        steel = p.well,
+        onInk = Color.White,
+        shadowInk = Color(0xFF000000)
     )
 }
 
-private fun cloudSlateDarkColors(): DingPinColors {
+private fun flightDeckDarkColors(): DingPinColors {
     val p = BrushedReelTokens.dark
     return DingPinColors(
         isDark = true,
-        canvas = p.plateTop,                 // #161513 deep warm espresso
-        canvasBottom = p.plateTop,
-        subtle = p.bubble,                   // #2B2926
-        surface = p.surface,                 // #211F1C
-        elevated = p.bubble,                 // #2B2926
-        recessed = p.well,                   // #2E2C29
-        capsuleBg = p.strip,                 // #100F0E
-        capsuleInk = p.readout,              // #F4F2ED
-        capsuleMuted = p.readoutDim,         // #9D9992
-        capsuleBorder = Color(0x24FFFFFF),
-        border = p.engraveDark,              // #3A3733
-        borderStrong = p.sleeve,             // #4A4640
-        ink = p.ink,                         // #F4F2ED
-        muted = p.secondary,                 // #9D9992
-        azure = p.ink,                       // ivory primary in dark mode
-        azureTop = p.ink,
-        azureSoft = p.well,                  // #2E2C29 well fill
-        indigo = p.chipMistInk,              // #C5C8E0
-        indigoSoft = p.chipMist,             // #2E3040
-        emerald = p.chipSageInk,             // #BFD3B5
-        emeraldSoft = p.chipSage,            // #2F3A2B
-        vermilion = p.signal,                // #D9714E terracotta
-        vermilionSoft = p.signal.copy(alpha = 0.18f),
-        amber = p.chipButterInk,             // #F1D58A
-        amberSoft = p.chipButter,            // #4A3E1E
-        dockGlass = p.surface,
-        ctaStart = p.ink,                    // #F4F2ED solid ivory pill
-        ctaEnd = p.ink,
-        ctaInk = p.plateTop                  // #161513 dark ink on ivory pill
+        canvas = p.stageBg,                  // #1C1C1E near-black stage
+        canvasBottom = p.stageBg,
+        subtle = p.stageShadow,              // #262436
+        surface = p.stagePanel,              // #2A2A2E dark panel
+        elevated = Color(0xFF323238),
+        recessed = p.well,                   // #3A3A3F
+        capsuleBg = p.stageBg,
+        capsuleInk = Color.White,
+        capsuleMuted = p.secondary,          // #B5B4C2
+        capsuleBorder = p.stageHairline,     // #3A3A3F
+        border = p.stageHairline,            // #3A3A3F 0.5dp hairline
+        borderStrong = Color(0xFF4C4C54),
+        ink = Color.White,                   // #FFFFFF
+        muted = p.secondary,                 // #B5B4C2
+        tertiary = p.tertiary,               // #77768A
+        azure = p.stateInfo,                 // #2F7BF6
+        azureTop = p.stateInfo,
+        azureSoft = Color(0x282F7BF6),
+        indigo = p.selectedViolet,           // #8E7CF8
+        indigoSoft = Color(0x288E7CF8),
+        emerald = p.stateOk,                 // #1DB954
+        emeraldSoft = Color(0x281DB954),
+        vermilion = p.stateAlert,            // #E5383B
+        vermilionSoft = Color(0x2AE5383B),
+        amber = p.stateCaution,              // #F5A623
+        amberSoft = Color(0x2AF5A623),
+        dockGlass = p.stagePanel,            // #2A2A2E floating tab capsule
+        ctaStart = Color.White,              // #FFFFFF crisp primary CTA on dark
+        ctaEnd = Color.White,
+        ctaInk = Color(0xFF111114),
+        stageBg = p.stageBg,
+        stageShadow = p.stageShadow,
+        stagePanel = p.stagePanel,
+        stageHairline = p.stageHairline,
+        stageInk = Color.White,
+        stageSecondary = Color(0xFFB5B4C2),
+        stageTertiary = Color(0xFF77768A),
+        tabWell = p.well,                    // #3A3A3F
+        stateOk = p.stateOk,
+        stateCaution = p.stateCaution,
+        stateAlert = p.stateAlert,
+        stateInfo = p.stateInfo,
+        selectedViolet = p.selectedViolet,
+        cobalt = p.stateInfo,
+        tomato = p.stateAlert,
+        yellow = p.stateCaution,
+        pink = p.selectedViolet,
+        green = p.stateOk,
+        steel = p.well,
+        onInk = Color(0xFF111114),
+        shadowInk = Color(0xFF000000)
     )
 }
 
-val CloudAzureLightColors = cloudSlateLightColors()
-val CloudAzureDarkColors = cloudSlateDarkColors()
+val CloudAzureLightColors = flightDeckLightColors()
+val CloudAzureDarkColors = flightDeckDarkColors()
 
 val LocalDingPinColors = staticCompositionLocalOf { CloudAzureLightColors }
 
@@ -192,15 +254,15 @@ fun DingPinTheme(
     val m3Scheme = if (useDark) {
         darkColorScheme(
             primary = palette.ctaStart,
-            secondary = palette.indigo,
+            secondary = palette.selectedViolet,
             background = palette.canvas,
             surface = palette.surface,
             surfaceVariant = palette.elevated,
             onPrimary = palette.ctaInk,
-            error = palette.vermilion,
+            error = palette.stateAlert,
             onError = Color.White,
             errorContainer = palette.vermilionSoft,
-            onErrorContainer = palette.vermilion,
+            onErrorContainer = palette.stateAlert,
             onBackground = palette.ink,
             onSurface = palette.ink,
             onSurfaceVariant = palette.muted,
@@ -209,15 +271,15 @@ fun DingPinTheme(
     } else {
         lightColorScheme(
             primary = palette.ctaStart,
-            secondary = palette.indigo,
+            secondary = palette.selectedViolet,
             background = palette.canvas,
             surface = palette.surface,
             surfaceVariant = palette.elevated,
             onPrimary = palette.ctaInk,
-            error = palette.vermilion,
+            error = palette.stateAlert,
             onError = Color.White,
             errorContainer = palette.vermilionSoft,
-            onErrorContainer = palette.vermilion,
+            onErrorContainer = palette.stateAlert,
             onBackground = palette.ink,
             onSurface = palette.ink,
             onSurfaceVariant = palette.muted,

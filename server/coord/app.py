@@ -26,7 +26,7 @@ else:
 
 DB_PATH = os.environ.get("COORD_DB_PATH", "/data/coord.sqlite")
 MAX_CLOCK_SKEW_MS = 300_000
-ONLINE_WINDOW_MS = 180_000
+ONLINE_WINDOW_MS = 90_000
 HEARTBEAT_DB_WRITE_INTERVAL_MS = int(os.environ.get("HEARTBEAT_DB_WRITE_INTERVAL_MS", str(120_000)))
 OWNERSHIP_TTL_MS = 30 * 86_400_000
 MISS_WINDOW_SEC = 60.0
@@ -322,8 +322,12 @@ class CoordStore:
                 return False
 
             cur = self._conn.execute(
-                "UPDATE devices SET is_offline = 1 WHERE device_code = ? AND lower(pubkey_hex) = ?",
-                (code, pubkey_hex),
+                """
+                UPDATE devices
+                SET is_offline = 1
+                WHERE (device_code = ? OR endpoint_id = ?) AND lower(pubkey_hex) = ?
+                """,
+                (code, endpoint_id, pubkey_hex),
             )
             self._conn.commit()
             if cached is not None and str(cached["pubkey_hex"]).lower() == pubkey_hex:
@@ -335,6 +339,18 @@ class CoordStore:
                 ):
                     item["is_offline"] = True
             return cur.rowcount > 0 or cached is not None
+
+    def mark_endpoint_stale_offline(self, endpoint_id: str) -> None:
+        """Demote a host to offline when live punch-poll liveness fails."""
+        ep = (endpoint_id or "").strip().lower()
+        if not ep:
+            return
+        with self._db_lock:
+            self._conn.execute("UPDATE devices SET is_offline = 1 WHERE endpoint_id = ?", (ep,))
+            self._conn.commit()
+            for item in self._live_cache.values():
+                if item.get("endpoint_id") == ep:
+                    item["is_offline"] = True
 
     def _merge_live_row(self, row: sqlite3.Row | None) -> dict[str, Any] | None:
         if row is None:
@@ -413,6 +429,7 @@ class PunchRendezvousStore:
         self._poll_waiters: dict[str, list[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = defaultdict(list)
         self._answer_waiters: dict[str, list[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = defaultdict(list)
         self._host_last_poll: dict[str, float] = {}
+        self._ever_polled: dict[str, float] = {}
         self._offer_ip_buckets: dict[str, deque[float]] = defaultdict(deque)
         self._offer_target_buckets: dict[str, deque[float]] = defaultdict(deque)
         self._poll_ip_buckets: dict[str, deque[float]] = defaultdict(deque)
@@ -477,6 +494,13 @@ class PunchRendezvousStore:
             ]
             for ep in stale_hosts:
                 self._host_last_poll.pop(ep, None)
+        if len(self._ever_polled) > 8192:
+            stale_ever = [ep for ep, ts in self._ever_polled.items() if (now - ts) > 86_400.0]
+            for ep in stale_ever:
+                self._ever_polled.pop(ep, None)
+
+    def has_ever_polled(self, target_ep: str) -> bool:
+        return target_ep in self._ever_polled
 
     def is_host_listening(self, target_ep: str, now_mono: float | None = None) -> bool:
         now = time.monotonic() if now_mono is None else now_mono
@@ -570,6 +594,7 @@ class PunchRendezvousStore:
     async def poll_offers(self, endpoint_id: str, wait_ms: int) -> list[dict[str, Any]]:
         now = time.monotonic()
         self._host_last_poll[endpoint_id] = now
+        self._ever_polled[endpoint_id] = now
         immediate = self._pop_host_offers(endpoint_id, now)
         if immediate or wait_ms <= 0:
             return immediate
@@ -709,9 +734,27 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _is_record_online(record: dict[str, Any], now_ms: int) -> bool:
+    if bool(record.get("is_offline", 0)):
+        return False
+    updated_at_ms = int(record["updated_at_ms"])
+    if (now_ms - updated_at_ms) > ONLINE_WINDOW_MS:
+        return False
+    ep = str(record.get("endpoint_id") or "").strip().lower()
+    if ep:
+        pstore = get_punch_store()
+        # Modern hosts continuously maintain an 18s /v1/punch/poll long-poll.
+        # Once an endpoint has entered the punch-poll loop, if it stops polling
+        # for > PUNCH_HOST_RECENT_POLL_SEC (25s), treat it as offline immediately
+        # instead of lingering as "online" for the full registration TTL.
+        if pstore.has_ever_polled(ep) and not pstore.is_host_listening(ep):
+            return False
+    return True
+
+
 def _row_to_resolve(record: dict[str, Any], now_ms: int) -> dict[str, Any]:
     updated_at_ms = int(record["updated_at_ms"])
-    online = (not bool(record.get("is_offline", 0))) and ((now_ms - updated_at_ms) <= ONLINE_WINDOW_MS)
+    online = _is_record_online(record, now_ms)
     return {
         "found": True,
         "device_code": record["device_code"],
@@ -1020,8 +1063,7 @@ def resolve_batch(req: CoordResolveBatchReq, request: Request) -> JSONResponse:
                     return JSONResponse({"items": [], "error": "rate_limited"}, status_code=429)
 
         if record is not None:
-            updated_at_ms = int(record["updated_at_ms"])
-            online = (not bool(record.get("is_offline", 0))) and ((now_ms - updated_at_ms) <= ONLINE_WINDOW_MS)
+            online = _is_record_online(record, now_ms)
             items.append(
                 {
                     "id": q.id,
@@ -1089,6 +1131,8 @@ async def punch_offer(req: PunchOfferReq, request: Request) -> JSONResponse:
         nat_type=nat_type,
         candidates=candidates,
     )
+    if not host_listening and pstore.has_ever_polled(target_ep):
+        get_store().mark_endpoint_stale_offline(target_ep)
     return JSONResponse(
         {
             "ok": True,

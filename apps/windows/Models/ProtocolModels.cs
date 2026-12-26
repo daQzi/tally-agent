@@ -111,6 +111,7 @@ public sealed class WatchPinsSnapshotExt
     [JsonPropertyName("allowControl")] public bool AllowControl { get; set; }
     [JsonPropertyName("pins")] public List<object> Pins { get; set; } = new();
     [JsonPropertyName("hostScreenLocked")] public bool HostScreenLocked { get; set; }
+    [JsonPropertyName("hostDisplayAsleep")] public bool HostDisplayAsleep { get; set; }
     [JsonPropertyName("keepAwakeActive")] public bool KeepAwakeActive { get; set; }
 }
 
@@ -127,6 +128,8 @@ public sealed class AgentHookSessionWireDto
     [JsonPropertyName("detail")] public string Detail { get; set; } = string.Empty;
     [JsonPropertyName("markdown_body")] public string MarkdownBody { get; set; } = string.Empty;
     [JsonPropertyName("updated_at_ms")] public long UpdatedAtMs { get; set; }
+    [JsonPropertyName("matched_window_id")] public ulong? MatchedWindowId { get; set; }
+    [JsonPropertyName("matched_bundle_id")] public string MatchedBundleId { get; set; } = string.Empty;
 }
 
 public sealed class AgentHooksFeedExt
@@ -136,11 +139,20 @@ public sealed class AgentHooksFeedExt
 
 public sealed class AgentVoiceReplyExt
 {
+    [JsonPropertyName("request_id")] public string RequestId { get; set; } = string.Empty;
     [JsonPropertyName("session_id")] public string SessionId { get; set; } = string.Empty;
     [JsonPropertyName("agent")] public string Agent { get; set; } = string.Empty;
     [JsonPropertyName("text")] public string Text { get; set; } = string.Empty;
     [JsonPropertyName("submit")] public bool Submit { get; set; }
     [JsonPropertyName("source")] public string Source { get; set; } = "voice_draft";
+}
+
+public sealed class AgentVoiceReplyAckExt
+{
+    [JsonPropertyName("request_id")] public string RequestId { get; set; } = string.Empty;
+    [JsonPropertyName("session_id")] public string SessionId { get; set; } = string.Empty;
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("reason")] public string Reason { get; set; } = string.Empty;
 }
 
 public sealed class PrivacyStateExt

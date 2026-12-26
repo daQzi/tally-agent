@@ -44,21 +44,24 @@ struct StudioTopPillView: View {
             && appState.persisted.studioCapsuleAutoTuck
             && !state.isCapsuleHovered
             && unreadCount == 0
-            && runningAgentCount == 0
     }
 
     private var isFloatingIdle: Bool {
         state.dockAnchor.edge == .floating
             && state.isMinimized
             && unreadCount == 0
-            && runningAgentCount == 0
     }
 
     private var borderStrokeColor: Color {
         if unreadCount > 0 {
-            return darkPaper.signal.opacity(0.75)
+            return darkPaper.stateAlert // Flight Deck Alert #E5383B
         }
-        return Color.white.opacity(0.14)
+        if isTuckedVisual {
+            return runningAgentCount > 0
+                ? darkPaper.stateOk.opacity(0.88)
+                : darkPaper.selectedViolet.opacity(0.88) // Flight Deck Violet/Green edge cue
+        }
+        return darkPaper.stageHairline // Crisp 0.5pt cockpit hairline #3A3A3F
     }
 
     var body: some View {
@@ -132,16 +135,22 @@ struct StudioTopPillView: View {
     }
 
     private var tuckedWhisperBar: some View {
-        Circle()
-            .fill(runningAgentCount > 0 ? darkPaper.chipSageInk : darkPaper.readoutDim.opacity(0.65))
-            .frame(width: effectiveEdge.isVerticalSide ? 3 : 4, height: effectiveEdge.isVerticalSide ? 3 : 4)
+        let indicatorColor: Color = runningAgentCount > 0
+            ? darkPaper.stateOk         // Flight Deck OK #1DB954
+            : darkPaper.selectedViolet  // Flight Deck Violet #8E7CF8
+        return Capsule()
+            .fill(indicatorColor)
+            .frame(
+                width: effectiveEdge.isVerticalSide ? 3.5 : 18,
+                height: effectiveEdge.isVerticalSide ? 18 : 3.5
+            )
     }
 
     private func idleOrAgentPillContent(size: CGSize) -> some View {
         let compact = size.width < 96 || effectiveEdge.isVerticalSide
         let dotColor: Color = unreadCount > 0
-            ? darkPaper.signal
-            : (runningAgentCount > 0 ? darkPaper.chipSageInk : darkPaper.readoutDim)
+            ? darkPaper.stateAlert
+            : (runningAgentCount > 0 ? darkPaper.stateOk : darkPaper.readoutDim)
         let activeCount = unreadCount > 0 ? unreadCount : runningAgentCount
         let countText = CapsuleDockGeometry.compactCountBadge(activeCount)
 
@@ -174,13 +183,13 @@ struct StudioTopPillView: View {
                                 .lineLimit(1)
                         } else {
                             Text("T")
-                                .font(.system(size: 9, weight: .semibold, design: .serif))
+                                .font(.system(size: 9.5, weight: .semibold))
                                 .foregroundStyle(darkPaper.readoutDim)
                         }
                     } else {
                         if unreadCount > 0 {
                             Text("\(countText) 待处理")
-                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(darkPaper.readout)
                             if let first = activePeekEvent ?? appState.totalUnreadCapsuleAlerts.first {
                                 Text(first.source)
@@ -189,13 +198,13 @@ struct StudioTopPillView: View {
                                     .lineLimit(1)
                             }
                         } else if runningAgentCount > 0 {
-                            Text("\(countText) 个会话运行中")
+                            Text("\(countText) 运行中")
                                 .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                                 .foregroundStyle(darkPaper.readout)
                                 .lineLimit(1)
                         } else {
-                            Text("Tally Agent")
-                                .font(.system(size: 12.5, weight: .medium, design: .serif))
+                            Text("Tally")
+                                .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(darkPaper.readout)
                         }
                     }

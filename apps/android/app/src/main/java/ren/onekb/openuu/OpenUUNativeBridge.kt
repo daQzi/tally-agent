@@ -234,6 +234,18 @@ object OpenUUNativeBridge {
     ): Int
 
     @JvmStatic
+    external fun nativeSendFsRequestJson(
+        handle: Long,
+        reqJson: String
+    ): Int
+
+    @JvmStatic
+    external fun nativeSendTermCommandJson(
+        handle: Long,
+        cmdJson: String
+    ): Int
+
+    @JvmStatic
     external fun nativeSendScrollEventPhased(
         handle: Long,
         windowId: Int,

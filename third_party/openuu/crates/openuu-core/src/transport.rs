@@ -1451,6 +1451,14 @@ impl PeerSession {
         (defer && !state.broken.contains(&id), cap)
     }
 
+    pub(crate) fn set_video_unlimited_direct(&self, enabled: bool) {
+        self.video_admission
+            .lock()
+            .unwrap()
+            .pacer
+            .set_unlimited_direct(enabled);
+    }
+
     pub(crate) fn video_active(&self) -> bool {
         !self.video_admission.lock().unwrap().delivery.is_empty()
     }
@@ -2927,7 +2935,16 @@ fn spawn_session_loops(
                 // Bound writes by path RTT: tight on LAN (90ms) to keep cursor crisp,
                 // adaptive on WAN/Relay so ordinary TCP/WAN retransmit jitter does not
                 // reset the video stream and trigger a cascading IDR storm.
-                let write_timeout = if video_lan && !is_idr {
+                // Direct Unlimited Quality (mode 99) relaxes direct write deadlines so
+                // 4K/5K native frames do not trip false backlog stream-reset loops.
+                let unlimited_direct = admission_writer
+                    .lock()
+                    .unwrap()
+                    .pacer
+                    .is_unlimited_direct();
+                let write_timeout = if unlimited_direct && !video_is_relay {
+                    Duration::from_millis(if is_idr { 2500 } else { 900 })
+                } else if video_lan && !is_idr {
                     Duration::from_millis(90).saturating_sub(batch[i].queued_at.elapsed())
                 } else if video_is_relay {
                     let ms = if is_idr {

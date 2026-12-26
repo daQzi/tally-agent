@@ -102,7 +102,8 @@ object WatchAlertNotifier {
         title: String,
         subtitle: String,
         body: String,
-        timestampMs: Long
+        timestampMs: Long,
+        sessionId: String = ""
     ) {
         ensureChannel(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -125,8 +126,22 @@ object WatchAlertNotifier {
             if (cleanBody.isNotEmpty()) append(cleanBody)
         }.ifBlank { cleanTitle }
 
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        val intent = if (sessionId.isNotBlank()) {
+            Intent(
+                Intent.ACTION_VIEW,
+                Uri.Builder().scheme("tally").authority("agent")
+                    .appendQueryParameter("session", sessionId)
+                    .build(),
+                context,
+                MainActivity::class.java
+            ).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("agent_session_id", sessionId)
+            }
+        } else {
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
         }
         val notifId = "agent:$timestampMs:${cleanTitle.hashCode()}".hashCode()
         val pendingIntent = PendingIntent.getActivity(

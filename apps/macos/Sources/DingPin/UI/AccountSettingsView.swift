@@ -15,6 +15,8 @@ struct AccountSettingsView: View {
     @State private var redeemCodeInput: String = ""
     @State private var redeemFeedback: String = ""
     @State private var redeemFailed: Bool = false
+    @State private var selectedOfferID: String = ""
+    @State private var selectedPaymentMethod: String = "alipay"
 
     var body: some View {
         let cloud = appState.cloudAccount
@@ -53,10 +55,10 @@ struct AccountSettingsView: View {
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
                                         .background(
-                                            cloud.isPro ? paper.strip : palette.homeSoftSelection,
+                                            cloud.isPro ? paper.chipSage : palette.homeSoftSelection,
                                             in: RoundedRectangle(cornerRadius: 4)
                                         )
-                                        .foregroundStyle(cloud.isPro ? paper.readout : palette.homeMuted)
+                                        .foregroundStyle(cloud.isPro ? paper.chipSageInk : palette.homeMuted)
                                 }
                                 if let ident = cloud.user?.identifier, !ident.isEmpty {
                                     Text(
@@ -109,24 +111,195 @@ struct AccountSettingsView: View {
                             .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                         }
 
-                        HStack {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text("当前云端中继通道")
-                                .font(.system(size: 12))
+                                .font(.system(size: 11.5))
                                 .foregroundStyle(palette.homeMuted)
-                            Spacer()
                             Text(
                                 payload.features.proRelay
                                     ? "Pro 托管中继已解锁（\(cloud.boundHostID.isEmpty ? "正在自动同步本机…" : (cloud.relayToken != nil ? "租约实时保活中" : "正在签发中继租约…"))）"
                                     : "Free 自动直连（局域网 / Tailscale / P2P 不限速；跨网需中继时可升级 Pro）"
                             )
-                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                             .foregroundStyle(palette.homeInk)
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .padding(16)
                 }
 
-                // 2. V1 Redeem Code Activation
+                // 1.5 Free 7-Day Pro Trial (password & email accounts, once per account)
+                if !cloud.isPro && cloud.trialAvailable {
+                    SettingsCardGroup(
+                        title: "7 天免费 Pro 体验",
+                        subtitle: "零绑卡体验 4 台电脑绑定、全球多节点高速中继与跨网远程终端。",
+                        palette: palette
+                    ) {
+                        HStack(spacing: 12) {
+                            Text("新账号限领 1 次，到期自动回退免费版，不会扣费。")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.homeMuted)
+                            Spacer()
+                            Button(cloud.isBusy ? "领取中…" : "免费领取 7 天 Pro") {
+                                Task {
+                                    do {
+                                        let ok = try await cloud.claimFreeTrial()
+                                        redeemFailed = !ok
+                                        redeemFeedback = ok ? "7 天 Pro 免费试用已生效！" : "试用已领取，请点击刷新同步。"
+                                    } catch {
+                                        redeemFailed = true
+                                        redeemFeedback = error.localizedDescription
+                                    }
+                                }
+                            }
+                            .buttonStyle(DingPinButtonStyle(.primary, size: .compact, palette: palette))
+                            .disabled(cloud.isBusy)
+                        }
+                        .padding(14)
+                    }
+                }
+
+                // 2. Online Pro Upgrade (Epay) + V1 Redeem Code Activation
+                if !cloud.epayOffers.isEmpty {
+                    let activeOffer = cloud.epayOffers.first(where: { $0.offerID == selectedOfferID })
+                        ?? cloud.epayOffers.first(where: \.recommended)
+                        ?? cloud.epayOffers.first
+                    let methods = (activeOffer?.paymentMethods.isEmpty == false) ? activeOffer!.paymentMethods : ["alipay", "wxpay"]
+                    SettingsCardGroup(
+                        title: cloud.isPro ? "在线续费 Tally Pro（易支付）" : "在线开通 Tally Pro（易支付）",
+                        subtitle: "一次性买断有效期 · 不自动续费 · 支付成功后四端秒级同步 4 台主机与官方高速中继",
+                        palette: palette
+                    ) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if let order = cloud.activeCheckoutOrder {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("等待易支付回执 · 订单 \(order.orderID)")
+                                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(palette.homeInk)
+                                        Text("完成付款后点击右侧「立即核验」，Pro 权益将自动同步生效。")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(palette.homeMuted)
+                                    }
+                                    Spacer()
+                                    if let url = URL(string: order.checkoutURL), !order.checkoutURL.isEmpty {
+                                        Button("重新打开") { NSWorkspace.shared.open(url) }
+                                            .buttonStyle(DingPinButtonStyle(.secondary, size: .compact, palette: palette))
+                                    }
+                                    Button(cloud.isBusy ? "核验中…" : "立即核验") {
+                                        Task {
+                                            do {
+                                                let ok = try await cloud.verifyOrderPayment(orderID: order.orderID)
+                                                redeemFailed = !ok
+                                                redeemFeedback = ok ? "支付核验通过，Tally Pro 会员已生效！" : "暂未收到支付成功回执，请稍后重试。"
+                                            } catch {
+                                                redeemFailed = true
+                                                redeemFeedback = error.localizedDescription
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(DingPinButtonStyle(.primary, size: .compact, palette: palette))
+                                    .disabled(cloud.isBusy)
+                                    Button("取消") { cloud.clearActiveCheckoutOrder() }
+                                        .buttonStyle(DingPinButtonStyle(.subtle, size: .compact, palette: palette))
+                                }
+                                .padding(12)
+                                .background(paper.stateCaution.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(paper.stateCaution.opacity(0.45), lineWidth: 0.75))
+                            } else if let offer = activeOffer {
+                                HStack(spacing: 10) {
+                                    ForEach(cloud.epayOffers.prefix(3)) { item in
+                                        let isSel = item.offerID == offer.offerID
+                                        Button {
+                                            selectedOfferID = item.offerID
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                HStack {
+                                                    Text(item.title.isEmpty ? "\(item.durationDays)天 Pro" : item.title)
+                                                        .font(.system(size: 12.5, weight: .semibold))
+                                                        .foregroundStyle(paper.ink)
+                                                    Spacer()
+                                                    if !item.badge.isEmpty {
+                                                        Text(item.badge)
+                                                            .font(.system(size: 10, weight: .semibold))
+                                                            .foregroundStyle(item.recommended ? Color.white : Color(red: 0.067, green: 0.067, blue: 0.078))
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 2)
+                                                            .background(item.recommended ? paper.stateOk : paper.stateCaution, in: Capsule())
+                                                    }
+                                                }
+                                                HStack(alignment: .lastTextBaseline, spacing: 6) {
+                                                    Text(item.displayPriceYuan)
+                                                        .font(.system(size: 20, weight: .bold).monospacedDigit())
+                                                        .foregroundStyle(paper.ink)
+                                                    if let orig = item.displayOriginalYuan {
+                                                        Text(orig)
+                                                            .font(.system(size: 11).monospacedDigit())
+                                                            .strikethrough()
+                                                            .foregroundStyle(paper.secondary)
+                                                    }
+                                                }
+                                                Text(item.subtitle.isEmpty ? "\(item.durationDays) 天有效期" : item.subtitle)
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(paper.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                            .padding(12)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(isSel ? paper.selectedViolet.opacity(0.12) : paper.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                    .strokeBorder(isSel ? paper.selectedViolet : paper.engraveDark, lineWidth: isSel ? 1.5 : 0.75)
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+
+                                HStack(spacing: 10) {
+                                    HStack(spacing: 3) {
+                                        ForEach(methods, id: \.self) { method in
+                                            let sel = method == selectedPaymentMethod
+                                            Button {
+                                                selectedPaymentMethod = method
+                                            } label: {
+                                                Text(method == "alipay" ? "支付宝" : (method == "wxpay" ? "微信支付" : method.uppercased()))
+                                                    .font(.system(size: 12, weight: sel ? .semibold : .medium))
+                                                    .foregroundStyle(sel ? paper.ink : paper.secondary)
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 5)
+                                                    .background(sel ? paper.surface : Color.clear, in: Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                    .padding(3)
+                                    .background(paper.well, in: Capsule())
+
+                                    Spacer()
+                                    Button(cloud.isBusy ? "创建订单中…" : "立即开通 · \(offer.displayPriceYuan)") {
+                                        Task {
+                                            do {
+                                                let created = try await cloud.createEpayOrder(offerID: offer.offerID, paymentMethod: selectedPaymentMethod)
+                                                if let url = URL(string: created.checkoutURL), !created.checkoutURL.isEmpty {
+                                                    NSWorkspace.shared.open(url)
+                                                }
+                                            } catch {
+                                                redeemFailed = true
+                                                redeemFeedback = error.localizedDescription
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(DingPinButtonStyle(.primary, size: .regular, palette: palette))
+                                    .disabled(cloud.isBusy)
+                                }
+                            }
+                        }
+                        .padding(16)
+                    }
+                }
+
+                // 3. V1 Redeem Code Activation
                 SettingsCardGroup(
                     title: "卡密兑换 Pro 会员 / 额度包",
                     subtitle: "兑换成功后本机与 iOS / Android 同账号秒级同步 Pro 权益与高速中继，无需重启",
@@ -135,8 +308,12 @@ struct AccountSettingsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {
                             TextField("输入卡密，如 TALLY-PRO-XXXX-XXXX-XXXX-XXXX-XXXX", text: $redeemCodeInput)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 12.5, design: .monospaced))
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                                .padding(.horizontal, 10)
+                                .frame(height: 34)
+                                .background(paper.plateTop, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(paper.engraveDark, lineWidth: 0.75))
                             Button(cloud.isBusy ? "兑换中…" : "立即兑换") {
                                 submitRedeem()
                             }

@@ -133,6 +133,35 @@ class CloudAccountRepository(
         }
     }
 
+    fun fetchOffersAsync() {
+        scope.launch { fetchOffers() }
+    }
+
+    fun createEpayOrderAsync(
+        offerId: String,
+        paymentMethod: String,
+        onCreated: (CloudOrderResponse) -> Unit = {}
+    ) {
+        scope.launch {
+            val order = createEpayOrder(offerId, paymentMethod)
+            if (order != null) {
+                onCreated(order)
+            }
+        }
+    }
+
+    fun verifyActiveOrderAsync(orderId: String, onPaid: () -> Unit = {}) {
+        scope.launch {
+            if (verifyOrderPayment(orderId)) {
+                onPaid()
+            }
+        }
+    }
+
+    fun clearActiveCheckoutOrder() {
+        _state.update { it.copy(activeCheckoutOrder = null) }
+    }
+
     fun logoutAsync(beforeLogout: () -> Unit = {}) {
         scope.launch {
             beforeLogout()
@@ -338,7 +367,161 @@ class CloudAccountRepository(
         if (!_state.value.isCloudEnabled || !_state.value.isLoggedIn) return
         fetchMe()
         fetchEntitlement()
+        fetchOffers()
         syncDevices()
+    }
+
+    suspend fun fetchOffers() {
+        if (!_state.value.isCloudEnabled) return
+        val (code, resp, _) = cloudRequest("GET", "/v1/products/tally/offers?platform=android", authorized = false)
+        if (code !in 200..299) return
+        runCatching {
+            val root = JSONObject(resp)
+            val arr = root.optJSONArray("offers") ?: return
+            val parsed = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val methodsArr = o.optJSONArray("payment_methods")
+                    val methods = buildList {
+                        if (methodsArr != null) {
+                            for (m in 0 until methodsArr.length()) {
+                                methodsArr.optString(m, "").takeIf { it.isNotBlank() }?.let { add(it) }
+                            }
+                        }
+                    }
+                    val orig = if (o.has("original_amount_minor") && !o.isNull("original_amount_minor")) {
+                        o.optInt("original_amount_minor", 0).takeIf { it > 0 }
+                    } else null
+                    add(
+                        CloudOfferItem(
+                            offerId = o.optString("offer_id", ""),
+                            planId = o.optString("plan_id", "pro"),
+                            title = o.optString("title", ""),
+                            subtitle = o.optString("subtitle", ""),
+                            badge = o.optString("badge", ""),
+                            recommended = o.optBoolean("recommended", false),
+                            currency = o.optString("currency", "CNY"),
+                            amountMinor = o.optInt("amount_minor", 0),
+                            originalAmountMinor = orig,
+                            durationDays = o.optInt("duration_days", 30),
+                            channel = o.optString("channel", ""),
+                            paymentMethods = methods,
+                            purchasable = o.optBoolean("purchasable", true)
+                        )
+                    )
+                }
+            }
+            _state.update { it.copy(offers = parsed) }
+        }
+    }
+
+    suspend fun createEpayOrder(offerId: String, paymentMethod: String): CloudOrderResponse? {
+        if (!_state.value.isCloudEnabled || !_state.value.isLoggedIn) return null
+        _state.update { it.copy(isBusy = true, errorMessage = null, statusMessage = null) }
+        return try {
+            val body = JSONObject()
+                .put("offer_id", offerId)
+                .put("channel", "epay")
+                .put("payment_method", paymentMethod)
+                .toString()
+            val (code, resp, netErr) = cloudRequest(
+                method = "POST",
+                path = "/v1/products/tally/orders",
+                body = body,
+                authorized = true,
+                extraHeaders = mapOf("Idempotency-Key" to UUID.randomUUID().toString())
+            )
+            if (code in 200..299) {
+                val obj = JSONObject(resp)
+                val order = CloudOrderResponse(
+                    orderId = obj.optString("order_id", ""),
+                    offerId = obj.optString("offer_id", offerId),
+                    planId = obj.optString("plan_id", "pro"),
+                    channel = obj.optString("channel", "epay"),
+                    paymentMethod = obj.optString("payment_method", paymentMethod),
+                    currency = obj.optString("currency", "CNY"),
+                    amountMinor = obj.optInt("amount_minor", 0),
+                    durationDays = obj.optInt("duration_days", 30),
+                    status = obj.optString("status", "pending_payment"),
+                    checkoutUrl = obj.optString("checkout_url", ""),
+                    qrCodeUrl = obj.optString("qr_code_url", "").takeIf { it.isNotBlank() && it != "null" }
+                )
+                _state.update { it.copy(isBusy = false, activeCheckoutOrder = order, errorMessage = null) }
+                order
+            } else {
+                _state.update { it.copy(isBusy = false, errorMessage = extractError(resp, code, netErr)) }
+                null
+            }
+        } catch (ce: CancellationException) {
+            _state.update { it.copy(isBusy = false) }
+            throw ce
+        } catch (t: Throwable) {
+            _state.update { it.copy(isBusy = false, errorMessage = t.message ?: "创建支付订单失败") }
+            null
+        }
+    }
+
+    suspend fun pollOrderPaid(orderId: String): Boolean {
+        if (!_state.value.isCloudEnabled || !_state.value.isLoggedIn || orderId.isBlank()) return false
+        val (code, resp, _) = cloudRequest("GET", "/v1/products/tally/orders/$orderId", authorized = true)
+        if (code !in 200..299) return false
+        val status = runCatching { JSONObject(resp).optString("status", "") }.getOrDefault("")
+        if (status.equals("paid", ignoreCase = true)) {
+            refreshAll()
+            _state.update {
+                it.copy(
+                    activeCheckoutOrder = null,
+                    statusMessage = "支付成功，Tally Pro 会员已生效！",
+                    errorMessage = null
+                )
+            }
+            return true
+        }
+        return false
+    }
+
+    suspend fun verifyOrderPayment(orderId: String): Boolean {
+        if (!_state.value.isCloudEnabled || !_state.value.isLoggedIn || orderId.isBlank()) return false
+        _state.update { it.copy(isBusy = true, errorMessage = null) }
+        return try {
+            val (code, resp, netErr) = cloudRequest(
+                method = "POST",
+                path = "/v1/products/tally/orders/$orderId/verify",
+                body = "{}",
+                authorized = true
+            )
+            if (code in 200..299) {
+                val root = JSONObject(resp)
+                val orderObj = root.optJSONObject("order")
+                val isPaid = orderObj?.optString("status", "").equals("paid", ignoreCase = true)
+                if (isPaid) {
+                    refreshAll()
+                    _state.update {
+                        it.copy(
+                            isBusy = false,
+                            activeCheckoutOrder = null,
+                            statusMessage = "支付核验通过，Tally Pro 会员已生效！",
+                            errorMessage = null
+                        )
+                    }
+                    true
+                } else {
+                    _state.update {
+                        it.copy(isBusy = false, errorMessage = "暂未收到支付成功回执，如已完成付款请 3 秒后重试")
+                    }
+                    false
+                }
+            } else {
+                _state.update { it.copy(isBusy = false, errorMessage = extractError(resp, code, netErr)) }
+                false
+            }
+        } catch (ce: CancellationException) {
+            _state.update { it.copy(isBusy = false) }
+            throw ce
+        } catch (t: Throwable) {
+            _state.update { it.copy(isBusy = false, errorMessage = t.message ?: "支付状态核验失败") }
+            false
+        }
     }
 
     suspend fun logout() {
@@ -654,11 +837,20 @@ class CloudAccountRepository(
             val udpEnabled = if (obj.has("udp_relay_enabled")) obj.optBoolean("udp_relay_enabled", true) else true
             val udpPort = if (udpEnabled) obj.optInt("udp_relay_port", 7842).coerceIn(0, 65535) else 0
             if (ticket.isBlank() || relayUrl.isBlank()) return@runCatching false
+            val relayPool = buildList {
+                add(relayUrl)
+                obj.optJSONArray("relay_urls")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val u = arr.optString(i, "").trim()
+                        if (u.isNotEmpty() && none { it.equals(u, ignoreCase = true) }) add(u)
+                    }
+                }
+            }
             activeRelayTicket = ticket
             val token = RelayTokenResponse(
                 coordUrl = "",
                 relayUrl = relayUrl,
-                relayUrls = listOf(relayUrl),
+                relayUrls = relayPool,
                 relayAuthToken = ticket,
                 relayProfile = "pro",
                 expiresAtMs = System.currentTimeMillis() + ttlSec * 1000L,
@@ -687,8 +879,10 @@ class CloudAccountRepository(
             val caps = obj.optJSONObject("capabilities")
             val quotas = obj.optJSONObject("quotas")
             val hostedRelay = caps?.optBoolean("hosted_relay", planId == "pro") ?: (planId == "pro")
+            val highFps = caps?.optBoolean("high_fps", true) ?: true
+            val highFpsLimitedFree = caps?.optBoolean("high_fps_limited_free", false) ?: false
             val maxHosts = quotas?.optInt("max_bound_hosts", if (planId == "pro") 4 else 1) ?: (if (planId == "pro") 4 else 1)
-            val isProPlan = planId == "pro" && status != "expired"
+            val isProPlan = planId == "pro" && (status == "active" || status == "trialing")
             val now = System.currentTimeMillis()
             val payload = EntitlementPayload(
                 schemaVersion = 2,
@@ -704,7 +898,9 @@ class CloudAccountRepository(
                     proRelay = hostedRelay,
                     accountDeviceSync = true,
                     cloudBlindPush = caps?.optBoolean("hosted_alerts", true) ?: true,
-                    mobileTeleprompter = true
+                    mobileTeleprompter = true,
+                    highFps = highFps,
+                    highFpsLimitedFree = highFpsLimitedFree
                 ),
                 limits = EntitlementLimits(
                     maxSyncedHosts = maxHosts,
@@ -726,6 +922,7 @@ class CloudAccountRepository(
                 )
             )
             val expiresDisplay = formatIsoDateShort(expiresRaw)
+            val trialAvail = obj.optBoolean("trial_available", false)
             prefs.edit()
                 .putString("cached_live_entitlement_v2", raw)
                 .apply()
@@ -733,7 +930,8 @@ class CloudAccountRepository(
                 it.copy(
                     entitlement = payload,
                     maxBoundHosts = maxHosts,
-                    planExpiresAtText = expiresDisplay
+                    planExpiresAtText = expiresDisplay,
+                    trialAvailable = trialAvail
                 )
             }
             obj.optJSONObject("network")?.let { netObj ->
@@ -834,6 +1032,88 @@ class CloudAccountRepository(
         val respBody = parsed?.optString("body", "") ?: ""
         val err = parsed?.optString("error", "") ?: "native response parse error"
         Triple(status, respBody, err)
+    }
+
+    fun currentAccessToken(): String = accessToken.orEmpty()
+    fun currentCloudUrl(): String = _state.value.config.cloudUrl.trim().trimEnd('/')
+
+    fun claimFreeTrialAsync(onClaimed: () -> Unit = {}) {
+        if (!_state.value.isCloudEnabled || !_state.value.isLoggedIn) return
+        scope.launch {
+            _state.update { it.copy(isBusy = true, errorMessage = null, statusMessage = null) }
+            val (code, resp, netErr) = cloudRequest(
+                "POST",
+                "/v1/products/tally/trials",
+                body = JSONObject().put("offer_id", "trial").toString(),
+                authorized = true
+            )
+            if (code in 200..299) {
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        trialAvailable = false,
+                        statusMessage = "7 天 Pro 免费体验已生效！"
+                    )
+                }
+                refreshAll()
+                onClaimed()
+            } else {
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = extractError(resp, code, netErr)
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun fetchOfflineInboxAlerts(sinceMs: Long = 0L): List<CloudInboxAlertItem> {
+        if (!_state.value.isCloudEnabled || !_state.value.isLoggedIn) return emptyList()
+        val (code, resp, _) = cloudRequest(
+            "GET",
+            "/v1/tally/inbox-alerts?since_ms=$sinceMs&unread_only=true&limit=30",
+            authorized = true
+        )
+        if (code !in 200..299) return emptyList()
+        return runCatching {
+            val arr = JSONObject(resp).optJSONArray("alerts") ?: return@runCatching emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").trim()
+                    if (id.isEmpty()) continue
+                    add(
+                        CloudInboxAlertItem(
+                            id = id,
+                            hostDeviceId = o.optString("host_device_id", ""),
+                            hostName = o.optString("host_name", ""),
+                            eventRef = o.optString("event_ref", ""),
+                            sessionId = o.optString("session_id", ""),
+                            agentName = o.optString("agent_name", ""),
+                            projectName = o.optString("project_name", ""),
+                            phase = o.optString("phase", "completed"),
+                            title = o.optString("title", ""),
+                            body = o.optString("body", ""),
+                            occurredAtMs = o.optLong("occurred_at_ms", System.currentTimeMillis()),
+                            read = o.optBoolean("read", false)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun ackOfflineInboxAlerts(alertIds: List<String>) {
+        if (alertIds.isEmpty() || !_state.value.isCloudEnabled || !_state.value.isLoggedIn) return
+        val arr = org.json.JSONArray()
+        alertIds.forEach { arr.put(it) }
+        cloudRequest(
+            "POST",
+            "/v1/tally/inbox-alerts/ack",
+            body = JSONObject().put("alert_ids", arr).toString(),
+            authorized = true
+        )
     }
 
     private fun extractError(resp: String, httpCode: Int, netErr: String): String {

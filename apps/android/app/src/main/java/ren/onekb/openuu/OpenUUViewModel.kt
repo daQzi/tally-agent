@@ -258,6 +258,7 @@ data class DingPinWatchSnapshotPayload(
     val watchRules: Map<String, DingPinWatchRuleState> = emptyMap(),
     val follows: List<FollowStatus>? = null,
     val hostScreenLocked: Boolean = false,
+    val hostDisplayAsleep: Boolean = false,
     val keepAwakeActive: Boolean = false
 )
 
@@ -589,6 +590,36 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     )
     val streamQualityPreset: StateFlow<StreamQualityPreset> = _streamQualityPreset.asStateFlow()
 
+    // --- Phase 6: Remote Terminal (PTY/ConPTY) & Remote File Manager ---
+    private var remoteTermSessionId: String = ""
+    private val _remoteTermConnected = MutableStateFlow(false)
+    val remoteTermConnected: StateFlow<Boolean> = _remoteTermConnected.asStateFlow()
+    private val _remoteTermConnecting = MutableStateFlow(false)
+    val remoteTermConnecting: StateFlow<Boolean> = _remoteTermConnecting.asStateFlow()
+    private val _remoteTermCwd = MutableStateFlow("")
+    val remoteTermCwd: StateFlow<String> = _remoteTermCwd.asStateFlow()
+    private val _remoteTermOutput = MutableStateFlow("")
+    val remoteTermOutput: StateFlow<String> = _remoteTermOutput.asStateFlow()
+    private val _remoteTermError = MutableStateFlow<String?>(null)
+    val remoteTermError: StateFlow<String?> = _remoteTermError.asStateFlow()
+
+    private val _remoteFsPath = MutableStateFlow("")
+    val remoteFsPath: StateFlow<String> = _remoteFsPath.asStateFlow()
+    private val _remoteFsParentPath = MutableStateFlow("")
+    val remoteFsParentPath: StateFlow<String> = _remoteFsParentPath.asStateFlow()
+    private val _remoteFsEntries = MutableStateFlow<List<RemoteFsEntry>>(emptyList())
+    val remoteFsEntries: StateFlow<List<RemoteFsEntry>> = _remoteFsEntries.asStateFlow()
+    private val _remoteFsLoading = MutableStateFlow(false)
+    val remoteFsLoading: StateFlow<Boolean> = _remoteFsLoading.asStateFlow()
+    private val _remoteFsError = MutableStateFlow<String?>(null)
+    val remoteFsError: StateFlow<String?> = _remoteFsError.asStateFlow()
+    private val _remoteFsTransferLabel = MutableStateFlow<String?>(null)
+    val remoteFsTransferLabel: StateFlow<String?> = _remoteFsTransferLabel.asStateFlow()
+    private val _remoteFsTransferProgress = MutableStateFlow(0f)
+    val remoteFsTransferProgress: StateFlow<Float> = _remoteFsTransferProgress.asStateFlow()
+    private val pendingFsResponses = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<ControlEvent.FsResponse>>()
+    @Volatile private var latestFsListRequestId: String = ""
+
     private val _highRefreshEnabled = MutableStateFlow(
         prefs.getBoolean(KEY_HIGH_REFRESH, false)
     )
@@ -635,6 +666,24 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _agentHookSessions = MutableStateFlow<List<MobileAgentHookSession>>(emptyList())
     val agentHookSessions: StateFlow<List<MobileAgentHookSession>> = _agentHookSessions.asStateFlow()
+
+    private val _pendingOpenAgentSessionId = MutableStateFlow<String?>(null)
+    val pendingOpenAgentSessionId: StateFlow<String?> = _pendingOpenAgentSessionId.asStateFlow()
+
+    private val _offlinePushGuardEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_OFFLINE_PUSH_GUARD, false)
+    )
+    val offlinePushGuardEnabled: StateFlow<Boolean> = _offlinePushGuardEnabled.asStateFlow()
+
+    private val _needsOnboardingPermissions = MutableStateFlow(
+        !prefs.getBoolean(KEY_ONBOARDING_PERMISSIONS_DONE, false)
+    )
+    val needsOnboardingPermissions: StateFlow<Boolean> = _needsOnboardingPermissions.asStateFlow()
+
+    private val hostTranscribeCallbacks = java.util.concurrent.ConcurrentHashMap<String, (Boolean, String, String) -> Unit>()
+    private var lastAgentFeedHydratedHostId: String = ""
+    private var lastAgentFeedNotifiedMs: Long = 0L
+    private var lastOfflineInboxSyncMs: Long = 0L
 
     private val _privacyCurtainEnabled = MutableStateFlow(false)
     val privacyCurtainEnabled: StateFlow<Boolean> = _privacyCurtainEnabled.asStateFlow()
@@ -752,6 +801,29 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _hostScreenLocked = MutableStateFlow(false)
     val hostScreenLocked: StateFlow<Boolean> = _hostScreenLocked.asStateFlow()
+
+    private val _hostUnlocking = MutableStateFlow(false)
+    val hostUnlocking: StateFlow<Boolean> = _hostUnlocking.asStateFlow()
+
+    private val _hostUnlockFeedback = MutableStateFlow<String?>(null)
+    val hostUnlockFeedback: StateFlow<String?> = _hostUnlockFeedback.asStateFlow()
+
+    private val _hasSavedUnlockCredential = MutableStateFlow(false)
+    val hasSavedUnlockCredential: StateFlow<Boolean> = _hasSavedUnlockCredential.asStateFlow()
+
+    private var pendingUnlockRequestId: String? = null
+    private var pendingUnlockSavePassword: String? = null
+    private var unlockTimeoutJob: Job? = null
+
+    private val _hostDisplayAsleep = MutableStateFlow(false)
+    val hostDisplayAsleep: StateFlow<Boolean> = _hostDisplayAsleep.asStateFlow()
+
+    private val _captureErrorReason = MutableStateFlow<String?>(null)
+    val captureErrorReason: StateFlow<String?> = _captureErrorReason.asStateFlow()
+
+    private val recentOfflineOverrides = mutableMapOf<String, Long>()
+    private var pendingLayoutAutoDefault: Boolean = false
+    private var nextChoicePersist: Boolean = true
 
     private val _keepAwakeActive = MutableStateFlow(false)
     val keepAwakeActive: StateFlow<Boolean> = _keepAwakeActive.asStateFlow()
@@ -934,18 +1006,37 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             val rerunPending = probePending.getAndSet(false)
             viewModelScope.launch(Dispatchers.Main.immediate) {
                 if (results.isNotEmpty() && callbackGen == activeProbeGen) {
+                    val nowMs = System.currentTimeMillis()
                     val merged = _probeResults.value.toMutableMap()
                     results.forEach { result ->
                         val id = result.id.substringBeforeLast(':')
                         val entry = _deviceBook.value.firstOrNull { it.id == id }
                         if (entry == null || result.id.substringAfterLast(':') != entry.connectionMode.wireName) return@forEach
-                        val res = result.copy(id = id)
+                        val offlineStamp = recentOfflineOverrides[id]
+                        val inOfflineCooldown = offlineStamp != null && (nowMs - offlineStamp) < 30_000L
+                        val res = if (result.online && result.via == "wan" && inOfflineCooldown) {
+                            // Do not let a stale Coord WAN cache overwrite a just-confirmed host_offline failure.
+                            DeviceProbeResult(id = id, online = false, via = "offline", remoteName = result.remoteName)
+                        } else {
+                            if (result.online && result.via == "lan") {
+                                recentOfflineOverrides.remove(id)
+                            }
+                            result.copy(id = id)
+                        }
                         merged[id] = res
                         if (res.remoteName.isNotBlank()) {
                             _deviceBook.value = deviceBookRepo.updateAliasIfPlaceholder(id, res.remoteName)
                         }
                     }
                     _probeResults.value = merged
+                    // If the failed target is now genuinely online again, clear stale offline error banner.
+                    val phase = _connectionPhase.value
+                    val pendingId = pendingConnection?.id
+                    if (phase is ConnectionPhase.Error && !pendingId.isNullOrBlank() && merged[pendingId]?.online == true) {
+                        if (phase.reason == L10n.t("conn.error_host_offline")) {
+                            _connectionPhase.value = ConnectionPhase.Idle
+                        }
+                    }
 
                     if (appIsVisible && _canUseApp.value && _autoReconnectLastMac.value &&
                         !userManuallyDisconnected &&
@@ -1085,14 +1176,18 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         cloudAccount.onSessionCleared = {
+            app.dingpin.remote.core.notify.TallyAlertKeepAliveService.stop(appContext)
             if (runtimeHandle != 0L) {
                 OpenUUNativeBridge.setRuntimeRelayAuthJsonSafe(runtimeHandle, """{"clear_all":true}""")
             }
         }
         cloudAccount.onRelayTokenUpdated = { token ->
             val payload = if (token != null) {
+                val urlsArr = org.json.JSONArray()
+                token.relayUrls.forEach { if (it.isNotBlank()) urlsArr.put(it) }
                 JSONObject()
                     .put("relay_url", token.relayUrl)
+                    .put("relay_urls", urlsArr)
                     .put("relay_auth_token", token.relayAuthToken)
                     .put("relay_profile", token.relayProfile)
                     .put("udp_relay_enabled", token.udpRelayEnabled)
@@ -1240,6 +1335,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         val mgr = nsdManager ?: return
         val listener = nsdDiscoveryListener ?: return
         nsdDiscoveryListener = null
+        nsdPeersMap.clear()
         runCatching { mgr.stopServiceDiscovery(listener) }
     }
 
@@ -1359,6 +1455,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             _isRefreshingDevices.value = false
             deviceRefreshHintJob = null
         }
+        recentOfflineOverrides.clear()
+        nsdPeersMap.clear()
+        rustPeers = emptyList()
+        publishMergedPeers()
         if (_isDiscoveringNearby.value) showNearbyScanStarting()
         refreshDiscoveryAndProbes()
         cloudAccount.refreshAllAsync()
@@ -1447,12 +1547,94 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     fun onAppResumed() {
         if (!_canUseApp.value) return
         refreshTailscaleState()
+        syncOfflineInboxAlertsAsync()
+        syncOfflinePushGuardService()
         if (_connectionPhase.value is ConnectionPhase.Idle &&
             _scannedPairing.value == null &&
             _deviceBook.value.isNotEmpty()
         ) {
             // Do NOT reset `didTriggerAutoReconnect` on resume to avoid retry loops after failures.
             refreshDiscoveryAndProbes()
+        }
+    }
+
+    fun markOnboardingPermissionsDone() {
+        prefs.edit().putBoolean(KEY_ONBOARDING_PERMISSIONS_DONE, true).apply()
+        _needsOnboardingPermissions.value = false
+    }
+
+    fun dismissRemoteBanner() {
+        bannerClearJob?.cancel()
+        _remoteBanner.value = null
+    }
+
+    fun consumePendingOpenAgentSession(): String? {
+        val id = _pendingOpenAgentSessionId.value
+        _pendingOpenAgentSessionId.value = null
+        return id
+    }
+
+    fun setOfflinePushGuardEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_OFFLINE_PUSH_GUARD, enabled).apply()
+        _offlinePushGuardEnabled.value = enabled
+        syncOfflinePushGuardService()
+    }
+
+    private fun syncOfflinePushGuardService() {
+        val enabled = _offlinePushGuardEnabled.value
+        val cloudUrl = cloudAccount.currentCloudUrl()
+        val token = cloudAccount.currentAccessToken()
+        if (enabled && cloudUrl.isNotBlank() && token.isNotBlank() && cloudAccount.state.value.isLoggedIn) {
+            app.dingpin.remote.core.notify.TallyAlertKeepAliveService.start(appContext, cloudUrl, token)
+        } else {
+            app.dingpin.remote.core.notify.TallyAlertKeepAliveService.stop(appContext)
+        }
+    }
+
+    fun syncOfflineInboxAlertsAsync() {
+        val now = System.currentTimeMillis()
+        if (now - lastOfflineInboxSyncMs < 5_000L) return
+        lastOfflineInboxSyncMs = now
+        if (!cloudAccount.state.value.isLoggedIn) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val alerts = cloudAccount.fetchOfflineInboxAlerts(sinceMs = 0L)
+            if (alerts.isEmpty()) return@launch
+            val ackIds = mutableListOf<String>()
+            for (item in alerts) {
+                ackIds.add(item.id)
+                val title = listOf(item.agentName.ifBlank { "Tally Agent" }, item.projectName.ifBlank { item.hostName })
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString(" · ")
+                val subtitle = item.title.ifBlank { "有新的编程助手提醒" }
+                val body = item.body.ifBlank { subtitle }
+                val dedupKey = "inbox:${item.id}"
+                if (seenNotificationKeys.add(dedupKey)) {
+                    if (seenNotificationKeys.size > 256) seenNotificationKeys.remove(seenNotificationKeys.first())
+                    if (appIsVisible) {
+                        withContext(Dispatchers.Main.immediate) {
+                            showRemoteBanner(
+                                RemoteNotificationBanner(
+                                    appBundleId = "app.tally.agent",
+                                    title = title,
+                                    subtitle = subtitle,
+                                    body = body
+                                )
+                            )
+                        }
+                    } else {
+                        WatchAlertNotifier.notifyAgentAlert(
+                            context = appContext,
+                            title = title,
+                            subtitle = subtitle,
+                            body = body,
+                            timestampMs = item.occurredAtMs,
+                            sessionId = item.sessionId
+                        )
+                    }
+                }
+            }
+            cloudAccount.ackOfflineInboxAlerts(ackIds)
         }
     }
 
@@ -1707,6 +1889,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun beginConnection(entry: DeviceBookEntry, source: String, timeoutRetry: Boolean = false) {
         if (_connectionPhase.value.isConnecting || _connectionPhase.value.isConnected) return
+        activeProbeGen = probeGeneration.incrementAndGet()
         usedTimeoutRetry = timeoutRetry
         _connectionSource.value = source
         pendingConnection = entry
@@ -1950,6 +2133,12 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         _privacyLockOnExit.value = false
         _privacyStatusMessage.value = ""
         _hostScreenLocked.value = false
+        _hostUnlocking.value = false
+        _hostUnlockFeedback.value = null
+        _hasSavedUnlockCredential.value = false
+        pendingUnlockRequestId = null
+        pendingUnlockSavePassword = null
+        unlockTimeoutJob?.cancel()
         _keepAwakeActive.value = false
         _candidateWindows.value = emptyList()
         _isLoadingCandidates.value = false
@@ -2410,6 +2599,21 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         }
                     }
+                    "agent" -> {
+                        val sid = data.getQueryParameter("session").orEmpty().ifBlank {
+                            intent.getStringExtra("agent_session_id").orEmpty()
+                        }
+                        if (sid.isNotBlank()) {
+                            _pendingOpenAgentSessionId.value = sid
+                        }
+                        if (_inRemoteWorkspace.value) exitRemoteToMonitor()
+                        if (!_connectionPhase.value.isConnected && !_connectionPhase.value.isConnecting) {
+                            val lastID = prefs.getString(KEY_LAST_DEVICE, "").orEmpty()
+                            val candidate = _deviceBook.value.firstOrNull { it.id == lastID }
+                                ?: _deviceBook.value.maxByOrNull { it.lastConnectedMs }
+                            if (candidate != null) connectToDeviceBookEntry(candidate)
+                        }
+                    }
                     "remote" -> {
                         handleRemoteOrAlertDeepLink(
                             pinId = data.getQueryParameter("pin").orEmpty(),
@@ -2594,6 +2798,66 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         showToast(L10n.t("home.wake_host"))
     }
 
+    fun currentHostVaultKey(): String =
+        _identitySnapshot.value.lastConnectedPeer.ifBlank { _hostName.value.trim() }
+
+    fun isBiometricUnlockAvailable(): Boolean =
+        app.dingpin.remote.core.security.BiometricHostVault.isBiometricAvailable(appContext)
+
+    fun refreshSavedUnlockCredential() {
+        val key = currentHostVaultKey()
+        _hasSavedUnlockCredential.value = key.isNotBlank() &&
+            app.dingpin.remote.core.security.BiometricHostVault.hasSavedPassword(appContext, key)
+    }
+
+    fun clearHostUnlockFeedback() {
+        _hostUnlockFeedback.value = null
+    }
+
+    fun clearSavedUnlockCredential() {
+        val key = currentHostVaultKey()
+        if (key.isNotBlank()) {
+            app.dingpin.remote.core.security.BiometricHostVault.clearPassword(appContext, key)
+        }
+        _hasSavedUnlockCredential.value = false
+        showToast("已清除本机保存的指纹解锁密码")
+    }
+
+    fun unlockHostWithPassword(password: String, saveForBiometric: Boolean = false) {
+        if (password.isEmpty()) {
+            _hostUnlockFeedback.value = "请输入电脑锁屏密码"
+            return
+        }
+        if (!_allowControl.value) {
+            _hostUnlockFeedback.value = "当前为只读观看模式，无法解锁电脑"
+            return
+        }
+        val reqId = java.util.UUID.randomUUID().toString()
+        pendingUnlockRequestId = reqId
+        pendingUnlockSavePassword = if (saveForBiometric) password else null
+        _hostUnlocking.value = true
+        _hostUnlockFeedback.value = null
+        val payload = JSONObject().apply {
+            put("requestId", reqId)
+            put("password", password)
+        }.toString()
+        sendDingPinExt("unlock_host", payload)
+        unlockTimeoutJob?.cancel()
+        unlockTimeoutJob = viewModelScope.launch {
+            delay(6500L)
+            if (pendingUnlockRequestId == reqId && _hostUnlocking.value) {
+                _hostUnlocking.value = false
+                pendingUnlockSavePassword = null
+                _hostUnlockFeedback.value = "等待电脑响应超时：请确认电脑端 Tally 为最新版本且网络正常"
+            }
+        }
+    }
+
+    fun lockHostScreen() {
+        if (!_allowControl.value) return
+        sendDingPinExt("lock_host", "{}")
+    }
+
     fun toggleHostKeepAwake(enabled: Boolean = !_keepAwakeActive.value) {
         val payload = JSONObject().apply {
             put("enabled", enabled)
@@ -2675,15 +2939,16 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun setDisplayMode(mode: String) = chooseLayout(if (mode == "dedicated") LayoutChoice.DEDICATED else LayoutChoice.ORIGINAL)
-    fun setMaximizeWindow(enabled: Boolean) = chooseLayout(if (enabled) LayoutChoice.MAXIMIZE else LayoutChoice.ORIGINAL)
-    fun requestRestoreAllHostWindows() = chooseLayout(LayoutChoice.RESTORE)
+    fun setDisplayMode(mode: String) = chooseLayout(if (mode == "dedicated") LayoutChoice.DEDICATED else LayoutChoice.ORIGINAL, persist = true)
+    fun setMaximizeWindow(enabled: Boolean) = chooseLayout(if (enabled) LayoutChoice.MAXIMIZE else LayoutChoice.ORIGINAL, persist = true)
+    fun requestRestoreAllHostWindows() = chooseLayout(LayoutChoice.RESTORE, persist = true)
 
-    private fun chooseLayout(choice: LayoutChoice) {
+    private fun chooseLayout(choice: LayoutChoice, persist: Boolean = true) {
         if (!_canRestore.value || (!_layoutReady.value && choice != LayoutChoice.RESTORE) ||
             (choice == LayoutChoice.DEDICATED && !_supportsVirtualDisplay.value) ||
             (choice == LayoutChoice.MAXIMIZE && !_supportsWindowMaximize.value)) return
         nextChoice = choice
+        nextChoicePersist = persist
         submitLayout()
     }
 
@@ -2715,7 +2980,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         queryId = null
         pendingId = id
         pendingChoice = choice
+        pendingLayoutAutoDefault = !nextChoicePersist
         nextChoice = null
+        nextChoicePersist = true
         waitForLayout()
         OpenUUNativeBridge.nativeSendDingPinExt(runtimeHandle, "window_layout", body.toString())
     }
@@ -2735,7 +3002,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         if (state.result == "pending") return
         layoutTimeout?.cancel()
         val choice = pendingChoice
+        val wasAutoDefault = pendingLayoutAutoDefault
         pendingChoice = null
+        pendingLayoutAutoDefault = false
         pendingId = null
         queryId = null
         if (previous == null && currentHostId.isNotBlank()) preferenceKey = "remote.windowLayout.v1.$currentHostId.${state.bundleId}"
@@ -2744,7 +3013,9 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         _canRestore.value = state.allowControl
         _layoutReady.value = state.allowControl && state.adjustable && !state.restorePending
         _layoutMessage.value = state.message
-        if (state.message.isNotBlank()) showToast(L10n.t(state.message))
+        if (state.message.isNotBlank() && !(wasAutoDefault && state.message == "layout.limited")) {
+            showToast(L10n.t(state.message))
+        }
         if (!_layoutReady.value || overridden) {
             nextChoice = null
             return
@@ -2754,9 +3025,14 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             if (previous == null) {
                 val raw = prefs.getString(key, null)
                 val saved = LayoutChoice.entries.firstOrNull { it.name.lowercase() == raw }
-                if (saved != null && saved != LayoutChoice.RESTORE && !state.matches(saved)) return chooseLayout(saved)
+                if (saved != null && saved != LayoutChoice.RESTORE) {
+                    if (!state.matches(saved)) return chooseLayout(saved, persist = false)
+                } else if (_supportsVirtualDisplay.value && !state.matches(LayoutChoice.DEDICATED)) {
+                    // Default single-window remote sessions to Mobile Fit (dedicated) unless user explicitly chose original.
+                    return chooseLayout(LayoutChoice.DEDICATED, persist = false)
+                }
             }
-            if (choice != null && state.matches(choice) && state.clientRevision == revision) {
+            if (choice != null && !wasAutoDefault && state.matches(choice) && state.clientRevision == revision) {
                 if (choice == LayoutChoice.RESTORE) prefs.edit().remove(key).apply()
                 else prefs.edit().putString(key, choice.name.lowercase()).apply()
             }
@@ -2839,9 +3115,10 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun beginVideoStartup(windowId: Int, stage: String = "ws.video_waiting") {
+    private fun beginVideoStartup(windowId: Int, stage: String = "ws.video_waiting", errorReason: String? = null) {
         startupRetry?.cancel()
         layoutWait?.cancel()
+        _captureErrorReason.value = errorReason
         synchronized(videoRouteLock) {
             decoderGeneration = mainVideoDecoder.resetStream()
             activeWindowIdAtomic = windowId
@@ -2915,7 +3192,13 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     fun sendAgentVoiceReply(sessionId: String, agent: String, text: String, submit: Boolean = true) {
         val clean = text.trim()
         if (clean.isEmpty()) return
+        if (runtimeHandle == 0L) {
+            showToast(L10n.t("mobile.agent.voice_failed_prefix").format("disconnected"))
+            return
+        }
+        val reqId = java.util.UUID.randomUUID().toString()
         val payload = JSONObject()
+            .put("request_id", reqId)
             .put("session_id", sessionId)
             .put("agent", agent)
             .put("text", clean)
@@ -2923,14 +3206,101 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
             .put("source", "voice_draft")
             .toString()
         sendDingPinExt("agent_voice_reply", payload)
-        showToast("已发送到电脑端 Agent")
+    }
+
+    fun markAgentSessionHandled(sessionId: String) {
+        if (sessionId.isBlank()) return
+        val payload = JSONObject().put("session_id", sessionId).toString()
+        sendDingPinExt("agent_mark_handled", payload)
+        _agentHookSessions.value = _agentHookSessions.value.map { s ->
+            if (s.sessionId == sessionId && s.needsAttention) s.copy(phase = "completed") else s
+        }
+    }
+
+    fun dismissAgentSession(sessionId: String) {
+        if (sessionId.isBlank()) return
+        val payload = JSONObject().put("session_id", sessionId).toString()
+        sendDingPinExt("agent_dismiss_session", payload)
+        _agentHookSessions.value = _agentHookSessions.value.filterNot { it.sessionId == sessionId }
+    }
+
+    fun clearAgentSessions(keepWorking: Boolean = false) {
+        val payload = JSONObject().put("keep_working", keepWorking).toString()
+        sendDingPinExt("agent_clear_sessions", payload)
+        _agentHookSessions.value = if (keepWorking) {
+            _agentHookSessions.value.filter { it.isWorking }
+        } else {
+            emptyList()
+        }
+    }
+
+    val isConnectedToHostForVoice: Boolean
+        get() = runtimeHandle != 0L && _connectionPhase.value.isConnected
+
+    fun requestHostVoiceTranscription(
+        wavBytes: ByteArray,
+        localeTag: String = java.util.Locale.getDefault().toLanguageTag(),
+        onResult: (ok: Boolean, text: String, error: String) -> Unit
+    ) {
+        if (runtimeHandle == 0L || !_connectionPhase.value.isConnected) {
+            onResult(false, "", "host_disconnected")
+            return
+        }
+        val reqId = java.util.UUID.randomUUID().toString()
+        hostTranscribeCallbacks[reqId] = onResult
+        val b64 = android.util.Base64.encodeToString(wavBytes, android.util.Base64.NO_WRAP)
+        val payload = JSONObject()
+            .put("request_id", reqId)
+            .put("locale", localeTag)
+            .put("audio_wav_b64", b64)
+            .toString()
+        sendDingPinExt("agent_voice_transcribe", payload)
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(14_000L)
+            val stale = hostTranscribeCallbacks.remove(reqId)
+            if (stale != null) {
+                withContext(Dispatchers.Main.immediate) {
+                    stale(false, "", "transcribe_timeout")
+                }
+            }
+        }
     }
 
     fun openAgentSessionRemote(session: MobileAgentHookSession) {
+        val apps = _remoteApps.value
+        // 1. Exact window ID match from host snapshot
+        val wid = session.matchedWindowId?.toInt() ?: 0
+        if (wid > 0) {
+            val byWin = apps.firstOrNull { app -> app.windows.any { it.windowId == wid } }
+            if (byWin != null) {
+                openHostApp(byWin, windowId = wid)
+                return
+            }
+        }
+        // 2. Exact bundle ID match
+        if (session.matchedBundleId.isNotBlank()) {
+            val byBundle = apps.firstOrNull { it.bundleId.equals(session.matchedBundleId, ignoreCase = true) }
+            if (byBundle != null) {
+                openHostApp(byBundle)
+                return
+            }
+        }
+        // 3. Project/title match across running app window titles (covers CLI agents inside terminals/IDEs)
+        val projectNeedle = session.projectName.trim().lowercase()
+        if (projectNeedle.length >= 2) {
+            for (app in apps) {
+                val winMatch = app.windows.firstOrNull { it.title.lowercase().contains(projectNeedle) }
+                if (winMatch != null) {
+                    openHostApp(app, windowId = winMatch.windowId)
+                    return
+                }
+            }
+        }
+        // 4. Fallback app name/bundle substring match
         val needles = listOf(session.agent, session.displayAgentName, session.projectName)
             .map { it.lowercase() }
             .filter { it.isNotBlank() }
-        val match = _remoteApps.value.firstOrNull { app ->
+        val match = apps.firstOrNull { app ->
             val hay = "${app.name} ${app.bundleId}".lowercase()
             needles.any { hay.contains(it) }
         }
@@ -3090,10 +3460,17 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
     fun syncMagneticSnapMode(enabled: Boolean) {
         val isDesktop = _activeWindowId.value == OpenUUConstants.FULL_DESKTOP_WINDOW_ID ||
             _activeAdaptState.value.bundleId == OpenUUConstants.FULL_DESKTOP_BUNDLE_ID
+        val macNativeGestures = prefs.getBoolean("mac_native_gestures", false)
         val payload = JSONObject().apply {
             put("magneticSnapEnabled", enabled && !isDesktop)
+            put("macNativeGesturesEnabled", macNativeGestures)
         }.toString()
         sendDingPinExt("touch_native_config", payload)
+    }
+
+    fun refreshRemotePreferences() {
+        syncMagneticSnapMode(_touchMode.value == TouchMode.DIRECT_TOUCH)
+        sendCurrentStreamQuality()
     }
 
     private fun touchModeKey(windowId: Int) =
@@ -3224,7 +3601,22 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         sendCurrentStreamQuality()
     }
 
+    val deviceMaxRefreshRate: Int get() = displayFps
+
+    fun isHighFpsAllowed(): Boolean {
+        val cloud = cloudAccount.state.value
+        if (!cloud.isCloudEnabled || !cloud.isLoggedIn) return true
+        return cloud.isPro || cloud.entitlement.features.highFps
+    }
+
+    fun isHighFpsLimitedFree(): Boolean {
+        val cloud = cloudAccount.state.value
+        if (!cloud.isCloudEnabled || !cloud.isLoggedIn || cloud.isPro) return false
+        return cloud.entitlement.features.highFps && cloud.entitlement.features.highFpsLimitedFree
+    }
+
     fun setHighRefreshEnabled(enabled: Boolean) {
+        if (enabled && !isHighFpsAllowed()) return
         if (_highRefreshEnabled.value == enabled) return
         _highRefreshEnabled.value = enabled
         prefs.edit().putBoolean(KEY_HIGH_REFRESH, enabled).apply()
@@ -3240,18 +3632,24 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun sendCurrentStreamQuality() {
         if (runtimeHandle == 0L) return
-        val resolved = _streamQualityPreset.value.resolveForLink(
-            _linkQuality.value,
-            highRefreshEnabled = _highRefreshEnabled.value && displayFps > 60
+        val link = _linkQuality.value
+        val preset = _streamQualityPreset.value
+        val highFpsAllowed = isHighFpsAllowed()
+        val resolved = preset.resolveForLink(
+            link,
+            highRefreshEnabled = _highRefreshEnabled.value && displayFps > 60 && highFpsAllowed,
+            highFpsAllowed = highFpsAllowed
         )
+        val allowUnlimited = prefs.getBoolean("unlimited_direct_quality", false) && highFpsAllowed
+        val useUnlimited = allowUnlimited && !link.isRelay && preset != StreamQualityPreset.SMOOTH && preset != StreamQualityPreset.LOW
         val fps = resolved.maxFps.coerceAtMost(displayFps)
         mainVideoDecoder.setTargetFrameRate(fps)
         OpenUUNativeBridge.nativeSendStreamQuality(
             runtimeHandle,
-            resolved.qualityMode,
-            resolved.maxLongEdge,
+            if (useUnlimited) 99 else resolved.qualityMode,
+            if (useUnlimited) 0 else resolved.maxLongEdge,
             fps,
-            resolved.maxBitrateKbps,
+            if (useUnlimited) 0 else resolved.maxBitrateKbps,
             resolved.preferHevc,
             hevcFailedThisSession || !hasHevcDecoder
         )
@@ -3929,12 +4327,20 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         cloudAccount.state.value.isPro || cloudAccount.state.value.entitlement.features.proRelay
 
     private fun markPendingHostOffline() {
+        activeProbeGen = probeGeneration.incrementAndGet()
         val entry = pendingConnection ?: return
-        if (entry.id.isBlank()) return
-        val existing = _probeResults.value[entry.id]
+        val matchedId = entry.id.ifBlank {
+            _deviceBook.value.firstOrNull { candidate ->
+                (entry.endpointId.isNotBlank() && candidate.endpointId.equals(entry.endpointId, ignoreCase = true)) ||
+                    (entry.target.isNotBlank() && candidate.target.equals(entry.target, ignoreCase = true))
+            }?.id.orEmpty()
+        }
+        if (matchedId.isBlank()) return
+        recentOfflineOverrides[matchedId] = System.currentTimeMillis()
+        val existing = _probeResults.value[matchedId]
         _probeResults.value = _probeResults.value + (
-            entry.id to DeviceProbeResult(
-                id = entry.id,
+            matchedId to DeviceProbeResult(
+                id = matchedId,
                 online = false,
                 via = "offline",
                 remoteName = existing?.remoteName.orEmpty()
@@ -4062,7 +4468,327 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             is ControlEvent.DingPinExt -> handleDingPinExtension(event.kind, event.payloadJson)
+            is ControlEvent.FsResponse -> handleRemoteFsResponse(event)
+            is ControlEvent.TermOpened -> {
+                if (event.sessionId == remoteTermSessionId) {
+                    _remoteTermConnecting.value = false
+                    if (event.ok) {
+                        _remoteTermConnected.value = true
+                        _remoteTermError.value = null
+                        if (event.cwd.isNotBlank()) _remoteTermCwd.value = event.cwd
+                    } else {
+                        _remoteTermConnected.value = false
+                        _remoteTermError.value = localizedRemoteToolsError(event.error)
+                    }
+                }
+            }
+            is ControlEvent.TermData -> {
+                if (event.sessionId == remoteTermSessionId && event.dataB64.isNotEmpty()) {
+                    val raw = runCatching { android.util.Base64.decode(event.dataB64, android.util.Base64.DEFAULT) }.getOrNull()
+                    if (raw != null && raw.isNotEmpty()) {
+                        appendRemoteTermOutput(raw)
+                        sendTermCommand(
+                            JSONObject()
+                                .put("cmd", "credit")
+                                .put("session_id", remoteTermSessionId)
+                                .put("add_bytes", raw.size)
+                        )
+                    }
+                }
+            }
+            is ControlEvent.TermClosed -> {
+                if (event.sessionId == remoteTermSessionId) {
+                    _remoteTermConnecting.value = false
+                    _remoteTermConnected.value = false
+                    _remoteTermOutput.value += "\n[${L10n.t("mobile.term.closed")} (code ${event.exitCode})]\n"
+                }
+            }
             else -> Unit
+        }
+    }
+
+    private fun localizedRemoteToolsError(raw: String): String = when (raw) {
+        "remote_terminal_disabled" -> L10n.t("mobile.term.disabled")
+        "remote_files_disabled" -> L10n.t("mobile.files.disabled")
+        "protected_path" -> L10n.t("mobile.files.protected")
+        else -> raw
+    }
+
+    private fun sendTermCommand(json: JSONObject) {
+        if (runtimeHandle == 0L) return
+        OpenUUNativeBridge.nativeSendTermCommandJson(runtimeHandle, json.toString())
+    }
+
+    private fun sendFsRequest(json: JSONObject) {
+        if (runtimeHandle == 0L) return
+        OpenUUNativeBridge.nativeSendFsRequestJson(runtimeHandle, json.toString())
+    }
+
+    fun openRemoteTerminal(cwd: String? = null, cols: Int = 80, rows: Int = 24) {
+        if (runtimeHandle == 0L) return
+        if (remoteTermSessionId.isNotEmpty()) {
+            sendTermCommand(JSONObject().put("cmd", "close").put("session_id", remoteTermSessionId))
+        }
+        val sid = "and-${UUID.randomUUID().toString().take(8)}"
+        remoteTermSessionId = sid
+        _remoteTermConnected.value = false
+        _remoteTermConnecting.value = true
+        _remoteTermError.value = null
+        _remoteTermCwd.value = cwd.orEmpty()
+        sendTermCommand(
+            JSONObject()
+                .put("cmd", "open")
+                .put("session_id", sid)
+                .put("cwd", cwd.orEmpty())
+                .put("cols", cols)
+                .put("rows", rows)
+        )
+    }
+
+    fun sendRemoteTerminalInput(text: String) {
+        sendRemoteTerminalRawBytes(text.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    fun sendRemoteTerminalRawBytes(bytes: ByteArray) {
+        if (remoteTermSessionId.isEmpty() || !_remoteTermConnected.value || bytes.isEmpty()) return
+        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        sendTermCommand(
+            JSONObject()
+                .put("cmd", "data")
+                .put("session_id", remoteTermSessionId)
+                .put("data_b64", b64)
+        )
+    }
+
+    fun resizeRemoteTerminal(cols: Int, rows: Int) {
+        if (remoteTermSessionId.isEmpty() || !_remoteTermConnected.value) return
+        sendTermCommand(
+            JSONObject()
+                .put("cmd", "resize")
+                .put("session_id", remoteTermSessionId)
+                .put("cols", cols.coerceAtLeast(20))
+                .put("rows", rows.coerceAtLeast(6))
+        )
+    }
+
+    fun closeRemoteTerminal() {
+        if (remoteTermSessionId.isEmpty()) return
+        sendTermCommand(JSONObject().put("cmd", "close").put("session_id", remoteTermSessionId))
+        remoteTermSessionId = ""
+        _remoteTermConnected.value = false
+        _remoteTermConnecting.value = false
+    }
+
+    fun clearRemoteTerminalOutput() {
+        _remoteTermOutput.value = ""
+    }
+
+    private fun appendRemoteTermOutput(bytes: ByteArray) {
+        val raw = String(bytes, StandardCharsets.UTF_8)
+        val cleaned = raw
+            .replace("\r\n", "\n")
+            .replace(ANSI_ESCAPE_REGEX, "")
+            .replace("\r", "")
+        val next = _remoteTermOutput.value + cleaned
+        _remoteTermOutput.value = if (next.length > 100_000) next.takeLast(80_000) else next
+    }
+
+    private fun handleRemoteFsResponse(resp: ControlEvent.FsResponse) {
+        pendingFsResponses.remove(resp.requestId)?.complete(resp)
+        if (resp.requestId == latestFsListRequestId) {
+            _remoteFsLoading.value = false
+            if (resp.ok) {
+                _remoteFsError.value = null
+                _remoteFsPath.value = resp.resolvedPath.ifEmpty { _remoteFsPath.value }
+                _remoteFsParentPath.value = resp.parentPath
+                _remoteFsEntries.value = resp.entries
+            } else {
+                _remoteFsError.value = localizedRemoteToolsError(resp.error)
+            }
+        }
+    }
+
+    private suspend fun awaitFsRequest(payload: JSONObject): ControlEvent.FsResponse? {
+        if (runtimeHandle == 0L) return null
+        val reqId = UUID.randomUUID().toString()
+        payload.put("request_id", reqId)
+        val deferred = CompletableDeferred<ControlEvent.FsResponse>()
+        pendingFsResponses[reqId] = deferred
+        sendFsRequest(payload)
+        return withTimeoutOrNull(15_000L) { deferred.await() }.also {
+            pendingFsResponses.remove(reqId)
+        }
+    }
+
+    fun listRemoteDirectory(path: String = _remoteFsPath.value) {
+        if (runtimeHandle == 0L) return
+        val reqId = UUID.randomUUID().toString()
+        latestFsListRequestId = reqId
+        _remoteFsLoading.value = true
+        _remoteFsError.value = null
+        sendFsRequest(
+            JSONObject()
+                .put("request_id", reqId)
+                .put("op", "list_dir")
+                .put("path", path)
+        )
+    }
+
+    fun createRemoteFolder(name: String) {
+        val trimmed = name.trim()
+        val cur = _remoteFsPath.value
+        if (trimmed.isEmpty() || cur.isEmpty()) return
+        val sep = if (cur.contains('\\')) "\\" else "/"
+        val target = if (cur.endsWith(sep)) "$cur$trimmed" else "$cur$sep$trimmed"
+        viewModelScope.launch(Dispatchers.IO) {
+            val resp = awaitFsRequest(JSONObject().put("op", "mkdir").put("path", target))
+            if (resp?.ok == true) {
+                listRemoteDirectory(cur)
+            } else {
+                _remoteFsError.value = localizedRemoteToolsError(resp?.error ?: "mkdir_failed")
+            }
+        }
+    }
+
+    fun renameRemoteEntry(entry: RemoteFsEntry, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        val sep = if (entry.path.contains('\\')) "\\" else "/"
+        val idx = entry.path.lastIndexOf(sep)
+        val parent = if (idx > 0) entry.path.substring(0, idx) else _remoteFsPath.value
+        val dest = if (parent.endsWith(sep)) "$parent$trimmed" else "$parent$sep$trimmed"
+        viewModelScope.launch(Dispatchers.IO) {
+            val resp = awaitFsRequest(
+                JSONObject()
+                    .put("op", "rename")
+                    .put("path", entry.path)
+                    .put("dest_path", dest)
+            )
+            if (resp?.ok == true) {
+                listRemoteDirectory(_remoteFsPath.value)
+            } else {
+                _remoteFsError.value = localizedRemoteToolsError(resp?.error ?: "rename_failed")
+            }
+        }
+    }
+
+    fun deleteRemoteEntry(entry: RemoteFsEntry) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val resp = awaitFsRequest(JSONObject().put("op", "delete").put("path", entry.path))
+            if (resp?.ok == true) {
+                listRemoteDirectory(_remoteFsPath.value)
+            } else {
+                _remoteFsError.value = localizedRemoteToolsError(resp?.error ?: "delete_failed")
+            }
+        }
+    }
+
+    fun uploadUriToRemote(uri: android.net.Uri) {
+        val curDir = _remoteFsPath.value
+        if (curDir.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolver = appContext.contentResolver
+            var displayName = "upload.bin"
+            var totalSize = 0L
+            resolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (nameIdx >= 0) displayName = cursor.getString(nameIdx)?.ifBlank { displayName } ?: displayName
+                    if (sizeIdx >= 0) totalSize = cursor.getLong(sizeIdx)
+                }
+            }
+            val sep = if (curDir.contains('\\')) "\\" else "/"
+            val remoteDest = if (curDir.endsWith(sep)) "$curDir$displayName" else "$curDir$sep$displayName"
+            _remoteFsError.value = null
+            _remoteFsTransferLabel.value = L10n.t("mobile.files.transferring").replace("%@", displayName)
+            _remoteFsTransferProgress.value = 0f
+            try {
+                resolver.openInputStream(uri)?.use { input ->
+                    val buf = ByteArray(256 * 1024)
+                    var offset = 0L
+                    while (true) {
+                        val read = input.read(buf)
+                        val isFirst = offset == 0L
+                        if (read <= 0 && !isFirst) break
+                        val slice = if (read > 0) buf.copyOf(read) else ByteArray(0)
+                        val b64 = android.util.Base64.encodeToString(slice, android.util.Base64.NO_WRAP)
+                        val resp = awaitFsRequest(
+                            JSONObject()
+                                .put("op", "write_chunk")
+                                .put("path", remoteDest)
+                                .put("offset", offset)
+                                .put("data_b64", b64)
+                                .put("truncate", isFirst)
+                        )
+                        if (resp?.ok != true) {
+                            _remoteFsError.value = localizedRemoteToolsError(resp?.error ?: "write_failed")
+                            return@launch
+                        }
+                        offset += slice.size
+                        if (totalSize > 0L) {
+                            _remoteFsTransferProgress.value = (offset.toFloat() / totalSize.toFloat()).coerceIn(0f, 1f)
+                        }
+                        if (read < buf.size) break
+                    }
+                    showToast(L10n.t("mobile.files.upload_done"))
+                    listRemoteDirectory(curDir)
+                } ?: run {
+                    _remoteFsError.value = "Unable to open selected file"
+                }
+            } finally {
+                _remoteFsTransferLabel.value = null
+                _remoteFsTransferProgress.value = 0f
+            }
+        }
+    }
+
+    fun downloadRemoteFileToUri(entry: RemoteFsEntry, destUri: android.net.Uri) {
+        if (entry.isDir) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _remoteFsError.value = null
+            _remoteFsTransferLabel.value = L10n.t("mobile.files.transferring").replace("%@", entry.name)
+            _remoteFsTransferProgress.value = 0f
+            try {
+                appContext.contentResolver.openOutputStream(destUri)?.use { output ->
+                    var offset = 0L
+                    val chunkSize = 256 * 1024
+                    while (true) {
+                        val resp = awaitFsRequest(
+                            JSONObject()
+                                .put("op", "read_chunk")
+                                .put("path", entry.path)
+                                .put("offset", offset)
+                                .put("length", chunkSize)
+                        )
+                        if (resp?.ok != true) {
+                            _remoteFsError.value = localizedRemoteToolsError(resp?.error ?: "read_failed")
+                            return@launch
+                        }
+                        val data = if (resp.dataB64.isNotEmpty()) {
+                            android.util.Base64.decode(resp.dataB64, android.util.Base64.DEFAULT)
+                        } else {
+                            ByteArray(0)
+                        }
+                        if (data.isNotEmpty()) {
+                            output.write(data)
+                            offset += data.size
+                        }
+                        val total = maxOf(entry.size, resp.totalSize)
+                        if (total > 0L) {
+                            _remoteFsTransferProgress.value = (offset.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        }
+                        if (resp.eof || data.isEmpty()) break
+                    }
+                    output.flush()
+                    showToast(L10n.t("mobile.files.download_done"))
+                } ?: run {
+                    _remoteFsError.value = "Unable to open destination file"
+                }
+            } finally {
+                _remoteFsTransferLabel.value = null
+                _remoteFsTransferProgress.value = 0f
+            }
         }
     }
 
@@ -4119,6 +4845,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 workspaceDrafts.keys.retainAll(snap.watchRules.keys)
                 workspaceSkills.keys.retainAll(snap.watchRules.keys)
                 _hostScreenLocked.value = snap.hostScreenLocked
+                refreshSavedUnlockCredential()
+                _hostDisplayAsleep.value = snap.hostDisplayAsleep
                 pendingVisit = pendingVisit?.takeIf { validVisit(it, it.pin, it.window) }
                 _keepAwakeActive.value = snap.keepAwakeActive
                 val curSel = _selectedPinId.value
@@ -4193,7 +4921,81 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                 val feed = runCatching {
                     extJson.decodeFromString(MobileAgentHooksFeedPayload.serializer(), payloadJson)
                 }.getOrNull() ?: return
+                val previous = _agentHookSessions.value
                 _agentHookSessions.value = feed.sessions
+                val maxTs = feed.sessions.maxOfOrNull { it.updatedAtMs } ?: 0L
+                if (lastAgentFeedHydratedHostId != currentHostId) {
+                    lastAgentFeedHydratedHostId = currentHostId
+                    lastAgentFeedNotifiedMs = maxTs
+                } else {
+                    val prevById = previous.associateBy { it.sessionId }
+                    val freshlyAlertable = feed.sessions.firstOrNull { s ->
+                        val prev = prevById[s.sessionId]
+                        val isAlertPhase = s.needsAttention || s.phase.equals("completed", ignoreCase = true)
+                        isAlertPhase && s.updatedAtMs > lastAgentFeedNotifiedMs &&
+                            (prev == null || prev.updatedAtMs < s.updatedAtMs)
+                    }
+                    if (maxTs > lastAgentFeedNotifiedMs) {
+                        lastAgentFeedNotifiedMs = maxTs
+                    }
+                    if (freshlyAlertable != null) {
+                        val dedupKey = "$currentHostId:feed:${freshlyAlertable.sessionId}:${freshlyAlertable.updatedAtMs}"
+                        if (seenNotificationKeys.add(dedupKey)) {
+                            if (seenNotificationKeys.size > 256) seenNotificationKeys.remove(seenNotificationKeys.first())
+                            val title = listOf(freshlyAlertable.displayAgentName, freshlyAlertable.projectName)
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                                .joinToString(" · ")
+                            val subtitle = freshlyAlertable.headline.ifBlank { "Agent 会话有新进展" }
+                            val body = freshlyAlertable.fullReplyMarkdown.ifBlank { subtitle }
+                            showRemoteBanner(
+                                RemoteNotificationBanner(
+                                    appBundleId = "app.tally.agent",
+                                    title = title,
+                                    subtitle = subtitle,
+                                    body = body
+                                )
+                            )
+                            WatchAlertNotifier.notifyAgentAlert(
+                                appContext,
+                                title = title,
+                                subtitle = subtitle,
+                                body = body,
+                                timestampMs = freshlyAlertable.updatedAtMs,
+                                sessionId = freshlyAlertable.sessionId
+                            )
+                        }
+                    }
+                }
+            }
+            "agent_voice_transcribe_result" -> {
+                val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return
+                val reqId = obj.optString("request_id", "")
+                val ok = obj.optBoolean("ok", false)
+                val text = obj.optString("text", "")
+                val err = obj.optString("error", "")
+                val cb = hostTranscribeCallbacks.remove(reqId)
+                if (cb != null) {
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        cb(ok, text, err)
+                    }
+                }
+            }
+            "agent_voice_reply_ack" -> {
+                val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return
+                val ok = obj.optBoolean("ok", false)
+                val reason = obj.optString("reason", "")
+                if (ok) {
+                    showToast(L10n.t("mobile.agent.voice_delivered"))
+                } else {
+                    val friendly = when (reason) {
+                        "accessibility_denied" -> "macOS 缺少辅助功能权限"
+                        "control_disabled" -> "电脑端已关闭远程控制"
+                        "window_not_found" -> "未找到对应会话窗口"
+                        else -> reason.ifBlank { "unknown" }
+                    }
+                    showToast(L10n.t("mobile.agent.voice_failed_prefix").format(friendly))
+                }
             }
             "privacy_state" -> {
                 val state = runCatching {
@@ -4211,19 +5013,90 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                     sample.optInt("writeFps"), sample.optInt("queueMs")
                 )
             }
+            "host_power_state" -> {
+                val pwr = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return
+                val locked = pwr.optBoolean("hostScreenLocked", _hostScreenLocked.value)
+                val asleep = pwr.optBoolean("hostDisplayAsleep", false)
+                val keepAwake = pwr.optBoolean("keepAwakeActive", _keepAwakeActive.value)
+                val reason = pwr.optString("reason", "")
+                val wasBlocked = _captureErrorReason.value in setOf("screen_locked", "display_asleep", "system_sleep")
+                _hostScreenLocked.value = locked
+                _hostDisplayAsleep.value = asleep
+                _keepAwakeActive.value = keepAwake
+                if (!locked) {
+                    _hostUnlocking.value = false
+                    _hostUnlockFeedback.value = null
+                }
+                if (_inRemoteWorkspace.value) {
+                    when (reason) {
+                        "screen_locked" -> beginVideoStartup(activeWindowIdAtomic, "ws.video_failed", "screen_locked")
+                        "display_asleep" -> beginVideoStartup(activeWindowIdAtomic, "ws.video_failed", "display_asleep")
+                        "system_sleep" -> beginVideoStartup(activeWindowIdAtomic, "ws.video_failed", "system_sleep")
+                        "screen_unlocked", "awake" -> {
+                            if (!locked && !asleep && (wasBlocked || _videoStage.value in setOf("ws.video_failed", "ws.picture_timeout", "ws.window_timeout"))) {
+                                _captureErrorReason.value = null
+                                retryRemoteWindow()
+                            }
+                        }
+                    }
+                }
+            }
+            "unlock_host_result" -> {
+                val res = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return
+                val reqId = res.optString("requestId", "")
+                if (reqId.isNotBlank() && pendingUnlockRequestId != null && reqId != pendingUnlockRequestId) return
+                unlockTimeoutJob?.cancel()
+                _hostUnlocking.value = false
+                val ok = res.optBoolean("ok", false)
+                val message = res.optString("message", "").trim()
+                val pwdToSave = pendingUnlockSavePassword
+                pendingUnlockSavePassword = null
+                pendingUnlockRequestId = null
+                if (ok) {
+                    if (!pwdToSave.isNullOrEmpty()) {
+                        val key = currentHostVaultKey()
+                        if (key.isNotBlank()) {
+                            app.dingpin.remote.core.security.BiometricHostVault.savePassword(appContext, key, pwdToSave)
+                        }
+                    }
+                    refreshSavedUnlockCredential()
+                    _hostScreenLocked.value = false
+                    _hostUnlockFeedback.value = null
+                    showToast(message.ifBlank { "电脑已解锁，正在恢复画面" })
+                    if (_inRemoteWorkspace.value) {
+                        _captureErrorReason.value = null
+                        retryRemoteWindow()
+                    }
+                } else {
+                    _hostUnlockFeedback.value = message.ifBlank { "未能自动解锁电脑，请核对密码后重试" }
+                }
+            }
             "capture_state" -> {
                 val state = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return
                 val id = state.optLong("windowId").toInt()
-                if (id == 0 || id != activeWindowIdAtomic) return
+                val reason = state.optString("reason", "").ifBlank { null }
+                val matchesTarget = (id != 0 && id == activeWindowIdAtomic) ||
+                    (activeWindowIdAtomic == 0 && _inRemoteWorkspace.value) ||
+                    (id == 0 && _inRemoteWorkspace.value)
+                if (!matchesTarget) return
                 when (state.optString("state")) {
-                    "recovering" -> beginVideoStartup(id, "ws.video_recovering")
-                    "failed" -> beginVideoStartup(id, "ws.video_failed")
+                    "recovering" -> {
+                        if (reason == "waking_display") _hostDisplayAsleep.value = true
+                        beginVideoStartup(activeWindowIdAtomic, "ws.video_recovering", reason)
+                    }
+                    "failed" -> {
+                        if (reason == "screen_locked") _hostScreenLocked.value = true
+                        if (reason == "display_asleep") _hostDisplayAsleep.value = true
+                        beginVideoStartup(activeWindowIdAtomic, "ws.video_failed", reason)
+                    }
                     "streaming" -> {
+                        _captureErrorReason.value = null
+                        _hostDisplayAsleep.value = false
                         // Video and control can arrive in either order. Never cover an already rendered frame.
                         val stage = _videoStage.value
-                        if (stage in setOf("ws.video_waiting", "ws.video_recovering", "ws.video_failed") &&
+                        if (stage in setOf("ws.video_waiting", "ws.video_recovering", "ws.video_failed", "ws.picture_timeout") &&
                             _videoStage.compareAndSet(stage, "ws.video_in_transit") && stage != "ws.video_waiting"
-                        ) requestKeyframeForWindow(id)
+                        ) requestKeyframeForWindow(if (id != 0) id else activeWindowIdAtomic)
                     }
                 }
             }
@@ -4381,6 +5254,8 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
         private const val KEY_FULL_DESKTOP_VIEW_MODE = "full_desktop_view_mode"
         private const val KEY_SNUG_DENSITY = "snug_viewport_density"
         private const val KEY_SNUG_FOLLOW_ROTATION = "snug_follow_rotation"
+        private const val KEY_OFFLINE_PUSH_GUARD = "offline_push_guard_enabled"
+        private const val KEY_ONBOARDING_PERMISSIONS_DONE = "onboarding_permissions_done_v1"
 
         fun filterAppWindowPins(pins: List<CompanionPinSummary>): List<CompanionPinSummary> =
             pins.filter { it.sourceKind == "window" && !it.isFullDesktop }
@@ -4541,5 +5416,7 @@ class OpenUUViewModel(application: Application) : AndroidViewModel(application) 
                     )
             }
         }
+
+        private val ANSI_ESCAPE_REGEX = Regex("\\u001B(?:\\[[0-?]*[ -/]*[@-~]|\\][^\\u0007\\u001B]*(?:\\u0007|\\u001B\\\\)|[@-Z\\\\-_])")
     }
 }

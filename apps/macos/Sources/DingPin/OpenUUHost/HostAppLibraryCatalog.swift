@@ -292,10 +292,38 @@ final class HostAppLibraryCatalog {
             guard windowID != 0, let owner = pid_t(exactly: pid), owner > 0, AXIsProcessTrusted(),
                   let running = NSRunningApplication(processIdentifier: owner), !running.isTerminated,
                   owner != ProcessInfo.processInfo.processIdentifier,
-                  (running.bundleIdentifier ?? "pid.\(owner)").caseInsensitiveCompare(trimmedBundle) == .orderedSame,
-                  let axWin = AXWindowLookup.allWindows(pid: owner).first(where: {
-                      AXWindowLookup.windowID(of: $0) == windowID && AXWindowLookup.isStandardOrDialogWindow($0)
-                  }) else { return (false, "window_not_found") }
+                  (running.bundleIdentifier ?? "pid.\(owner)").caseInsensitiveCompare(trimmedBundle) == .orderedSame else {
+                return (false, "window_not_found")
+            }
+            let appWindows = AXWindowLookup.allWindows(pid: owner)
+            guard let axWin = appWindows.first(where: {
+                AXWindowLookup.windowID(of: $0) == windowID && AXWindowLookup.isStandardOrDialogWindow($0)
+            }) else { return (false, "window_not_found") }
+
+            // WeChat preview close safety (OpenUU 5ac2f587): closing a frameless/secondary image or video
+            // preview via AXCloseButton can route to WeChat's main chat session or terminate the app.
+            // Dismiss secondary WeChat windows with Esc first and verify disappearance before falling back.
+            let isWeChat = trimmedBundle.lowercased().contains("com.tencent.xinwechat")
+            if isWeChat {
+                let winTitle = (AXWindowLookup.title(of: axWin) ?? "").lowercased()
+                let isPrimaryMainChat = appWindows.count <= 1 || winTitle == "wechat" || winTitle == "微信"
+                if !isPrimaryMainChat {
+                    AXWindowLookup.raise(axWin)
+                    if let src = CGEventSource(stateID: .hidSystemState),
+                       let down = CGEvent(keyboardEventSource: src, virtualKey: 53, keyDown: true), // kVK_Escape
+                       let up = CGEvent(keyboardEventSource: src, virtualKey: 53, keyDown: false) {
+                        down.postToPid(owner)
+                        up.postToPid(owner)
+                        try? await Task.sleep(for: .milliseconds(160))
+                        let stillOpen = AXWindowLookup.allWindows(pid: owner).contains {
+                            AXWindowLookup.windowID(of: $0) == windowID
+                        }
+                        if !stillOpen {
+                            return (true, "close_window_esc")
+                        }
+                    }
+                }
+            }
             return (AXWindowLookup.pressCloseButton(of: axWin), "close_window")
 
         case 3: // QUIT_APP

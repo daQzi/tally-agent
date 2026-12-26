@@ -14,7 +14,39 @@ private struct RawPayload: Encodable {
     let cwd: String?
     let pid: Int32
     let ancestorPIDs: [Int32]
+    let envContext: [String: String]?
     let timestampMs: UInt64
+}
+
+private func collectEnvContext() -> [String: String]? {
+    let env = ProcessInfo.processInfo.environment
+    let keys = [
+        "TERM_PROGRAM",
+        "TMUX",
+        "TMUX_PANE",
+        "ITERM_SESSION_ID",
+        "WEZTERM_PANE",
+        "KITTY_WINDOW_ID",
+        "KITTY_LISTEN_ON",
+        "VSCODE_IPC_HOOK_CLI",
+        "VSCODE_PID",
+    ]
+    var ctx: [String: String] = [:]
+    for key in keys {
+        if let value = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+            ctx[key] = String(value.prefix(256))
+        }
+    }
+    for fd in [STDERR_FILENO, STDOUT_FILENO, STDIN_FILENO] {
+        if isatty(fd) != 0, let raw = ttyname(fd) {
+            let tty = String(cString: raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tty.isEmpty {
+                ctx["TTY"] = tty
+                break
+            }
+        }
+    }
+    return ctx.isEmpty ? nil : ctx
 }
 
 private func collectAncestorPIDs(limit: Int = 16) -> [Int32] {
@@ -181,6 +213,7 @@ private func run() {
     let rawJSON = readStdinBounded() ?? positionalJSON
     let resolvedCwd = cwd ?? FileManager.default.currentDirectoryPath
     let ancestors = collectAncestorPIDs()
+    let envContext = collectEnvContext()
     let payload = RawPayload(
         agent: agent,
         event: event,
@@ -191,6 +224,7 @@ private func run() {
         cwd: resolvedCwd,
         pid: Int32(getpid()),
         ancestorPIDs: ancestors,
+        envContext: envContext,
         timestampMs: UInt64(Date().timeIntervalSince1970 * 1000)
     )
 

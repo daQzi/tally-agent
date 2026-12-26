@@ -78,9 +78,16 @@ public partial class App : System.Windows.Application
         _cloudAccount.CloudNetworkConfigUpdated += net => _remoteHost?.ApplyCloudNetworkConfig(net);
         _cloudAccount.CloudSessionCleared += () => _remoteHost?.ClearAllCloudRuntimeAuth();
         _cloudAccount.RelayTokenUpdated += token => _remoteHost?.ApplyCloudRelayAuth(token);
+        _cloudAccount.StateChanged += () =>
+        {
+            var allowHighFps = !_cloudAccount.IsFeatureEnabled || !_cloudAccount.IsAuthenticated ||
+                               (_cloudAccount.Entitlement.Features?.HighFps ?? true);
+            _remoteHost?.SetHighFpsAllowed(allowHighFps);
+        };
         if (_cloudAccount.IsAuthenticated)
         {
             _remoteHost?.ApplyCloudAuthContext(_cloudAccount.Config.NormalizedCloudUrl, _cloudAccount.CurrentAccessToken);
+            _remoteHost?.SetHighFpsAllowed(_cloudAccount.Entitlement.Features?.HighFps ?? true);
             if (_cloudAccount.LatestNetworkConfig is { } cachedNet)
                 _remoteHost?.ApplyCloudNetworkConfig(cachedNet);
         }
@@ -93,7 +100,34 @@ public partial class App : System.Windows.Application
 
         _remoteHost!.PrivacyCurtainChanged += active => Dispatcher.BeginInvoke(() => UpdatePrivacyCurtain(active));
         _trayIcon = new TrayIconService();
-        _agentHooks.DesktopNotice += message => Dispatcher.BeginInvoke(() => _trayIcon?.AgentNotice(message));
+        _agentHooks.DesktopNotice += message => Dispatcher.BeginInvoke(() =>
+        {
+            if (_capsuleWindow is { IsVisible: true })
+                _capsuleWindow.ShowInlineToast(message);
+            else
+                _trayIcon?.AgentNotice(message);
+        });
+        _agentHooks.MobileAlertTriggered += ev =>
+        {
+            if (_remoteHost?.IsClientConnected == true) return;
+            if (_cloudAccount == null || !_cloudAccount.IsFeatureEnabled || !_cloudAccount.IsAuthenticated) return;
+            var hide = _settings.Current.HideNotificationDetails;
+            var phase = ev.Phase == AgentHookPhase.Failed
+                ? "failed"
+                : (ev.Phase == AgentHookPhase.NeedsAttention ? "needs_attention" : "completed");
+            var title = hide ? "有新的 Agent 提醒" : ev.Headline;
+            var body = hide ? "打开 Tally Agent 查看并接管会话" : (string.IsNullOrWhiteSpace(ev.Detail) ? ev.MarkdownText : ev.Detail);
+            _ = _cloudAccount.SubmitOfflineInboxAlertAsync(
+                eventRef: $"win-{ev.SessionId}-{ev.TimestampMs}",
+                sessionId: ev.SessionId,
+                hostName: Environment.MachineName,
+                agentName: ev.Agent.DisplayName(),
+                projectName: ev.ProjectName,
+                phase: phase,
+                title: title,
+                body: body,
+                occurredAtMs: ev.TimestampMs);
+        };
         _trayIcon.OpenHomeRequested += () => Dispatcher.BeginInvoke(() =>
         {
             ShowMainWindow();
@@ -137,6 +171,26 @@ public partial class App : System.Windows.Application
         {
             ShowMainWindow();
             _mainWindow?.NavigateToAgent();
+        });
+        _capsuleWindow.OpenSettingsRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            ShowMainWindow();
+            if (_mainWindow?.CanUseApp == true) _mainWindow.NavigateToSettings();
+        });
+        _capsuleWindow.JumpLatestRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_agentHooks?.JumpToLatestPendingSession() != true)
+            {
+                ShowMainWindow();
+                _mainWindow?.NavigateToAgent();
+            }
+        });
+        _capsuleWindow.MarkAllReadRequested += () => Dispatcher.BeginInvoke(() => _agentHooks?.MarkAllSessionsHandled());
+        _capsuleWindow.ToggleMuteRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_agentHooks is null) return;
+            if (_agentHooks.IsAlertsMutedEffective) _agentHooks.ResumeAlerts();
+            else _agentHooks.MuteAlertsFor(30);
         });
         _capsuleWindow.HideRequested += () => Dispatcher.BeginInvoke(() => SetCapsuleVisible(false));
         _agentHooks.SessionsChanged += () => Dispatcher.BeginInvoke(UpdateCapsuleState);

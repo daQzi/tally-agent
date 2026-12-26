@@ -122,8 +122,8 @@
 "power.benchmark.copy" = "Copiar informe de consumo";
 "app.name" = "Tally Agent";
 "app.promise" = "Vigila y avísame cuando haga falta. Apunta lo importante.";
-"app.story" = "La luz tally roja indica qué cámara está en directo. En tu escritorio, Tally señala qué ventana necesita tu atención.";
-"app.tagline" = "Tus ventanas bajo control. Aviso solo cuando importa.";
+"app.story" = "En un estudio, la luz tally roja indica acción en directo. Cuando Claude Code, Codex o Cursor te necesita, Tally avisa al instante para que tomes el control desde el móvil.";
+"app.tagline" = "Tu agente avisa. Tu móvil toma el control.";
 "bot.finish" = "Finalizar";
 "bot.home" = "Espacio de trabajo";
 "bot.library" = "Plantillas";

@@ -654,6 +654,8 @@ struct SessionSlot {
     current: Mutex<Option<Arc<PeerSession>>>,
     lifecycle: Mutex<()>,
     ended_notify: Arc<tokio::sync::Notify>,
+    remote_tools_policy: std::sync::RwLock<crate::fs_service::RemoteToolsPolicy>,
+    active_pty_mgr: Mutex<Option<Arc<crate::pty_service::SessionPtyManager>>>,
 }
 
 impl SessionSlot {
@@ -1283,9 +1285,70 @@ enum ControlEventJson {
         kind: String,
         payload_json: String,
     },
+    #[serde(rename = "fs_response")]
+    FsResponse {
+        request_id: String,
+        ok: bool,
+        error: String,
+        resolved_path: String,
+        parent_path: String,
+        entries: Vec<FsEntryJson>,
+        entry: Option<FsEntryJson>,
+        offset: u64,
+        total_size: u64,
+        eof: bool,
+        data_b64: String,
+    },
+    #[serde(rename = "term_opened")]
+    TermOpened {
+        session_id: String,
+        ok: bool,
+        error: String,
+        cwd: String,
+        shell: String,
+    },
+    #[serde(rename = "term_data")]
+    TermData {
+        session_id: String,
+        data_b64: String,
+    },
+    #[serde(rename = "term_closed")]
+    TermClosed {
+        session_id: String,
+        exit_code: i32,
+        reason: String,
+    },
+    #[serde(rename = "remote_tools_activity")]
+    RemoteToolsActivity {
+        tool: String,
+        active: bool,
+    },
     Other {
         debug: String,
     },
+}
+
+#[derive(Serialize)]
+struct FsEntryJson {
+    name: String,
+    path: String,
+    is_dir: bool,
+    size: u64,
+    modified_ms: u64,
+    is_symlink: bool,
+    read_only: bool,
+}
+
+fn fs_entry_to_json(e: &pb::FsEntry) -> FsEntryJson {
+    FsEntryJson {
+        name: e.name.clone(),
+        path: e.path.clone(),
+        is_dir: e.is_dir,
+        size: e.size,
+        modified_ms: e.modified_ms,
+        is_symlink: e.is_symlink,
+        read_only: e.read_only,
+    }
 }
 
 // Tally 1.x iOS sends fractions, whereas Android and Web use window points.
@@ -1490,6 +1553,39 @@ fn envelope_to_json(env: &pb::ControlEnvelope, peer_os: &str) -> String {
             kind: ext.kind.clone(),
             payload_json: ext.payload_json.clone(),
         },
+        Some(pb::control_envelope::Payload::FsResp(resp)) => ControlEventJson::FsResponse {
+            request_id: resp.request_id.clone(),
+            ok: resp.ok,
+            error: resp.error.clone(),
+            resolved_path: resp.resolved_path.clone(),
+            parent_path: resp.parent_path.clone(),
+            entries: resp.entries.iter().map(fs_entry_to_json).collect(),
+            entry: resp.entry.as_ref().map(fs_entry_to_json),
+            offset: resp.offset,
+            total_size: resp.total_size,
+            eof: resp.eof,
+            data_b64: if resp.data.is_empty() {
+                String::new()
+            } else {
+                base64::engine::general_purpose::STANDARD.encode(&resp.data)
+            },
+        },
+        Some(pb::control_envelope::Payload::TermOpened(o)) => ControlEventJson::TermOpened {
+            session_id: o.session_id.clone(),
+            ok: o.ok,
+            error: o.error.clone(),
+            cwd: o.cwd.clone(),
+            shell: o.shell.clone(),
+        },
+        Some(pb::control_envelope::Payload::TermData(d)) => ControlEventJson::TermData {
+            session_id: d.session_id.clone(),
+            data_b64: base64::engine::general_purpose::STANDARD.encode(&d.data),
+        },
+        Some(pb::control_envelope::Payload::TermClosed(c)) => ControlEventJson::TermClosed {
+            session_id: c.session_id.clone(),
+            exit_code: c.exit_code,
+            reason: c.reason.clone(),
+        },
         other => ControlEventJson::Other {
             debug: format!("{other:?}"),
         },
@@ -1646,6 +1742,13 @@ fn attach_session_callbacks(
     let current_ctrl = current.clone();
     tokio::spawn(async move {
         let _iroh_client_lease = iroh_client_lease;
+        let pty_mgr = Arc::new(crate::pty_service::SessionPtyManager::default());
+        if let Ok(mut g) = active_for_ctrl.active_pty_mgr.lock() {
+            if let Some(prev) = g.replace(Arc::clone(&pty_mgr)) {
+                prev.close_all();
+            }
+        }
+        let rt_handle = tokio::runtime::Handle::current();
         loop {
             // A video producer can hold the host's capture lock across the FFI call.
             // Deliver local feedback here, never inline on that producer's stack.
@@ -1663,8 +1766,115 @@ fn attach_session_callbacks(
                     continue;
                 }
             };
-            if let Some(pb::control_envelope::Payload::StopSession(req)) = &env.payload {
-                session_for_ctrl.stop_video_window(req.window_id);
+            match &env.payload {
+                Some(pb::control_envelope::Payload::StopSession(req)) => {
+                    session_for_ctrl.stop_video_window(req.window_id);
+                }
+                Some(pb::control_envelope::Payload::FsReq(req)) => {
+                    let policy = active_for_ctrl
+                        .remote_tools_policy
+                        .read()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let req_cloned = req.clone();
+                    let sess = Arc::clone(&session_for_ctrl);
+                    if policy.files_allowed() {
+                        emit_control_json(
+                            on_control,
+                            ctx,
+                            &ControlEventJson::RemoteToolsActivity {
+                                tool: "files".to_string(),
+                                active: true,
+                            },
+                        );
+                    }
+                    tokio::spawn(async move {
+                        let resp = tokio::task::spawn_blocking(move || {
+                            crate::fs_service::handle_fs_request(&req_cloned, &policy)
+                        })
+                        .await
+                        .unwrap_or_else(|_| pb::FsResponse {
+                            request_id: String::new(),
+                            ok: false,
+                            error: "internal_fs_error".to_string(),
+                            ..Default::default()
+                        });
+                        let reply = pb::ControlEnvelope {
+                            seq: 0,
+                            payload: Some(pb::control_envelope::Payload::FsResp(resp)),
+                        };
+                        let _ = sess.send_control(&reply).await;
+                    });
+                    continue;
+                }
+                Some(pb::control_envelope::Payload::TermOpen(req)) => {
+                    let policy = active_for_ctrl
+                        .remote_tools_policy
+                        .read()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let sess = Arc::clone(&session_for_ctrl);
+                    let handle = rt_handle.clone();
+                    let sink: crate::pty_service::TermOutputSink = Arc::new(move |out_env| {
+                        let s = Arc::clone(&sess);
+                        handle.spawn(async move {
+                            let _ = s.send_control(&out_env).await;
+                        });
+                    });
+                    pty_mgr.open(req, &policy, sink);
+                    if policy.terminal_allowed() && pty_mgr.active_count() > 0 {
+                        emit_control_json(
+                            on_control,
+                            ctx,
+                            &ControlEventJson::RemoteToolsActivity {
+                                tool: "terminal".to_string(),
+                                active: true,
+                            },
+                        );
+                    }
+                    continue;
+                }
+                Some(pb::control_envelope::Payload::TermData(td)) => {
+                    let policy = active_for_ctrl
+                        .remote_tools_policy
+                        .read()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    if policy.host_enabled {
+                        if policy.allow_terminal {
+                            let mgr = Arc::clone(&pty_mgr);
+                            let sid = td.session_id.clone();
+                            let data = td.data.clone();
+                            tokio::task::spawn_blocking(move || mgr.write_input(&sid, &data));
+                        }
+                        continue;
+                    }
+                    // On the client side (`host_enabled == false`), TermData flows Host -> Client
+                    // and is forwarded to `on_control`.
+                }
+                Some(pb::control_envelope::Payload::TermResize(tr)) => {
+                    pty_mgr.resize(&tr.session_id, tr.cols, tr.rows);
+                    continue;
+                }
+                Some(pb::control_envelope::Payload::TermClose(tc)) => {
+                    pty_mgr.close(&tc.session_id);
+                    if pty_mgr.active_count() == 0 {
+                        emit_control_json(
+                            on_control,
+                            ctx,
+                            &ControlEventJson::RemoteToolsActivity {
+                                tool: "terminal".to_string(),
+                                active: false,
+                            },
+                        );
+                    }
+                    continue;
+                }
+                Some(pb::control_envelope::Payload::TermCredit(tc)) => {
+                    pty_mgr.add_credit(&tc.session_id, tc.add_bytes);
+                    continue;
+                }
+                _ => {}
             }
             if let Some(cb) = on_control {
                 let json = envelope_to_json(&env, session_for_ctrl.peer_os());
@@ -1674,6 +1884,12 @@ fn attach_session_callbacks(
                     }
                     cb(ctx.as_ptr(), cstr.as_ptr());
                 }
+            }
+        }
+        pty_mgr.close_all();
+        if let Ok(mut g) = active_for_ctrl.active_pty_mgr.lock() {
+            if g.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &pty_mgr)) {
+                g.take();
             }
         }
         alive_ctrl.store(false, Ordering::Relaxed);
@@ -3414,7 +3630,7 @@ unsafe fn start_host(
                 let mut stop_rx_hb = stop_rx.clone();
                 let pin_hb = pin_wan.clone();
                 tokio::spawn(async move {
-                    const COORD_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
+                    const COORD_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
                     const COORD_HEARTBEAT_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 
                     let mut addr_watcher = ep_hb.watch_addr();
@@ -6791,13 +7007,20 @@ pub unsafe extern "C" fn openuu_stop_host(rt: *mut OpenUURuntime) {
         let coord_url = cur_id.wan_config.coord_url.trim().to_string();
         let allow_insecure = cur_id.wan_config.allow_insecure_tls;
         if !coord_url.is_empty() && normalize_device_code(&cur_id.device_code).len() == 9 {
-            rt.tokio_rt.spawn(async move {
+            // Wait up to 1.2s synchronously so app-quit / system-sleep doesn't kill the
+            // unregister HTTP request in flight before Coord marks the host offline.
+            let unreg_fut = async move {
                 let _ = tokio::time::timeout(
-                    Duration::from_millis(1800),
+                    Duration::from_millis(1200),
                     coord_unregister(&coord_url, allow_insecure, &cur_id),
                 )
                 .await;
-            });
+            };
+            if tokio::runtime::Handle::try_current().is_ok() {
+                rt.tokio_rt.spawn(unreg_fut);
+            } else {
+                rt.tokio_rt.block_on(unreg_fut);
+            }
         }
     }
 
@@ -6844,6 +7067,22 @@ pub unsafe extern "C" fn openuu_video_encode_budget(
     let (defer, cap) = session.video_encode_budget(window_id);
     *max_kbps = cap;
     i32::from(defer)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn openuu_set_video_unlimited_direct(
+    rt: *mut OpenUURuntime,
+    enabled: bool,
+) -> i32 {
+    if rt.is_null() {
+        return -1;
+    }
+    let rt_ref = &*rt;
+    let Some(session) = rt_ref.active_session.current.lock().ok().and_then(|g| g.clone()) else {
+        return -3;
+    };
+    session.set_video_unlimited_direct(enabled);
+    0
 }
 
 #[no_mangle]
@@ -7502,6 +7741,185 @@ pub unsafe extern "C" fn openuu_send_dingpin_ext(
             payload_json: payload_str,
         }),
     )
+}
+
+#[derive(Deserialize)]
+struct FsRequestInputJson {
+    #[serde(default)]
+    request_id: String,
+    op: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    dest_path: String,
+    #[serde(default)]
+    offset: u64,
+    #[serde(default)]
+    length: u32,
+    #[serde(default)]
+    data_b64: String,
+    #[serde(default)]
+    truncate: bool,
+}
+
+#[derive(Deserialize)]
+struct TermCommandInputJson {
+    cmd: String,
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    cwd: String,
+    #[serde(default)]
+    cols: u32,
+    #[serde(default)]
+    rows: u32,
+    #[serde(default)]
+    shell: String,
+    #[serde(default)]
+    data_b64: String,
+    #[serde(default)]
+    add_bytes: u32,
+}
+
+/// Host-only policy gate for Remote File Manager and Remote Terminal (PTY / ConPTY).
+/// Disabling `allow_terminal` immediately terminates any active PTY sessions.
+#[no_mangle]
+pub unsafe extern "C" fn openuu_set_remote_tools_policy(
+    rt: *mut OpenUURuntime,
+    allow_files: bool,
+    allow_terminal: bool,
+    restricted_root: *const c_char,
+) -> i32 {
+    if rt.is_null() {
+        return -1;
+    }
+    let rt_ref = &*rt;
+    let root_opt = if restricted_root.is_null() {
+        None
+    } else {
+        CStr::from_ptr(restricted_root)
+            .to_str()
+            .ok()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Ok(mut guard) = rt_ref.active_session.remote_tools_policy.write() {
+        guard.host_enabled = true;
+        guard.allow_files = allow_files;
+        guard.allow_terminal = allow_terminal;
+        guard.restricted_root = root_opt;
+    }
+    if !allow_terminal {
+        if let Ok(guard) = rt_ref.active_session.active_pty_mgr.lock() {
+            if let Some(mgr) = guard.as_ref() {
+                mgr.close_all();
+            }
+        }
+    }
+    0
+}
+
+/// Client -> Host: send a Remote File Manager request encoded as JSON (converted to protobuf `FsRequest`).
+#[no_mangle]
+pub unsafe extern "C" fn openuu_send_fs_request_json(
+    rt: *mut OpenUURuntime,
+    req_json: *const c_char,
+) -> i32 {
+    if rt.is_null() || req_json.is_null() {
+        return -1;
+    }
+    let Ok(raw) = CStr::from_ptr(req_json).to_str() else {
+        return -2;
+    };
+    let Ok(parsed) = serde_json::from_str::<FsRequestInputJson>(raw) else {
+        return -3;
+    };
+    let op = match parsed.op.as_str() {
+        "list_dir" => pb::fs_request::Op::ListDir,
+        "stat" => pb::fs_request::Op::Stat,
+        "mkdir" => pb::fs_request::Op::Mkdir,
+        "delete" => pb::fs_request::Op::Delete,
+        "rename" => pb::fs_request::Op::Rename,
+        "read_chunk" => pb::fs_request::Op::ReadChunk,
+        "write_chunk" => pb::fs_request::Op::WriteChunk,
+        _ => return -4,
+    };
+    let data = if parsed.data_b64.is_empty() {
+        Vec::new()
+    } else {
+        match base64::engine::general_purpose::STANDARD.decode(&parsed.data_b64) {
+            Ok(bytes) => bytes,
+            Err(_) => return -5,
+        }
+    };
+    send_control_async(
+        &*rt,
+        pb::control_envelope::Payload::FsReq(pb::FsRequest {
+            request_id: parsed.request_id,
+            op: op as i32,
+            path: parsed.path,
+            dest_path: parsed.dest_path,
+            offset: parsed.offset,
+            length: parsed.length,
+            data,
+            truncate: parsed.truncate,
+        }),
+    )
+}
+
+/// Client -> Host: send a Remote Terminal command encoded as JSON (`open`, `data`, `resize`, `close`, `credit`).
+#[no_mangle]
+pub unsafe extern "C" fn openuu_send_term_command_json(
+    rt: *mut OpenUURuntime,
+    cmd_json: *const c_char,
+) -> i32 {
+    if rt.is_null() || cmd_json.is_null() {
+        return -1;
+    }
+    let Ok(raw) = CStr::from_ptr(cmd_json).to_str() else {
+        return -2;
+    };
+    let Ok(parsed) = serde_json::from_str::<TermCommandInputJson>(raw) else {
+        return -3;
+    };
+    let payload = match parsed.cmd.as_str() {
+        "open" => pb::control_envelope::Payload::TermOpen(pb::TermOpen {
+            session_id: parsed.session_id,
+            cwd: parsed.cwd,
+            cols: if parsed.cols == 0 { 80 } else { parsed.cols },
+            rows: if parsed.rows == 0 { 24 } else { parsed.rows },
+            shell: parsed.shell,
+        }),
+        "data" => {
+            let data = if parsed.data_b64.is_empty() {
+                Vec::new()
+            } else {
+                match base64::engine::general_purpose::STANDARD.decode(&parsed.data_b64) {
+                    Ok(bytes) => bytes,
+                    Err(_) => return -5,
+                }
+            };
+            pb::control_envelope::Payload::TermData(pb::TermData {
+                session_id: parsed.session_id,
+                data,
+            })
+        }
+        "resize" => pb::control_envelope::Payload::TermResize(pb::TermResize {
+            session_id: parsed.session_id,
+            cols: parsed.cols,
+            rows: parsed.rows,
+        }),
+        "close" => pb::control_envelope::Payload::TermClose(pb::TermClose {
+            session_id: parsed.session_id,
+        }),
+        "credit" => pb::control_envelope::Payload::TermCredit(pb::TermFlowCredit {
+            session_id: parsed.session_id,
+            add_bytes: parsed.add_bytes,
+        }),
+        _ => return -4,
+    };
+    send_control_async(&*rt, payload)
 }
 
 #[no_mangle]

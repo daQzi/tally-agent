@@ -14,24 +14,32 @@ namespace DingPin.Windows.UI.Windows;
 /// </summary>
 public partial class AgentCapsuleWindow : Window
 {
-    private static readonly SolidColorBrush UnreadDotBrush = CreateFrozenBrush(0xD9, 0x71, 0x4E);
-    private static readonly SolidColorBrush RunningDotBrush = CreateFrozenBrush(0x8F, 0xAE, 0x83);
-    private static readonly SolidColorBrush IdleDotBrush = CreateFrozenBrush(0x9D, 0x99, 0x92);
+    private static readonly SolidColorBrush UnreadDotBrush = CreateFrozenBrush(0xE0, 0x4F, 0x33);
+    private static readonly SolidColorBrush RunningDotBrush = CreateFrozenBrush(0x86, 0xEF, 0xAC);
+    private static readonly SolidColorBrush IdleDotBrush = CreateFrozenBrush(0x9A, 0x9A, 0xA3);
+    private static readonly SolidColorBrush AlertBorderBrush = CreateFrozenBrush(0xE0, 0x4F, 0x33);
+    private static readonly SolidColorBrush NormalBorderBrush = new(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
 
     private readonly SettingsStore _settings;
-    private readonly DispatcherTimer _idleTuckTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    private readonly DispatcherTimer _idleTuckTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private readonly DispatcherTimer _toastDismissTimer = new() { Interval = TimeSpan.FromSeconds(3) };
 
     private bool _hasRestoredPosition;
     private bool _isTucked;
     private bool _isPointerOver;
     private bool _isDragging;
+    private bool _isShowingToast;
     private int _lastUnread = -1;
     private int _lastRunning = -1;
-    private double _normalWidth = 52;
-    private double _normalHeight = 22;
-    private CornerRadius _normalCornerRadius = new(11);
+    private double _normalWidth = 44;
+    private double _normalHeight = 18;
+    private CornerRadius _normalCornerRadius = new(9);
 
     public event Action? OpenRequested;
+    public event Action? OpenSettingsRequested;
+    public event Action? JumpLatestRequested;
+    public event Action? MarkAllReadRequested;
+    public event Action? ToggleMuteRequested;
     public event Action? HideRequested;
 
     public AgentCapsuleWindow(SettingsStore settings)
@@ -43,6 +51,11 @@ public partial class AgentCapsuleWindow : Window
         {
             _idleTuckTimer.Stop();
             if (CanAutoTuckNow()) SetTucked(true);
+        };
+        _toastDismissTimer.Tick += (_, _) =>
+        {
+            _toastDismissTimer.Stop();
+            if (!_isPointerOver) DismissToast();
         };
 
         SourceInitialized += (_, _) =>
@@ -71,7 +84,41 @@ public partial class AgentCapsuleWindow : Window
             }
         };
 
-        Closed += (_, _) => _idleTuckTimer.Stop();
+        Closed += (_, _) =>
+        {
+            _idleTuckTimer.Stop();
+            _toastDismissTimer.Stop();
+        };
+    }
+
+    public void ShowInlineToast(string summary)
+    {
+        if (!_settings.Current.CapsuleAlertPeekEnabled || string.IsNullOrWhiteSpace(summary)) return;
+        _isShowingToast = true;
+        _idleTuckTimer.Stop();
+        if (_isTucked) SetTucked(false);
+        StatusDot.Fill = UnreadDotBrush;
+        CapsuleBorder.BorderBrush = AlertBorderBrush;
+        CountText.Text = summary.Length > 34 ? summary[..34] + "…" : summary;
+        Width = 228;
+        Height = 32;
+        CapsuleBorder.CornerRadius = new CornerRadius(16);
+        if (_hasRestoredPosition) ReanchorCurrentEdge();
+        var secs = Math.Clamp(_settings.Current.CapsuleAlertPeekSeconds, 2, 10);
+        _toastDismissTimer.Interval = TimeSpan.FromSeconds(secs);
+        _toastDismissTimer.Stop();
+        _toastDismissTimer.Start();
+    }
+
+    private void DismissToast()
+    {
+        if (!_isShowingToast) return;
+        _isShowingToast = false;
+        _toastDismissTimer.Stop();
+        var unread = Math.Max(0, _lastUnread);
+        var running = Math.Max(0, _lastRunning);
+        _lastUnread = -1;
+        UpdateState(unread, running);
     }
 
     public void ApplyStealth(bool excludeFromCapture)
@@ -95,33 +142,42 @@ public partial class AgentCapsuleWindow : Window
 
     public void UpdateState(int unread, int running)
     {
-        if (unread == _lastUnread && running == _lastRunning) return;
+        if (unread == _lastUnread && running == _lastRunning && !_isShowingToast) return;
         _lastUnread = unread;
         _lastRunning = running;
+        if (unread == 0 && _isShowingToast)
+        {
+            _isShowingToast = false;
+            _toastDismissTimer.Stop();
+        }
+        if (_isShowingToast) return;
 
         if (unread > 0)
         {
             StatusDot.Fill = UnreadDotBrush;
+            CapsuleBorder.BorderBrush = AlertBorderBrush;
             CountText.Text = unread > 99 ? "99+" : unread.ToString();
-            _normalWidth = unread > 9 ? 84 : 74;
-            _normalHeight = 24;
-            _normalCornerRadius = new CornerRadius(12);
+            _normalWidth = unread > 9 ? 72 : 64;
+            _normalHeight = 20;
+            _normalCornerRadius = new CornerRadius(10);
         }
         else if (running > 0)
         {
             StatusDot.Fill = RunningDotBrush;
+            CapsuleBorder.BorderBrush = NormalBorderBrush;
             CountText.Text = running > 99 ? "99+" : running.ToString();
-            _normalWidth = 64;
-            _normalHeight = 22;
-            _normalCornerRadius = new CornerRadius(11);
+            _normalWidth = 56;
+            _normalHeight = 18;
+            _normalCornerRadius = new CornerRadius(9);
         }
         else
         {
             StatusDot.Fill = IdleDotBrush;
+            CapsuleBorder.BorderBrush = NormalBorderBrush;
             CountText.Text = "T";
-            _normalWidth = 52;
-            _normalHeight = 22;
-            _normalCornerRadius = new CornerRadius(11);
+            _normalWidth = 44;
+            _normalHeight = 18;
+            _normalCornerRadius = new CornerRadius(9);
         }
 
         if (unread > 0 && _isTucked)
@@ -180,13 +236,13 @@ public partial class AgentCapsuleWindow : Window
             CapsuleBorder.CornerRadius = new CornerRadius(3);
             if (edge == "top")
             {
-                Width = 44;
-                Height = 6;
+                Width = 32;
+                Height = 5;
             }
             else
             {
-                Width = 6;
-                Height = 44;
+                Width = 5;
+                Height = 32;
             }
         }
         else
@@ -236,7 +292,15 @@ public partial class AgentCapsuleWindow : Window
         var moved = Math.Abs(end.X - start.X) + Math.Abs(end.Y - start.Y) > 4;
         if (!moved)
         {
-            OpenRequested?.Invoke();
+            if (_isShowingToast || _lastUnread > 0)
+            {
+                DismissToast();
+                JumpLatestRequested?.Invoke();
+            }
+            else
+            {
+                OpenRequested?.Invoke();
+            }
             ScheduleIdleTuckIfEligible();
             return;
         }
@@ -249,12 +313,30 @@ public partial class AgentCapsuleWindow : Window
         if (ContextMenu == null) return;
         _idleTuckTimer.Stop();
         if (_isTucked) SetTucked(false);
+        JumpLatestMenuItem.Visibility = _lastUnread > 0 ? Visibility.Visible : Visibility.Collapsed;
+        MarkAllReadMenuItem.Visibility = _lastUnread > 0 ? Visibility.Visible : Visibility.Collapsed;
         ContextMenu.PlacementTarget = this;
         ContextMenu.IsOpen = true;
         e.Handled = true;
     }
 
+    private void OnJumpLatestMenuClicked(object sender, RoutedEventArgs e)
+    {
+        DismissToast();
+        JumpLatestRequested?.Invoke();
+    }
+
+    private void OnMarkAllReadMenuClicked(object sender, RoutedEventArgs e)
+    {
+        DismissToast();
+        MarkAllReadRequested?.Invoke();
+    }
+
+    private void OnToggleMuteMenuClicked(object sender, RoutedEventArgs e) => ToggleMuteRequested?.Invoke();
+
     private void OnOpenMenuClicked(object sender, RoutedEventArgs e) => OpenRequested?.Invoke();
+
+    private void OnOpenSettingsMenuClicked(object sender, RoutedEventArgs e) => OpenSettingsRequested?.Invoke();
 
     private void OnHideMenuClicked(object sender, RoutedEventArgs e) => HideRequested?.Invoke();
 

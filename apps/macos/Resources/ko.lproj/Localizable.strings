@@ -122,8 +122,8 @@
 "power.benchmark.copy" = "전력 벤치마크 복사";
 "app.name" = "Tally Agent";
 "app.promise" = "지켜보다가 필요할 때 알려줘. 중요한 건 기록해 줘.";
-"app.story" = "방송에 나가는 카메라에는 빨간 탤리 램프가 켜집니다. Tally는 같은 신호로 지금 확인할 창을 알려 줍니다.";
-"app.tagline" = "중요한 창, 필요할 때만 불이 켜집니다.";
+"app.story" = "스튜디오 카메라의 빨간 탤리 램프는 준비 신호입니다. Claude Code, Codex, Cursor가 당신을 부를 때 Tally가 즉시 알리고 스마트폰으로 세션과 데스크톱을 바로 이어받습니다.";
+"app.tagline" = "에이전트가 부르면, 폰으로 이어받기.";
 "bot.finish" = "종료";
 "bot.home" = "작업 공간";
 "bot.library" = "템플릿";

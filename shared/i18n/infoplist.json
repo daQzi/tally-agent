@@ -36,28 +36,28 @@
     "ru": "Tally использует запись экрана для просмотра выбранных окон или экранов, обнаружения изменений и показа изображения на подключённых устройствах."
   },
   "NSMicrophoneUsageDescription": {
-    "en": "Tally only accesses your microphone when you explicitly enable dual-track Smart Listen to transcribe your voice and cancel speaker bleed.",
-    "zh-Hans": "Tally 仅在您主动开启“实时听窗”且启用麦克风双轨混音时采集麦克风音频，用于识别您的实时提问与回声门控，不会在后台静默录音或上传。",
-    "zh-Hant": "Tally 僅在您主動開啟「即時聽窗」並啟用麥克風混音時擷取音訊，用於辨識提問與回音門控，絕不背景偷錄。",
-    "ja": "Tally は、ライブ聴取でマイクを有効にした場合のみ音声を取得し、発話認識とエコー抑制に使用します。",
-    "ko": "Tally은 실시간 청취에서 마이크 믹싱을 직접 켠 경우에만 오디오를 입력받아 발화 인식 및 에코 제거에 사용합니다.",
-    "de": "Tally greift nur auf Ihr Mikrofon zu, wenn Sie das Zweispur-Mithören explizit aktivieren, um Ihre Stimme zu transkribieren und Echos auszublenden.",
-    "es": "Tally solo accede a tu micrófono cuando activas explícitamente la escucha dual para transcribir tu voz y cancelar el eco.",
-    "fr": "Tally accède à votre microphone uniquement lorsque vous activez l'écoute double piste pour transcrire votre voix et annuler l'écho.",
-    "pt-BR": "O Tally acessa seu microfone apenas quando você ativa a escuta de duas faixas para transcrever sua voz e cancelar ecos.",
-    "ru": "Tally обращается к микрофону только при явном включении двухканального прослушивания для распознавания речи и подавления эха."
+    "en": "Tally Agent accesses your microphone only when you press to speak a voice reply or dictate text into a connected computer.",
+    "zh-Hans": "Tally Agent 仅在你按住说话或使用语音输入向电脑发送指令时访问麦克风，不会在后台录音。",
+    "zh-Hant": "Tally Agent 僅在你按住說話或使用語音輸入向電腦傳送指令時存取麥克風，不會在背景錄音。",
+    "ja": "Tally Agent は、音声返信やリモート音声入力を操作している間のみマイクを使用します。",
+    "ko": "Tally Agent는 음성 답장이나 원격 음성 입력을 사용할 때만 마이크에 접근합니다.",
+    "de": "Tally Agent greift nur dann auf dein Mikrofon zu, wenn du eine Sprachantwort oder Diktateingabe startest.",
+    "es": "Tally Agent accede al micrófono solo cuando mantienes pulsado para hablar o dictar texto al equipo conectado.",
+    "fr": "Tally Agent accède au microphone uniquement lorsque vous dictez une réponse vocale ou du texte vers l'ordinateur connecté.",
+    "pt-BR": "O Tally Agent acessa o microfone apenas quando você pressiona para falar ou ditar texto para o computador conectado.",
+    "ru": "Tally Agent использует микрофон только при голосовом ответе или диктовке текста на подключённый компьютер."
   },
   "NSSpeechRecognitionUsageDescription": {
-    "en": "Tally uses Speech Recognition only while Smart Listen is active to transcribe pinned window audio locally for your notes.",
-    "zh-Hans": "Tally 仅在您主动开启“实时听窗”时使用语音识别将窗口声音与提问实时转为字幕，供本地 AI 副驾分析与速记导出。",
-    "zh-Hant": "Tally 僅在您主動開啟「即時聽窗」時使用語音辨識轉換即時字幕，供本機 AI 副駕分析與筆記匯出。",
-    "ja": "Tally は、ライブ聴取が有効な間のみ音声認識を使用し、ローカルのメモ作成のために字幕を生成します。",
-    "ko": "Tally은 실시간 청취를 켠 상태에서만 음성 인식을 사용하여 로컬 자막과 회의 요약을 생성합니다.",
-    "de": "Tally nutzt die Spracherkennung nur bei aktivem Live-Mithören, um Fensteraudio lokal für Ihre Notizen zu transkribieren.",
-    "es": "Tally usa el reconocimiento de voz solo mientras la escucha activa está encendida para transcribir el audio localmente.",
-    "fr": "Tally utilise la reconnaissance vocale uniquement lorsque l'écoute en direct est active afin de transcrire l'audio localement.",
-    "pt-BR": "O Tally usa o reconhecimento de fala apenas com a escuta ativa para transcrever o áudio da janela localmente.",
-    "ru": "Tally использует распознавание речи только во время активного прослушивания для локальной расшифровки звука окна."
+    "en": "Tally Agent uses Speech Recognition only when you dictate voice replies or text input for your coding agents and remote sessions.",
+    "zh-Hans": "Tally Agent 仅在你主动使用语音输入时将语音转为文字草稿，用于回复编程助手或远控输入。",
+    "zh-Hant": "Tally Agent 僅在你主動使用語音輸入時將語音轉為文字草稿，用於回覆編程助手或遠控輸入。",
+    "ja": "Tally Agent は、音声入力を開始したときのみ音声をテキストに変換して返信や入力に利用します。",
+    "ko": "Tally Agent는 음성 입력을 시작할 때만 음성을 텍스트 초안으로 변환하여 답장 및 원격 입력에 사용합니다.",
+    "de": "Tally Agent verwendet die Spracherkennung nur beim Diktieren von Antworten oder Texteingaben.",
+    "es": "Tally Agent usa el reconocimiento de voz solo cuando dictas respuestas o texto para tus agentes y sesiones remotas.",
+    "fr": "Tally Agent utilise la reconnaissance vocale uniquement lorsque vous dictez des réponses ou du texte.",
+    "pt-BR": "O Tally Agent usa o reconhecimento de fala apenas quando você dita respostas ou texto para suas sessões remotas.",
+    "ru": "Tally Agent использует распознавание речи только при диктовке ответов или текста в удалённую сессию."
   },
   "NSCalendarsUsageDescription": {
     "en": "Tally reads your local calendar meeting titles, times, and attendees read-only to offer one-click pre-meeting listening and context briefs without modifying or uploading events.",
@@ -106,5 +106,17 @@
     "fr": "Tally utilise votre caméra uniquement pour scanner les codes QR d'appairage affichés sur votre ordinateur.",
     "pt-BR": "O Tally usa sua câmera apenas para escanear códigos QR de pareamento exibidos no seu computador.",
     "ru": "Tally использует камеру только для сканирования QR-кодов сопряжения, показанных на вашем компьютере."
+  },
+  "NSFaceIDUsageDescription": {
+    "en": "Tally uses Face ID to verify your identity before unlocking your paired computer.",
+    "zh-Hans": "Tally 使用面容 ID 验证您的身份，以通过本机加密凭据一键解锁已配对电脑。",
+    "zh-Hant": "Tally 使用 Face ID 驗證您的身分，以透過本機加密憑證一鍵解鎖已配對電腦。",
+    "ja": "Tally は Face ID で本人確認を行い、ローカル暗号化資格情報を使ってペアリング済みパソコンのロックを解除します。",
+    "ko": "Tally는 페어링된 컴퓨터의 잠금을 해제하기 전에 Face ID로 본인 확인을 수행합니다.",
+    "de": "Tally verwendet Face ID zur Identitätsprüfung, bevor Ihr gekoppelter Computer entsperrt wird.",
+    "es": "Tally usa Face ID para verificar tu identidad antes de desbloquear tu ordenador vinculado.",
+    "fr": "Tally utilise Face ID pour vérifier votre identité avant de déverrouiller votre ordinateur associé.",
+    "pt-BR": "O Tally usa o Face ID para verificar sua identidade antes de desbloquear seu computador pareado.",
+    "ru": "Tally использует Face ID для подтверждения вашей личности перед разблокировкой сопряжённого компьютера."
   }
 }

@@ -24,28 +24,28 @@
     "ru": "Следи и сообщай о событиях. Запиши всё важное."
   },
   "app.story": {
-    "en": "On a studio camera, the tally light turns red when its feed goes live. Tally brings that signal to your desktop, so you know which window needs you.",
-    "zh-Hans": "演播室里，摄像机上的红灯亮起，表示画面正在直播。这盏灯叫 Tally Light。现在，你关注的应用触发提醒时，Tally 也会亮起红灯。",
-    "zh-Hant": "攝影棚裡，攝影機上的紅燈亮起，表示畫面正在直播。這盞燈叫 Tally Light。現在，你關注的應用程式觸發提醒時，Tally 也會亮起紅燈。",
-    "ja": "放送中のカメラに灯る赤いタリーランプ。Tally はその合図をデスクトップに届け、注意が必要なウィンドウを知らせます。",
-    "ko": "방송에 나가는 카메라에는 빨간 탤리 램프가 켜집니다. Tally는 같은 신호로 지금 확인할 창을 알려 줍니다.",
-    "de": "Das rote Tally-Licht zeigt, welche Studiokamera auf Sendung ist. Auf dem Desktop zeigt Tally, welches Fenster dich braucht.",
-    "es": "La luz tally roja indica qué cámara está en directo. En tu escritorio, Tally señala qué ventana necesita tu atención.",
-    "fr": "En studio, le voyant tally rouge signale la caméra à l’antenne. Sur votre bureau, Tally indique la fenêtre qui réclame votre attention.",
-    "pt-BR": "No estúdio, a luz tally vermelha indica qual câmera está no ar. Na sua área de trabalho, Tally mostra qual janela precisa de atenção.",
-    "ru": "Красная лампа tally показывает, какая камера в эфире. На рабочем столе Tally подсказывает, какое окно требует внимания."
+    "en": "On a studio camera, the red tally light signals live action. Now when Claude Code, Codex, or Cursor needs you, Tally pings instantly and lets your phone take over the session or desktop.",
+    "zh-Hans": "演播室里，摄像机亮起 Tally 红灯代表画面就绪；现在，Claude Code、Codex、Cursor 等编程助手需要你时，Tally 立刻提醒，并用手机随时接管会话与桌面。",
+    "zh-Hant": "攝影棚裡，攝影機亮起 Tally 紅燈代表畫面就緒；現在，Claude Code、Codex、Cursor 等程式助手需要你時，Tally 立刻提醒，並用手機隨時接管工作階段與桌面。",
+    "ja": "スタジオカメラの赤いタリーランプは稼働の合図。Claude Code や Codex、Cursor が助けを求める瞬間、Tally が即座に知らせ、スマホからセッションやデスクトップを引き継げます。",
+    "ko": "스튜디오 카메라의 빨간 탤리 램프는 준비 신호입니다. Claude Code, Codex, Cursor가 당신을 부를 때 Tally가 즉시 알리고 스마트폰으로 세션과 데스크톱을 바로 이어받습니다.",
+    "de": "Im Studio zeigt das rote Tally-Licht Einsatzbereitschaft. Brauchen Claude Code, Codex oder Cursor dich, meldet Tally sich sofort – und du übernimmst direkt vom Handy.",
+    "es": "En un estudio, la luz tally roja indica acción en directo. Cuando Claude Code, Codex o Cursor te necesita, Tally avisa al instante para que tomes el control desde el móvil.",
+    "fr": "En studio, le voyant tally rouge signale l'action en direct. Quand Claude Code, Codex ou Cursor a besoin de vous, Tally vous alerte aussitôt pour reprendre la main sur mobile.",
+    "pt-BR": "No estúdio, a luz tally vermelha indica ação ao vivo. Quando Claude Code, Codex ou Cursor precisa de você, o Tally avisa na hora para você assumir pelo celular.",
+    "ru": "В студии красная лампа tally сигнализирует о готовности. Когда Claude Code, Codex или Cursor ждёт решения, Tally сразу оповестит и даст перехватить сессию с телефона."
   },
   "app.tagline": {
-    "en": "Your windows, watched. Pinged when it matters.",
-    "zh-Hans": "重要窗口，亮灯叫你。",
-    "zh-Hant": "重要視窗，亮燈叫你。",
-    "ja": "大切なウィンドウ、必要な時だけ点灯。",
-    "ko": "중요한 창, 필요할 때만 불이 켜집니다.",
-    "de": "Wichtige Fenster im Blick. Signal nur bei Bedarf.",
-    "es": "Tus ventanas bajo control. Aviso solo cuando importa.",
-    "fr": "Vos fenêtres surveillées. Un signal quand ça compte.",
-    "pt-BR": "Suas janelas vigiadas. Aviso só quando importa.",
-    "ru": "Важные окна под присмотром. Сигнал только по делу."
+    "en": "Your coding agent pings. Your phone takes over.",
+    "zh-Hans": "代码等你，手机接手。",
+    "zh-Hant": "程式碼等你，手機接手。",
+    "ja": "AI が呼んだら、スマホで引き継ぐ。",
+    "ko": "에이전트가 부르면, 폰으로 이어받기.",
+    "de": "Dein Coding-Agent ruft. Dein Handy übernimmt.",
+    "es": "Tu agente avisa. Tu móvil toma el control.",
+    "fr": "Votre agent appelle. Votre mobile prend le relais.",
+    "pt-BR": "Seu agente chama. Seu celular assume.",
+    "ru": "Агент зовёт — телефон перехватывает."
   },
   "bot.finish": {
     "zh-Hans": "结束",

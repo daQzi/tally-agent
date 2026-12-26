@@ -120,25 +120,26 @@ public struct LinkDiagnosticsCardView: View {
             Text(L10n.tr("diag.mode_probe_desc", default: "Runs a ~4-second encrypted speed & jitter check against another Tally host without disrupting active sessions."))
                 .font(.system(size: 11))
                 .foregroundStyle(palette.homeMuted)
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 TextField(L10n.tr("settings.remote.device_code", default: "9-digit code or IP:Port"), text: $targetInput)
                     .textFieldStyle(.roundedBorder)
-                SecureField(L10n.tr("diag.pw_placeholder", default: "Access PIN"), text: $pinInput)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 110)
-                if diagnostics.isRunning {
-                    Button(L10n.tr("btn.cancel", default: "Cancel")) {
-                        companion.cancelLinkDiagnosis()
+                HStack(spacing: 8) {
+                    SecureField(L10n.tr("diag.pw_placeholder", default: "Access PIN"), text: $pinInput)
+                        .textFieldStyle(.roundedBorder)
+                    if diagnostics.isRunning {
+                        Button(L10n.tr("btn.cancel", default: "Cancel")) {
+                            companion.cancelLinkDiagnosis()
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
+                    } else {
+                        Button(L10n.tr("diag.start_btn", default: "Start Check")) {
+                            companion.runTargetLinkDiagnosis(target: targetInput, pin: pinInput)
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    .controlSize(.small)
-                    .buttonStyle(.bordered)
-                } else {
-                    Button(L10n.tr("diag.start_btn", default: "Start Check")) {
-                        companion.runTargetLinkDiagnosis(target: targetInput, pin: pinInput)
-                    }
-                    .controlSize(.small)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -245,19 +246,20 @@ public struct LinkDiagnosticsCardView: View {
                     Text(L10n.tr("diag.proxy_card_desc", default: "Keep Tally host/client traffic & STUN ports DIRECT in Clash, Mihomo, Surge, Sing-box, or v2rayN."))
                         .font(.system(size: 11))
                         .foregroundStyle(palette.homeMuted)
-                    HStack(spacing: 8) {
-                        Button(L10n.tr("diag.btn_copy_proxy_rules", default: "Copy Direct Rules")) {
-                            companion.copyDiagDirectRules()
-                        }
-                        .controlSize(.small)
-                        .buttonStyle(.bordered)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Button(L10n.tr("diag.btn_copy_proxy_rules", default: "Copy Direct Rules")) {
+                                companion.copyDiagDirectRules()
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.bordered)
 
-                        Button(L10n.tr("diag.btn_copy_proxy_ai", default: "Copy Proxy AI Prompt")) {
-                            companion.copyDiagProxyAIPrompt()
+                            Button(L10n.tr("diag.btn_copy_proxy_ai", default: "Copy Proxy AI Prompt")) {
+                                companion.copyDiagProxyAIPrompt()
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.bordered)
                         }
-                        .controlSize(.small)
-                        .buttonStyle(.bordered)
-
                         Button(L10n.tr("diag.btn_copy_router_ai", default: "Copy Router AI Prompt")) {
                             companion.copyDiagRouterAIPrompt()
                         }

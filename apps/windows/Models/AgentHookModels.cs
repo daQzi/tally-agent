@@ -188,6 +188,8 @@ internal sealed record AgentHookRawPayload
     [JsonPropertyName("cwd")] public string? Cwd { get; init; }
     [JsonPropertyName("pid")] public int Pid { get; init; }
     [JsonPropertyName("ancestorPIDs")] public int[] AncestorPids { get; init; } = [];
+    [JsonPropertyName("consoleHwnd")] public ulong? ConsoleHwnd { get; init; }
+    [JsonPropertyName("envContext")] public Dictionary<string, string>? EnvContext { get; init; }
     [JsonPropertyName("timestampMs")] public ulong TimestampMs { get; init; }
 }
 
@@ -243,6 +245,8 @@ internal sealed class AgentSessionSnapshot
     internal string? MatchedPinId { get; set; }
     internal ulong? MatchedWindowHandle { get; set; }
     internal uint? MatchedPid { get; set; }
+    internal uint[] AncestorPids { get; set; } = [];
+    internal Dictionary<string, string>? EnvContext { get; set; }
     internal DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
     internal DateTime? LastAlertAtUtc { get; set; }
 }
@@ -268,7 +272,7 @@ public enum WebhookProviderKind
 public sealed class AgentHookConfig
 {
     public bool Enabled { get; set; } = true;
-    /// <summary>Default true: trigger notifications and pushes when an agent turn completes.</summary>
+    /// <summary>Default true: notifies on Completed, NeedsAttention, Interrupt, and Failed (silenced while window is focused).</summary>
     public bool NotifyOnCompletion { get; set; } = true;
     public List<string> MutedDirectories { get; set; } = [];
     public int PresenceAwaySeconds { get; set; } = 45;

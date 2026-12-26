@@ -25,6 +25,8 @@ internal object BrushedReelTokens {
         val tertiary: Color,
         val ledOff: Color,
         val signal: Color,
+        val accent: Color,
+        val accentSoft: Color,
         val knobLow: Color,
         val sleeve: Color,
         val chipButter: Color,
@@ -33,123 +35,184 @@ internal object BrushedReelTokens {
         val chipSageInk: Color,
         val chipMist: Color,
         val chipMistInk: Color,
+        val cobalt: Color,
+        val tomato: Color,
+        val yellow: Color,
+        val pink: Color,
+        val green: Color,
+        val steel: Color,
+        val onInk: Color,
+        val stageBg: Color,
+        val stageShadow: Color,
+        val stagePanel: Color,
+        val stageHairline: Color,
+        val stateOk: Color,
+        val stateCaution: Color,
+        val stateAlert: Color,
+        val stateInfo: Color,
+        val selectedViolet: Color,
     )
 
     val light = Palette(
-        plateTop = Color(0xFFF7F5F0),
-        plateBottom = Color(0xFFEFEDE8),
-        plateMid = Color(0xFFF7F5F0),
+        plateTop = Color(0xFFF5F5F7),
+        plateBottom = Color(0xFFF5F5F7),
+        plateMid = Color(0xFFF5F5F7),
         surface = Color(0xFFFFFFFF),
-        bubble = Color(0xFFECEAE5),
-        well = Color(0xFFEFEDE8),
-        engraveDark = Color(0xFFDAD7D0),
-        hairlineSoft = Color(0xFFE6E3DD),
+        bubble = Color(0xFFF5F5F7),
+        well = Color(0xFFECECF0),
+        engraveDark = Color(0xFFE6E6EA),
+        hairlineSoft = Color(0xFFE6E6EA),
         engraveLight = Color(0xFFFFFFFF),
-        strip = Color(0xFF161513),
-        stripRaised = Color(0xFF211F1C),
-        stripDim = Color(0xFF3A3733),
-        readout = Color(0xFFF4F2ED),
-        readoutDim = Color(0xFF9D9992),
-        ink = Color(0xFF111111),
-        label = Color(0xFF2B2A27),
-        secondary = Color(0xFF6E6C67),
-        tertiary = Color(0xFFA3A09A),
-        ledOff = Color(0xFF3A3733),
-        signal = Color(0xFFD9714E),
-        knobLow = Color(0xFFEFEDE8),
-        sleeve = Color(0xFFCFCBC3),
-        chipButter = Color(0xFFF6E1A8),
-        chipButterInk = Color(0xFF7A5A12),
-        chipSage = Color(0xFFDCE5D4),
-        chipSageInk = Color(0xFF3F5A38),
-        chipMist = Color(0xFFE1E2EC),
-        chipMistInk = Color(0xFF454A6B),
+        strip = Color(0xFF1C1C1E),
+        stripRaised = Color(0xFF262436),
+        stripDim = Color(0xFF2A2A2E),
+        readout = Color(0xFFFFFFFF),
+        readoutDim = Color(0xFFB5B4C2),
+        ink = Color(0xFF111114),
+        label = Color(0xFF111114),
+        secondary = Color(0xFF6B6B73),
+        tertiary = Color(0xFFA3A3AB),
+        ledOff = Color(0xFF3A3A3F),
+        signal = Color(0xFFE5383B),
+        accent = Color(0xFF6355E8),
+        accentSoft = Color(0xFF2F7BF6),
+        knobLow = Color(0xFFF5F5F7),
+        sleeve = Color(0xFFECECF0),
+        chipButter = Color(0xFFFFF4E0),
+        chipButterInk = Color(0xFF9A5B00),
+        chipSage = Color(0xFFEAF9EF),
+        chipSageInk = Color(0xFF147A38),
+        chipMist = Color(0xFFEEF0FF),
+        chipMistInk = Color(0xFF5648D8),
+        cobalt = Color(0xFF2F7BF6),
+        tomato = Color(0xFFE5383B),
+        yellow = Color(0xFFF5A623),
+        pink = Color(0xFF6355E8),
+        green = Color(0xFF1DB954),
+        steel = Color(0xFFECECF0),
+        onInk = Color(0xFFFFFFFF),
+        stageBg = Color(0xFF1C1C1E),
+        stageShadow = Color(0xFF262436),
+        stagePanel = Color(0xFF2A2A2E),
+        stageHairline = Color(0xFF3A3A3F),
+        stateOk = Color(0xFF1DB954),
+        stateCaution = Color(0xFFF5A623),
+        stateAlert = Color(0xFFE5383B),
+        stateInfo = Color(0xFF2F7BF6),
+        selectedViolet = Color(0xFF6355E8),
     )
 
     val dark = Palette(
-        plateTop = Color(0xFF161513),
-        plateBottom = Color(0xFF2E2C29),
-        plateMid = Color(0xFF161513),
-        surface = Color(0xFF211F1C),
-        bubble = Color(0xFF2B2926),
-        well = Color(0xFF2E2C29),
-        engraveDark = Color(0xFF3A3733),
-        hairlineSoft = Color(0xFF302D2A),
-        engraveLight = Color(0xFF2B2926),
-        strip = Color(0xFF100F0E),
-        stripRaised = Color(0xFF211F1C),
-        stripDim = Color(0xFF3A3733),
-        readout = Color(0xFFF4F2ED),
-        readoutDim = Color(0xFF9D9992),
-        ink = Color(0xFFF4F2ED),
-        label = Color(0xFFE2DFD8),
-        secondary = Color(0xFF9D9992),
-        tertiary = Color(0xFF6C6964),
-        ledOff = Color(0xFF3A3733),
-        signal = Color(0xFFD9714E),
-        knobLow = Color(0xFF2E2C29),
-        sleeve = Color(0xFF4A4640),
-        chipButter = Color(0xFF4A3E1E),
-        chipButterInk = Color(0xFFF1D58A),
-        chipSage = Color(0xFF2F3A2B),
-        chipSageInk = Color(0xFFBFD3B5),
-        chipMist = Color(0xFF2E3040),
-        chipMistInk = Color(0xFFC5C8E0),
+        plateTop = Color(0xFF1C1C1E),
+        plateBottom = Color(0xFF1C1C1E),
+        plateMid = Color(0xFF1C1C1E),
+        surface = Color(0xFF2A2A2E),
+        bubble = Color(0xFF262436),
+        well = Color(0xFF3A3A3F),
+        engraveDark = Color(0xFF3A3A3F),
+        hairlineSoft = Color(0xFF3A3A3F),
+        engraveLight = Color(0xFF34343A),
+        strip = Color(0xFF1C1C1E),
+        stripRaised = Color(0xFF262436),
+        stripDim = Color(0xFF2A2A2E),
+        readout = Color(0xFFFFFFFF),
+        readoutDim = Color(0xFFB5B4C2),
+        ink = Color(0xFFFFFFFF),
+        label = Color(0xFFFFFFFF),
+        secondary = Color(0xFFB5B4C2),
+        tertiary = Color(0xFF77768A),
+        ledOff = Color(0xFF3A3A3F),
+        signal = Color(0xFFE5383B),
+        accent = Color(0xFF8E7CF8),
+        accentSoft = Color(0xFF2F7BF6),
+        knobLow = Color(0xFF2A2A2E),
+        sleeve = Color(0xFF3A3A3F),
+        chipButter = Color(0xFF3A2F1C),
+        chipButterInk = Color(0xFFF6B94C),
+        chipSage = Color(0xFF1B3525),
+        chipSageInk = Color(0xFF3AD16F),
+        chipMist = Color(0xFF2E2A4A),
+        chipMistInk = Color(0xFFA698FF),
+        cobalt = Color(0xFF2F7BF6),
+        tomato = Color(0xFFE5383B),
+        yellow = Color(0xFFF5A623),
+        pink = Color(0xFF8E7CF8),
+        green = Color(0xFF1DB954),
+        steel = Color(0xFF3A3A3F),
+        onInk = Color(0xFF111114),
+        stageBg = Color(0xFF1C1C1E),
+        stageShadow = Color(0xFF262436),
+        stagePanel = Color(0xFF2A2A2E),
+        stageHairline = Color(0xFF3A3A3F),
+        stateOk = Color(0xFF1DB954),
+        stateCaution = Color(0xFFF5A623),
+        stateAlert = Color(0xFFE5383B),
+        stateInfo = Color(0xFF2F7BF6),
+        selectedViolet = Color(0xFF8E7CF8),
     )
 
-    const val margin = 20
-    const val stripPadding = 20
-    const val knob = 44
-    const val knobGap = 24
-    const val rowHeight = 64
-    const val sectionGap = 26
+    const val margin = 16
+    const val stripPadding = 16
+    const val knob = 16
+    const val knobGap = 10
+    const val rowHeight = 52
+    const val sectionGap = 24
     const val hairline = 1
-    const val rowGap = 12
-    const val rowPadding = 16
-    const val cardPadding = 20
+    const val rowGap = 10
+    const val rowPadding = 14
+    const val cardPadding = 16
     const val searchHeight = 44
-    const val chipHeight = 44
+    const val chipHeight = 24
     const val dockHeight = 64
+    const val border = 1
+    const val borderSmall = 1
+    const val shadowOffset = 0
+    const val posterShadowOffset = 0
     const val timecodeHeroSize = 52
-    const val timecodeSize = 32
-    const val pageTitleSize = 34
-    const val rowTitleSize = 18
-    const val bodySize = 15
-    const val stripLabelSize = 13
-    const val engravedLabelSize = 13
+    const val timecodeSize = 48
+    const val pageTitleSize = 24
+    const val rowTitleSize = 15
+    const val bodySize = 14
+    const val stripLabelSize = 12
+    const val engravedLabelSize = 10
     const val chipDigitsSize = 12
-    const val microSize = 11
-    const val engravedWordmarkSize = 36
-    const val chipRadius = 6
-    const val plateRadius = 20
-    const val stripRadius = 0
-    const val cardRadius = 24
-    const val panelRadius = 22
+    const val microSize = 10
+    const val engravedWordmarkSize = 18
+    const val chipRadius = 999
+    const val plateRadius = 28
+    const val stripRadius = 18
+    const val cardRadius = 16
+    const val panelRadius = 16
     const val dockRadius = 32
-    const val pageMargin = 20
-    const val promptSize = 18
-    const val userSize = 15
-    const val replySize = 15
-    const val listSize = 15
-    const val compactSize = 44
+    const val boxRadius = 16
+    const val stickerRadius = 999
+    const val footswitchRadius = 12
+    const val pedalRadius = 16
+    const val ampRadius = 18
+    const val pageMargin = 16
+    const val promptSize = 15
+    const val userSize = 14
+    const val replySize = 14
+    const val listSize = 14
+    const val compactSize = 36
     const val touchSize = 44
-    const val pressScale = 0.98f
-    const val idleWidth = 52
-    const val activeWidth = 74
-    const val capsuleHeight = 22
-    const val companionCardWidth = 388
-    const val companionCardHeight = 500
-    const val workbenchWidth = 400
-    const val workbenchHeight = 554
+    const val pressScale = 0.97f
+    const val idleWidth = 44
+    const val activeWidth = 64
+    const val capsuleHeight = 18
+    const val companionCardWidth = 420
+    const val companionCardHeight = 560
+    const val workbenchWidth = 420
+    const val workbenchHeight = 560
     const val expandedHeight = 680
     const val snapDistance = 48
-    const val screenMs = 180
+    const val screenMs = 160
     const val rackCollapseDelayMs = 600
-    const val launchMs = 2200
-    const val launchFadeMs = 250
-    const val launchTraceMs = 1150
-    const val launchIgniteMs = 1360
-    const val launchLitMs = 1470
+    const val launchMs = 900
+    const val launchFadeMs = 180
+    const val launchTraceMs = 450
+    const val launchIgniteMs = 550
+    const val launchLitMs = 620
     const val islandSpacing = 52
     const val islandDepth = 66
     const val islandIdleSeconds = 4

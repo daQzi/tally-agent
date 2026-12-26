@@ -237,7 +237,11 @@ enum class StreamQualityPreset(
             else -> L10n.t("quality.compact.clear")
         }
 
-    fun resolveForLink(link: ControlEvent.LinkQuality, highRefreshEnabled: Boolean = false): ResolvedStreamQuality {
+    fun resolveForLink(
+        link: ControlEvent.LinkQuality,
+        highRefreshEnabled: Boolean = false,
+        highFpsAllowed: Boolean = true
+    ): ResolvedStreamQuality {
         val isAutoOrStable = this == STABLE || this == AUTO
         val isLan = link.linkMode == "lan"
         val preferenceOrderedLan = isLan && this in setOf(STABLE, HIGH, LOCKED)
@@ -248,9 +252,10 @@ enum class StreamQualityPreset(
             preferH264LowLatency -> false
             else -> preferHevc
         }
-        val resolvedFps = when {
-            highRefreshEnabled && isLan && (isAutoOrStable || this == HIGH) -> 120
-            highRefreshEnabled && link.fastDirect && link.rttMs in 1..19 && (isAutoOrStable || this == HIGH) -> 90
+        val effectiveHighRefresh = highRefreshEnabled && highFpsAllowed
+        val rawFps = when {
+            effectiveHighRefresh && isLan && (isAutoOrStable || this == HIGH) -> 120
+            effectiveHighRefresh && link.fastDirect && link.rttMs in 1..19 && (isAutoOrStable || this == HIGH) -> 90
             (isLan || link.fastDirect) && isAutoOrStable -> 60
             this == STABLE && link.linkMode in setOf("wan_direct", "tailscale") && link.rttMs in 53..109 -> 45
             // Keep a fixed ceiling on Relay; the host's hysteresis-guarded RelayRTTProfile
@@ -258,8 +263,9 @@ enum class StreamQualityPreset(
             link.isRelay && this == STABLE -> 60
             else -> maxFps
         }
+        val resolvedFps = if (highFpsAllowed) rawFps else rawFps.coerceAtMost(30)
         val resolvedBitrate = when {
-            highRefreshEnabled && isLan && (this == AUTO || this == STABLE || this == HIGH) -> 22000
+            effectiveHighRefresh && isLan && (this == AUTO || this == STABLE || this == HIGH) -> 22000
             preferenceOrderedLan -> 16000
             link.fastDirect && this == STABLE -> 7500
             link.isRelay && this == STABLE -> 5500
@@ -1026,6 +1032,34 @@ sealed class ControlEvent {
         val totalBytes: Long = 0L
     ) : ControlEvent()
     data class DingPinExt(val kind: String, val payloadJson: String) : ControlEvent()
+    data class FsResponse(
+        val requestId: String,
+        val ok: Boolean,
+        val error: String,
+        val resolvedPath: String,
+        val parentPath: String,
+        val entries: List<RemoteFsEntry>,
+        val offset: Long,
+        val totalSize: Long,
+        val eof: Boolean,
+        val dataB64: String
+    ) : ControlEvent()
+    data class TermOpened(
+        val sessionId: String,
+        val ok: Boolean,
+        val error: String,
+        val cwd: String,
+        val shell: String
+    ) : ControlEvent()
+    data class TermData(
+        val sessionId: String,
+        val dataB64: String
+    ) : ControlEvent()
+    data class TermClosed(
+        val sessionId: String,
+        val exitCode: Int,
+        val reason: String
+    ) : ControlEvent()
     data class Unknown(val rawType: String) : ControlEvent()
 
     companion object {
@@ -1146,6 +1180,42 @@ sealed class ControlEvent {
                         kind = obj.optString("kind", ""),
                         payloadJson = obj.optString("payload_json", "{}")
                     )
+                    "fs_response" -> {
+                        val arr = obj.optJSONArray("entries") ?: JSONArray()
+                        val entries = buildList {
+                            for (i in 0 until arr.length()) {
+                                arr.optJSONObject(i)?.let { add(RemoteFsEntry.fromJson(it)) }
+                            }
+                        }
+                        FsResponse(
+                            requestId = obj.optString("request_id", ""),
+                            ok = obj.optBoolean("ok", false),
+                            error = obj.optString("error", ""),
+                            resolvedPath = obj.optString("resolved_path", ""),
+                            parentPath = obj.optString("parent_path", ""),
+                            entries = entries,
+                            offset = obj.optLong("offset", 0L),
+                            totalSize = obj.optLong("total_size", 0L),
+                            eof = obj.optBoolean("eof", false),
+                            dataB64 = obj.optString("data_b64", "")
+                        )
+                    }
+                    "term_opened" -> TermOpened(
+                        sessionId = obj.optString("session_id", ""),
+                        ok = obj.optBoolean("ok", false),
+                        error = obj.optString("error", ""),
+                        cwd = obj.optString("cwd", ""),
+                        shell = obj.optString("shell", "")
+                    )
+                    "term_data" -> TermData(
+                        sessionId = obj.optString("session_id", ""),
+                        dataB64 = obj.optString("data_b64", "")
+                    )
+                    "term_closed" -> TermClosed(
+                        sessionId = obj.optString("session_id", ""),
+                        exitCode = obj.optInt("exit_code", 0),
+                        reason = obj.optString("reason", "")
+                    )
                     else -> Unknown(type)
                 }
             } catch (_: Throwable) {
@@ -1169,6 +1239,28 @@ sealed class ControlEvent {
                 Unknown("parse_error")
             }
         }
+    }
+}
+
+data class RemoteFsEntry(
+    val name: String,
+    val path: String,
+    val isDir: Boolean,
+    val size: Long,
+    val modifiedMs: Long,
+    val isSymlink: Boolean = false,
+    val readOnly: Boolean = false
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): RemoteFsEntry = RemoteFsEntry(
+            name = obj.optString("name", ""),
+            path = obj.optString("path", ""),
+            isDir = obj.optBoolean("is_dir", false),
+            size = obj.optLong("size", 0L),
+            modifiedMs = obj.optLong("modified_ms", 0L),
+            isSymlink = obj.optBoolean("is_symlink", false),
+            readOnly = obj.optBoolean("read_only", false)
+        )
     }
 }
 
@@ -1218,8 +1310,9 @@ object ConnectionFailurePolicy {
         if ("host_offline" in signal ||
             "device_offline" in signal ||
             "not_online" in signal ||
+            "relay_host_unavailable" in signal ||
             "offline" in signal ||
-            (!matchedHostOnline && httpCode in setOf(404, 409, 410, 422, 503))
+            (!matchedHostOnline && httpCode in setOf(403, 404, 409, 410, 422, 503))
         ) {
             return CloudConnectFailure.HOST_OFFLINE
         }

@@ -47,7 +47,7 @@ std::string JsonEscape(const std::string& input) {
     return out;
 }
 
-std::vector<int32_t> CollectAncestorPids(DWORD selfPid, int limit = 8) {
+std::vector<int32_t> CollectAncestorPids(DWORD selfPid, int limit = 20) {
     std::vector<int32_t> ancestors;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return ancestors;
@@ -110,6 +110,33 @@ std::string ReadStdinBounded(size_t maxBytes = 65536) {
         out.pop_back();
     }
     return out;
+}
+
+std::string ReadEnvUtf8(const wchar_t* name) {
+    wchar_t buf[512];
+    DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(sizeof(buf) / sizeof(buf[0])));
+    if (len == 0 || len >= sizeof(buf) / sizeof(buf[0])) return {};
+    return WideToUtf8(std::wstring(buf, len));
+}
+
+std::string CollectEnvContextJson() {
+    const wchar_t* keys[] = {
+        L"TERM_PROGRAM",
+        L"WT_SESSION",
+        L"VSCODE_IPC_HOOK_CLI",
+        L"VSCODE_PID",
+    };
+    std::string out;
+    bool first = true;
+    for (const wchar_t* key : keys) {
+        std::string val = ReadEnvUtf8(key);
+        if (val.empty()) continue;
+        if (val.size() > 256) val.resize(256);
+        if (!first) out += ",";
+        first = false;
+        out += "\"" + JsonEscape(WideToUtf8(key)) + "\":\"" + JsonEscape(val) + "\"";
+    }
+    return first ? std::string{} : ("{" + out + "}");
 }
 
 uint64_t UnixTimeMs() {
@@ -196,6 +223,8 @@ int wmain(int argc, wchar_t* argv[]) {
 
     DWORD selfPid = GetCurrentProcessId();
     auto ancestors = CollectAncestorPids(selfPid);
+    HWND consoleHwnd = GetConsoleWindow();
+    std::string envJson = CollectEnvContextJson();
 
     std::string json = "{";
     json += "\"agent\":\"" + JsonEscape(agent) + "\"";
@@ -212,6 +241,12 @@ int wmain(int argc, wchar_t* argv[]) {
         json += std::to_string(ancestors[i]);
     }
     json += "]";
+    if (consoleHwnd != nullptr) {
+        json += ",\"consoleHwnd\":" + std::to_string(reinterpret_cast<uintptr_t>(consoleHwnd));
+    }
+    if (!envJson.empty()) {
+        json += ",\"envContext\":" + envJson;
+    }
     json += ",\"timestampMs\":" + std::to_string(UnixTimeMs());
     json += "}";
 

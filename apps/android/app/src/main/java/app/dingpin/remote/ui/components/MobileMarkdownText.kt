@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dingpin.remote.ui.theme.DingPinColors
+import ren.onekb.openuu.tr
 
 private val FENCED_CODE_REGEX = Regex("```[a-zA-Z0-9_-]*\\s*([\\s\\S]*?)```")
 private val TABLE_SEPARATOR_REGEX = Regex("^\\s*\\|?(?:\\s*:?-{2,}:?\\s*\\|)+\\s*:?-{2,}:?\\s*\\|?\\s*$")
@@ -273,7 +274,7 @@ fun MobileMarkdownContent(
 
         if (shouldCollapse) {
             Text(
-                text = if (expanded) "收起" else "展开全文",
+                text = if (expanded) tr("detail.collapse") else tr("detail.expand"),
                 color = colors.azure,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -316,7 +317,7 @@ private fun MarkdownCodeBlock(
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = "复制代码",
+                    text = tr("mobile.agent.copy_code"),
                     color = colors.azure,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,

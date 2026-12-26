@@ -122,8 +122,8 @@
 "power.benchmark.copy" = "Copiar benchmark de energia";
 "app.name" = "Tally Agent";
 "app.promise" = "Fique de olho e me avise. Anote o que importa.";
-"app.story" = "No estúdio, a luz tally vermelha indica qual câmera está no ar. Na sua área de trabalho, Tally mostra qual janela precisa de atenção.";
-"app.tagline" = "Suas janelas vigiadas. Aviso só quando importa.";
+"app.story" = "No estúdio, a luz tally vermelha indica ação ao vivo. Quando Claude Code, Codex ou Cursor precisa de você, o Tally avisa na hora para você assumir pelo celular.";
+"app.tagline" = "Seu agente chama. Seu celular assume.";
 "bot.finish" = "Encerrar";
 "bot.home" = "Área de trabalho";
 "bot.library" = "Modelos";

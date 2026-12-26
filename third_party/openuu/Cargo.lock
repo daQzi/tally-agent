@@ -2708,6 +2708,7 @@ dependencies = [
  "iroh",
  "jni 0.22.4",
  "libadb",
+ "libc",
  "mdns-sd",
  "noq-proto",
  "prost",

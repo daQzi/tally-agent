@@ -122,8 +122,8 @@
 "power.benchmark.copy" = "Copy Power Benchmark";
 "app.name" = "Tally Agent";
 "app.promise" = "Keep an eye on it. Let me know when it matters. Take notes for me.";
-"app.story" = "On a studio camera, the tally light turns red when its feed goes live. Tally brings that signal to your desktop, so you know which window needs you.";
-"app.tagline" = "Your windows, watched. Pinged when it matters.";
+"app.story" = "On a studio camera, the red tally light signals live action. Now when Claude Code, Codex, or Cursor needs you, Tally pings instantly and lets your phone take over the session or desktop.";
+"app.tagline" = "Your coding agent pings. Your phone takes over.";
 "bot.finish" = "Finish";
 "bot.home" = "Workbench";
 "bot.library" = "Templates";

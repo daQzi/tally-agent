@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media.Imaging;
+using Microsoft.Win32;
 using DingPin.Windows.Bridge;
 using DingPin.Windows.Models;
 using DingPin.Windows.Services.Service;
@@ -51,8 +52,18 @@ public sealed partial class RemoteHostController : IDisposable
     private readonly object _connectionLogLock = new();
     private readonly Queue<string> _connectionLog = new();
     private long _targetRequest;
+    private volatile bool _highFpsAllowed = true;
+    private bool _systemEventsSubscribed;
+    private bool _suspendedForSystemSleep;
+    private string? _pendingBundleAfterUnlock;
+    private uint? _pendingWindowIdAfterUnlock;
     [DllImport("user32.dll")]
     private static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindowAsync(IntPtr hwnd, int nCmdShow);
+    private const int SW_RESTORE = 9;
 
     private readonly Stopwatch _ptsClock = Stopwatch.StartNew();
 
@@ -81,6 +92,8 @@ public sealed partial class RemoteHostController : IDisposable
     private volatile bool _highQuality;
     private volatile bool _lockedOriginal;
     private volatile bool _stableFps;
+    private volatile bool _unlimitedDirect;
+    private readonly AutoResetEvent _inputWakeEvent = new(false);
     private volatile int _lastEncodedPixels;
     private volatile int _targetFps = 30;
     private volatile int _targetBitrateKbps = 3000;
@@ -237,6 +250,7 @@ public sealed partial class RemoteHostController : IDisposable
         {
             _bridge.ApplyRuntimeRelayAuth(_pendingCloudRelayToken, _pendingCloudUrl, _pendingCloudBearerToken);
         }
+        SyncRemoteToolsPolicy();
 
         var started = _bridge.StartHost(39481, AccessPin, allowDingPin, allowTailscale)
             ?? _bridge.StartHost(0, AccessPin, allowDingPin, allowTailscale);
@@ -268,6 +282,7 @@ public sealed partial class RemoteHostController : IDisposable
 
         RegisterTakeoverSignalListener();
         SubscribeNetworkChangeEvents();
+        SubscribeSystemPowerAndSessionEvents();
         IsRunning = true;
         RunningStateChanged?.Invoke(true);
         RecordConnectionEvent("host_started");
@@ -294,8 +309,10 @@ public sealed partial class RemoteHostController : IDisposable
         }
         if (IsRunning) RecordConnectionEvent("host_stopped");
         UnsubscribeNetworkChangeEvents();
+        if (!_suspendedForSystemSleep) UnsubscribeSystemPowerAndSessionEvents();
         UnregisterTakeoverSignalListener();
         StopStreaming();
+        ApplyEffectiveKeepAwake();
         _identityPollTimer?.Dispose();
         _identityPollTimer = null;
         if (_bridge != null)
@@ -341,13 +358,55 @@ public sealed partial class RemoteHostController : IDisposable
         StateChanged?.Invoke();
     }
 
+    public void SetHighFpsAllowed(bool allowed)
+    {
+        if (_highFpsAllowed == allowed) return;
+        _highFpsAllowed = allowed;
+        RecomputeAdaptiveStreamTargets();
+    }
+
     public void SetKeepAwake(bool enabled)
     {
         _settings.Current.KeepAwake = enabled;
         _settings.Save();
-        try { WinMediaBridge.dp_win_set_keep_awake(enabled ? 1 : 0); } catch { }
+        ApplyEffectiveKeepAwake();
         PushPinsSnapshot();
         StateChanged?.Invoke();
+    }
+
+    private void ApplyEffectiveKeepAwake()
+    {
+        var wantAwake = _settings.Current.KeepAwake || IsClientConnected;
+        void Apply()
+        {
+            try { WinMediaBridge.dp_win_set_keep_awake(wantAwake ? 1 : 0); } catch { }
+        }
+        var disp = System.Windows.Application.Current?.Dispatcher;
+        if (disp != null && !disp.HasShutdownStarted && !disp.CheckAccess())
+        {
+            disp.BeginInvoke(Apply);
+        }
+        else
+        {
+            Apply();
+        }
+    }
+
+    private void WakeDisplayOnUiThread()
+    {
+        void Wake()
+        {
+            try { WinMediaBridge.dp_win_wake_display(); } catch { }
+        }
+        var disp = System.Windows.Application.Current?.Dispatcher;
+        if (disp != null && !disp.HasShutdownStarted && !disp.CheckAccess())
+        {
+            disp.BeginInvoke(Wake);
+        }
+        else
+        {
+            Wake();
+        }
     }
 
     public BitmapSource GenerateQrBitmap(string payload)
@@ -440,8 +499,11 @@ public sealed partial class RemoteHostController : IDisposable
                 IsClientConnected = true;
                 RefreshAccessStateSnapshot();
             }
+            ApplyEffectiveKeepAwake();
+            WakeDisplayOnUiThread();
             UpdateHostDiagState();
             PushPinsSnapshot();
+            PushPowerState(SafeIsSecureDesktopActive() ? "screen_locked" : "awake");
             PushAgentHooksFeed();
             PushPrivacyState();
             PushHostAppList(includeInstalled: true);
@@ -453,9 +515,12 @@ public sealed partial class RemoteHostController : IDisposable
             {
                 IsClientConnected = false;
                 _remoteDevice = "";
+                _pendingBundleAfterUnlock = null;
+                _pendingWindowIdAfterUnlock = null;
                 StopStreamingLocked();
                 RefreshAccessStateSnapshot();
             }
+            ApplyEffectiveKeepAwake();
             UpdateHostDiagState();
             if (IsPrivacyCurtainActive && _settings.Current.PrivacyLockOnExit)
             {
@@ -536,16 +601,23 @@ public sealed partial class RemoteHostController : IDisposable
                 break;
 
             case "stream_quality":
-                _lockedOriginal = evt.QualityMode == 5;
+                var requestedUnlimited = evt.QualityMode == 99;
+                _unlimitedDirect = requestedUnlimited && _settings.Current.AllowUnlimitedDirectQuality && !IsRelayLink;
+                _lockedOriginal = evt.QualityMode == 5 || (requestedUnlimited && IsRelayLink);
                 _stableFps = evt.QualityMode == 6;
-                _highQuality = evt.QualityMode is 1 or 5;
-                _requestedFps = RemoteVideoPolicy.Limit(evt.MaxFps, 30, 15, 120);
-                _requestedBitrateKbps = RemoteVideoPolicy.Limit(evt.MaxBitrateKbps, _stableFps ? 4500 : 3000, 600, 32000);
-                _requestedLongEdge = _lockedOriginal
-                    ? RemoteVideoPolicy.Limit(evt.MaxLongEdge, 2560, 640, 2560)
-                    : _stableFps
-                        ? RemoteVideoPolicy.Limit(evt.MaxLongEdge, 1920, 640, 2560)
-                        : RemoteVideoPolicy.Limit(evt.MaxLongEdge, 0, 640, 3840);
+                _highQuality = evt.QualityMode is 1 or 5 or 99;
+                _requestedFps = RemoteVideoPolicy.Limit(evt.MaxFps, _unlimitedDirect ? 60 : 30, 15, 120);
+                _requestedBitrateKbps = _unlimitedDirect
+                    ? RemoteVideoPolicy.Limit(evt.MaxBitrateKbps, 60000, 600, 80000)
+                    : RemoteVideoPolicy.Limit(evt.MaxBitrateKbps, _stableFps ? 4500 : 3000, 600, 32000);
+                _requestedLongEdge = _unlimitedDirect
+                    ? 0
+                    : _lockedOriginal
+                        ? RemoteVideoPolicy.Limit(evt.MaxLongEdge, 2560, 640, 2560)
+                        : _stableFps
+                            ? RemoteVideoPolicy.Limit(evt.MaxLongEdge, 1920, 640, 2560)
+                            : RemoteVideoPolicy.Limit(evt.MaxLongEdge, 0, 640, 3840);
+                _bridge?.SetVideoUnlimitedDirect(_unlimitedDirect);
                 RecomputeAdaptiveStreamTargets();
                 UpdateHostDiagState();
                 break;
@@ -558,6 +630,12 @@ public sealed partial class RemoteHostController : IDisposable
                     _relayRampStartedAt = IsRelayLink ? Environment.TickCount64 : 0;
                     _congestionStepDownLevel = 0;
                     lock (_rateLock) _relayBudget.Reset();
+                    if (IsRelayLink && _unlimitedDirect)
+                    {
+                        _unlimitedDirect = false;
+                        _lockedOriginal = true;
+                        _bridge?.SetVideoUnlimitedDirect(false);
+                    }
                 }
                 _linkRttMs = evt.RttMs ?? 0;
                 RecomputeAdaptiveStreamTargets();
@@ -633,11 +711,15 @@ public sealed partial class RemoteHostController : IDisposable
                         {
                             if (type == 1) _heldButtons.Add(button);
                             if (type == 2) _heldButtons.Remove(button);
+                            _inputWakeEvent.Set();
                         }
                     }
                     else
+                    {
                         WinMediaBridge.dp_win_inject_scroll_phased(targetHwnd, x, y, evt.DeltaX ?? 0, evt.DeltaY ?? 0,
                             (evt.IsContinuous ?? true) ? 1 : 0, evt.Modifiers ?? 0, evt.ScrollPhase ?? 0, evt.MomentumPhase ?? 0);
+                        _inputWakeEvent.Set();
+                    }
                 }
                 break;
 
@@ -648,6 +730,7 @@ public sealed partial class RemoteHostController : IDisposable
                     if (evt.IsDown == false)
                     {
                         ReleaseKeyLocked(code);
+                        _inputWakeEvent.Set();
                         break;
                     }
                     if (!_settings.Current.AllowRemoteControl || !TryResolveActiveTargetHwnd(evt.WindowId, out var hwnd)) break;
@@ -656,7 +739,11 @@ public sealed partial class RemoteHostController : IDisposable
                     mods = (mods & 7u) | ((mods & 8u) != 0 ? 2u : 0u);
                     if (_heldKeys.TryGetValue(code, out var previous) && previous != mods) ReleaseKeyLocked(code);
                     if (WinMediaBridge.dp_win_inject_key(hwnd, code, 1, evt.IsRepeat == true ? 1 : 0,
-                            mods & ~HeldModifiers()) == 0) _heldKeys[code] = mods;
+                            mods & ~HeldModifiers()) == 0)
+                    {
+                        _heldKeys[code] = mods;
+                        _inputWakeEvent.Set();
+                    }
                 }
                 break;
 
@@ -668,6 +755,7 @@ public sealed partial class RemoteHostController : IDisposable
                     var ptr = Marshal.StringToCoTaskMemUTF8(evt.Text);
                     try { WinMediaBridge.dp_win_inject_text(targetHwnd, ptr); }
                     finally { Marshal.FreeCoTaskMem(ptr); }
+                    _inputWakeEvent.Set();
                 }
                 break;
 
@@ -839,9 +927,69 @@ public sealed partial class RemoteHostController : IDisposable
                         var reply = JsonSerializer.Deserialize<AgentVoiceReplyExt>(payloadJson);
                         if (reply != null)
                         {
-                            _agentHooks.ReceiveMobileVoiceDraftReply(reply, _settings.Current.AllowRemoteControl);
+                            var (ok, reason) = _agentHooks.ReceiveMobileVoiceDraftReplyDetailed(reply, _settings.Current.AllowRemoteControl);
+                            SendExt("agent_voice_reply_ack", new AgentVoiceReplyAckExt
+                            {
+                                RequestId = reply.RequestId ?? string.Empty,
+                                SessionId = reply.SessionId ?? string.Empty,
+                                Ok = ok,
+                                Reason = reason
+                            });
                             PushAgentHooksFeed();
                         }
+                    }
+                    catch { }
+                }
+                break;
+
+            case "agent_mark_handled":
+                if (_agentHooks != null)
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(payloadJson);
+                        if (doc.RootElement.TryGetProperty("session_id", out var sidProp) && sidProp.GetString() is { Length: > 0 } sid)
+                        {
+                            _agentHooks.MarkSessionHandled(sid);
+                            PushAgentHooksFeed();
+                        }
+                    }
+                    catch { }
+                }
+                break;
+
+            case "agent_dismiss_session":
+                if (_agentHooks != null)
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(payloadJson);
+                        if (doc.RootElement.TryGetProperty("session_id", out var sidProp) && sidProp.GetString() is { Length: > 0 } sid)
+                        {
+                            _agentHooks.DismissSession(sid);
+                            PushAgentHooksFeed();
+                        }
+                    }
+                    catch { }
+                }
+                break;
+
+            case "agent_clear_sessions":
+                if (_agentHooks != null)
+                {
+                    try
+                    {
+                        var keepWorking = false;
+                        if (!string.IsNullOrWhiteSpace(payloadJson))
+                        {
+                            using var doc = JsonDocument.Parse(payloadJson);
+                            if (doc.RootElement.TryGetProperty("keep_working", out var kwProp) && kwProp.ValueKind == JsonValueKind.True)
+                            {
+                                keepWorking = true;
+                            }
+                        }
+                        _agentHooks.ClearSessions(keepWorking);
+                        PushAgentHooksFeed();
                     }
                     catch { }
                 }
@@ -874,6 +1022,12 @@ public sealed partial class RemoteHostController : IDisposable
                 }
                 break;
 
+            case "wake_display":
+                WakeDisplayOnUiThread();
+                PushPinsSnapshot();
+                PushPowerState(SafeIsSecureDesktopActive() ? "screen_locked" : "awake");
+                break;
+
             case "keep_awake_toggle":
                 if (_settings.Current.AllowRemoteControl)
                 {
@@ -891,7 +1045,68 @@ public sealed partial class RemoteHostController : IDisposable
                     try { WinMediaBridge.dp_win_send_sas(); } catch { }
                 }
                 break;
+
+            case "unlock_host":
+                HandleUnlockHostRequest(payloadJson);
+                break;
+
+            case "lock_host":
+                if (_settings.Current.AllowRemoteControl)
+                {
+                    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("rundll32.exe", "user32.dll,LockWorkStation") { UseShellExecute = false, CreateNoWindow = true }); } catch { }
+                }
+                break;
         }
+    }
+
+    private void HandleUnlockHostRequest(string payloadJson)
+    {
+        var requestId = string.Empty;
+        try
+        {
+            using var doc = JsonDocument.Parse(payloadJson);
+            if (doc.RootElement.TryGetProperty("requestId", out var ridEl))
+                requestId = ridEl.GetString() ?? string.Empty;
+        }
+        catch { }
+
+        if (!_settings.Current.AllowRemoteControl)
+        {
+            _bridge?.SendDingPinExt("unlock_host_result", JsonSerializer.Serialize(new
+            {
+                requestId,
+                ok = false,
+                reason = "control_disabled",
+                message = "当前为只读观看模式，无法解锁电脑"
+            }));
+            return;
+        }
+
+        WakeDisplayOnUiThread();
+        if (!SafeIsSecureDesktopActive())
+        {
+            PushPowerState("screen_unlocked");
+            _bridge?.SendDingPinExt("unlock_host_result", JsonSerializer.Serialize(new
+            {
+                requestId,
+                ok = true,
+                reason = "already_unlocked",
+                message = "电脑已处于解锁状态"
+            }));
+            return;
+        }
+
+        var sasRc = -1;
+        try { sasRc = WinMediaBridge.dp_win_send_sas(); } catch { }
+        _bridge?.SendDingPinExt("unlock_host_result", JsonSerializer.Serialize(new
+        {
+            requestId,
+            ok = false,
+            reason = "service_required",
+            message = sasRc == 0
+                ? "已唤起 Windows 登录界面，请在电脑端确认 Tally 系统服务模式已开启后重试"
+                : "Windows 锁屏远程密码解锁需在电脑端开启 Tally 系统服务模式（支持 Win+L 安全桌面）"
+        }));
     }
 
     private void PerformLibraryAction(int action, string bundleId, uint pid, uint windowId)
@@ -953,7 +1168,8 @@ public sealed partial class RemoteHostController : IDisposable
                     if (ReferenceEquals(_streamCts, source))
                     {
                         StopStreamingLocked();
-                        SendExt("capture_state", new { windowId = wireWindowId, state = "failed" });
+                        var failReason = SafeIsSecureDesktopActive() ? "screen_locked" : "capture_failed";
+                        SendExt("capture_state", new { windowId = wireWindowId, state = "failed", reason = failReason });
                     }
                 }
                 source.Dispose();
@@ -995,6 +1211,8 @@ public sealed partial class RemoteHostController : IDisposable
             _highQuality = false;
             _lockedOriginal = false;
             _stableFps = false;
+            _unlimitedDirect = false;
+            _bridge?.SetVideoUnlimitedDirect(false);
             _lastEncodedPixels = 0;
             _linkRttMs = 0;
         }
@@ -1009,6 +1227,14 @@ public sealed partial class RemoteHostController : IDisposable
             WinMediaBridge.dp_win_inject_key(0, code, 0, 0, mods & ~HeldModifiers());
     }
 
+    private void SyncRemoteToolsPolicy()
+    {
+        var allowCtrl = _settings.Current.AllowRemoteControl;
+        _bridge?.SetRemoteToolsPolicy(
+            allowFiles: allowCtrl && _settings.Current.AllowRemoteFiles,
+            allowTerminal: allowCtrl && _settings.Current.AllowRemoteTerminal);
+    }
+
     public void OnRemoteControlChanged()
     {
         lock (_targetGate)
@@ -1018,6 +1244,7 @@ public sealed partial class RemoteHostController : IDisposable
                 ReleaseRemoteInputLocked();
                 RetireLayoutLocked();
             }
+            SyncRemoteToolsPolicy();
             RefreshAccessStateSnapshot();
         }
         StateChanged?.Invoke();
@@ -1075,7 +1302,15 @@ public sealed partial class RemoteHostController : IDisposable
     {
         lock (_rateLock)
         {
-            var reqFps = Math.Clamp(_requestedFps, 15, _linkMode == "lan" ? 120 : 60);
+            var highFps = _highFpsAllowed;
+            if (_unlimitedDirect && !IsRelayLink && _settings.Current.AllowUnlimitedDirectQuality)
+            {
+                var rawFps = Math.Clamp(_requestedFps, 15, 120);
+                _targetFps = highFps ? rawFps : Math.Min(rawFps, 30);
+                _targetBitrateKbps = Math.Clamp(_requestedBitrateKbps, 16000, 60000);
+                return;
+            }
+            var reqFps = Math.Clamp(_requestedFps, 15, _linkMode == "lan" ? 120 : 90);
             var reqBitrate = Math.Clamp(_requestedBitrateKbps, 600, _linkMode == "lan" ? 32000 : 10000);
 
             int capFps = reqFps;
@@ -1102,7 +1337,8 @@ public sealed partial class RemoteHostController : IDisposable
             else if (_linkMode is "wan_direct" or "wan_p2p" or "p2p")
             {
                 capBitrate = Math.Min(capBitrate, _linkRttMs > 120 ? 3200 : 7500);
-                capFps = Math.Min(capFps, _linkRttMs > 120 ? 30 : 60);
+                var fastDirectCap = (_linkRttMs > 0 && _linkRttMs < 20 && _congestionStepDownLevel == 0 && reqFps > 60) ? 90 : 60;
+                capFps = Math.Min(capFps, _linkRttMs > 120 ? 30 : fastDirectCap);
             }
 
             if (_congestionStepDownLevel > 0 && Environment.TickCount64 < _congestionPenaltyUntilTickMs)
@@ -1121,7 +1357,8 @@ public sealed partial class RemoteHostController : IDisposable
                 capFps = Math.Min(capFps, detailFps);
             }
 
-            _targetFps = Math.Clamp(capFps, _lockedOriginal ? 1 : 15, 120);
+            var clamped = Math.Clamp(capFps, _lockedOriginal ? 1 : 15, 120);
+            _targetFps = highFps ? clamped : Math.Min(clamped, 30);
             _targetBitrateKbps = Math.Clamp(capBitrate, 600, 32000);
         }
     }
@@ -1149,12 +1386,19 @@ public sealed partial class RemoteHostController : IDisposable
         var stillRefiner = new StillFrameRefiner();
         var nextFrame = Stopwatch.GetTimestamp();
         int sourceWidth = 0, sourceHeight = 0;
+        var waitHandles = new WaitHandle[] { ct.WaitHandle, _inputWakeEvent };
 
         while (!ct.IsCancellationRequested && _bridge != null && IsClientConnected)
         {
             // Count capture and encode time against this interval, including idle samples.
+            // Wake immediately when remote input arrives (OpenUU 22cd55e0) so cursor blinks and keystrokes render with minimal latency.
             var now = Stopwatch.GetTimestamp();
-            if (nextFrame > now && ct.WaitHandle.WaitOne((int)Math.Ceiling((nextFrame - now) * 1000.0 / Stopwatch.Frequency))) break;
+            if (nextFrame > now)
+            {
+                var waitMs = Math.Max(1, (int)Math.Ceiling((nextFrame - now) * 1000.0 / Stopwatch.Frequency));
+                var signaled = WaitHandle.WaitAny(waitHandles, waitMs);
+                if (signaled == 0) break;
+            }
             var rampStart = Interlocked.Read(ref _relayRampStartedAt);
             if (rampStart != 0 && Environment.TickCount64 - rampStart >= 800 &&
                 Interlocked.CompareExchange(ref _relayRampStartedAt, 0, rampStart) == rampStart)
@@ -1444,7 +1688,20 @@ public sealed partial class RemoteHostController : IDisposable
             AllowControl = _settings.Current.AllowRemoteControl,
             Pins = new List<object>(),
             HostScreenLocked = SafeIsSecureDesktopActive(),
-            KeepAwakeActive = _settings.Current.KeepAwake
+            HostDisplayAsleep = false,
+            KeepAwakeActive = _settings.Current.KeepAwake || IsClientConnected
+        });
+    }
+
+    private void PushPowerState(string reason)
+    {
+        if (!IsClientConnected || _bridge == null) return;
+        SendExt("host_power_state", new
+        {
+            hostScreenLocked = SafeIsSecureDesktopActive(),
+            hostDisplayAsleep = reason == "display_asleep",
+            keepAwakeActive = _settings.Current.KeepAwake || IsClientConnected,
+            reason
         });
     }
 
@@ -1473,7 +1730,9 @@ public sealed partial class RemoteHostController : IDisposable
                 Headline = s.Headline,
                 Detail = s.Detail,
                 MarkdownBody = s.EffectiveMarkdown,
-                UpdatedAtMs = new DateTimeOffset(s.UpdatedAtUtc).ToUnixTimeMilliseconds()
+                UpdatedAtMs = new DateTimeOffset(s.UpdatedAtUtc).ToUnixTimeMilliseconds(),
+                MatchedWindowId = s.MatchedWindowHandle,
+                MatchedBundleId = string.Empty
             })
             .ToList();
         SendExt("agent_hooks_feed", new AgentHooksFeedExt { Sessions = items });
@@ -1556,6 +1815,22 @@ public sealed partial class RemoteHostController : IDisposable
             }
             StopStreamingLocked();
             request = _targetRequest;
+            _pendingBundleAfterUnlock = bundleId;
+            _pendingWindowIdAfterUnlock = windowId;
+        }
+        WakeDisplayOnUiThread();
+        if (SafeIsSecureDesktopActive())
+        {
+            lock (_targetGate)
+            {
+                if (request == _targetRequest && IsClientConnected)
+                {
+                    PushPinsSnapshot();
+                    PushPowerState("screen_locked");
+                    SendExt("capture_state", new { windowId = windowId ?? 0u, state = "failed", reason = "screen_locked" });
+                }
+            }
+            return;
         }
         try
         {
@@ -1565,6 +1840,16 @@ public sealed partial class RemoteHostController : IDisposable
                 var (target, name) = ResolveSessionTarget(bundleId, windowId);
                 if (target != 0)
                 {
+                    // Auto-restore minimized single windows so WGC capture doesn't fail with -6.
+                    if (target != FullDesktopWindowId)
+                    {
+                        var hwndPtr = new IntPtr(unchecked((long)target));
+                        if (IsWindow(hwndPtr) && IsIconic(hwndPtr))
+                        {
+                            ShowWindowAsync(hwndPtr, SW_RESTORE);
+                            await Task.Delay(140).ConfigureAwait(false);
+                        }
+                    }
                     lock (_targetGate)
                     {
                         if (request != _targetRequest || !IsClientConnected) return;
@@ -1683,8 +1968,108 @@ public sealed partial class RemoteHostController : IDisposable
             _agentHooks.MobileAlertTriggered -= NotifyMobileAgentAlert;
         }
         UnsubscribeNetworkChangeEvents();
+        UnsubscribeSystemPowerAndSessionEvents();
         StopHost();
         _bridge?.Dispose();
+    }
+
+    private void SubscribeSystemPowerAndSessionEvents()
+    {
+        if (_systemEventsSubscribed) return;
+        try
+        {
+            SystemEvents.SessionSwitch += OnWindowsSessionSwitch;
+            SystemEvents.PowerModeChanged += OnWindowsPowerModeChanged;
+            SystemEvents.SessionEnding += OnWindowsSessionEnding;
+            _systemEventsSubscribed = true;
+        }
+        catch { }
+    }
+
+    private void UnsubscribeSystemPowerAndSessionEvents()
+    {
+        if (!_systemEventsSubscribed) return;
+        try
+        {
+            SystemEvents.SessionSwitch -= OnWindowsSessionSwitch;
+            SystemEvents.PowerModeChanged -= OnWindowsPowerModeChanged;
+            SystemEvents.SessionEnding -= OnWindowsSessionEnding;
+        }
+        catch { }
+        _systemEventsSubscribed = false;
+    }
+
+    private void OnWindowsSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason == SessionSwitchReason.SessionLock)
+        {
+            PushPinsSnapshot();
+            PushPowerState("screen_locked");
+            lock (_targetGate)
+            {
+                if (IsClientConnected && _activeTargetWindowId != 0)
+                {
+                    _pendingBundleAfterUnlock = _activeTargetBundleId;
+                    _pendingWindowIdAfterUnlock = _activeTargetWindowId;
+                    SendExt("capture_state", new { windowId = _activeTargetWindowId, state = "failed", reason = "screen_locked" });
+                }
+            }
+        }
+        else if (e.Reason == SessionSwitchReason.SessionUnlock)
+        {
+            PushPinsSnapshot();
+            PushPowerState("screen_unlocked");
+            string? resumeBundle;
+            uint? resumeWin;
+            lock (_targetGate)
+            {
+                resumeBundle = _pendingBundleAfterUnlock ?? _activeTargetBundleId;
+                resumeWin = _pendingWindowIdAfterUnlock ?? (_activeTargetWindowId != 0 ? _activeTargetWindowId : null);
+            }
+            if (IsClientConnected && !string.IsNullOrWhiteSpace(resumeBundle))
+            {
+                _ = StartRequestedTargetAsync(resumeBundle, resumeWin);
+            }
+        }
+    }
+
+    private void OnWindowsPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Suspend)
+        {
+            if (IsClientConnected) PushPowerState("system_sleep");
+            if (IsRunning)
+            {
+                _suspendedForSystemSleep = true;
+                StopHost();
+            }
+        }
+        else if (e.Mode == PowerModes.Resume)
+        {
+            if (_suspendedForSystemSleep)
+            {
+                _suspendedForSystemSleep = false;
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(700).ConfigureAwait(false);
+                    var disp = System.Windows.Application.Current?.Dispatcher;
+                    if (disp != null && !disp.HasShutdownStarted)
+                        await disp.InvokeAsync(() => StartHost());
+                    else
+                        StartHost();
+                });
+            }
+            else
+            {
+                HandleSystemNetworkChanged();
+            }
+        }
+    }
+
+    private void OnWindowsSessionEnding(object? sender, SessionEndingEventArgs e)
+    {
+        if (IsClientConnected) PushPowerState("system_sleep");
+        if (IsRunning) StopHost();
     }
 
     private void SubscribeNetworkChangeEvents()

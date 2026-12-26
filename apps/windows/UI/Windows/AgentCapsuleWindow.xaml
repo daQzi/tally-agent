@@ -5,7 +5,7 @@
         Title="Tally Capsule"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ShowInTaskbar="False" Topmost="True" ResizeMode="NoResize"
-        SizeToContent="Manual" Width="52" Height="22"
+        SizeToContent="Manual" Width="44" Height="18"
         ShowActivated="False" Focusable="False"
         MouseLeftButtonDown="OnMouseLeftButtonDown"
         MouseRightButtonUp="OnMouseRightButtonUp"
@@ -13,17 +13,24 @@
         MouseLeave="OnCapsuleMouseLeave">
     <Window.ContextMenu>
         <ContextMenu>
+            <MenuItem x:Name="JumpLatestMenuItem" Header="{Binding [capsule.menu.jump_latest], Source={x:Static svc:L10nService.Instance}}" Click="OnJumpLatestMenuClicked" />
+            <MenuItem x:Name="MarkAllReadMenuItem" Header="{Binding [capsule.menu.mark_all_read], Source={x:Static svc:L10nService.Instance}}" Click="OnMarkAllReadMenuClicked" />
+            <Separator />
+            <MenuItem x:Name="MuteMenuItem" Header="{Binding [capsule.menu.mute_30m], Source={x:Static svc:L10nService.Instance}}" Click="OnToggleMuteMenuClicked" />
             <MenuItem Header="{Binding [menubar.open_home], Source={x:Static svc:L10nService.Instance}}" Click="OnOpenMenuClicked" />
+            <MenuItem Header="{Binding [capsule.menu.open_settings], Source={x:Static svc:L10nService.Instance}}" Click="OnOpenSettingsMenuClicked" />
+            <Separator />
             <MenuItem Header="{Binding [capsule.hide], Source={x:Static svc:L10nService.Instance}}" Click="OnHideMenuClicked" />
         </ContextMenu>
     </Window.ContextMenu>
     <Border x:Name="CapsuleBorder"
-            Background="#161513" BorderBrush="#33FFFFFF" BorderThickness="1"
-            CornerRadius="11">
-        <StackPanel x:Name="CapsuleContentPanel" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
-            <Ellipse x:Name="StatusDot" Width="6" Height="6" Fill="#9D9992" Margin="0,0,4,0" />
-            <TextBlock x:Name="CountText" Text="T" Foreground="#F4F2ED"
-                       FontSize="10" FontFamily="Consolas" VerticalAlignment="Center" />
+            Background="#111113" BorderBrush="#26FFFFFF" BorderThickness="1"
+            CornerRadius="9">
+        <StackPanel x:Name="CapsuleContentPanel" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="6,0">
+            <Ellipse x:Name="StatusDot" Width="5" Height="5" Fill="#9A9AA3" Margin="0,0,5,0" />
+            <TextBlock x:Name="CountText" Text="T" Foreground="#F3F3F5"
+                       FontSize="10" FontWeight="SemiBold" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
         </StackPanel>
     </Border>
 </Window>

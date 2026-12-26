@@ -52,47 +52,49 @@ public struct AgentHookInstaller: Sendable {
     public static func expectedEventNames(for kind: AgentKind) -> [String] {
         switch kind {
         case .claudeCode:
-            return ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure"]
+            return ["PermissionRequest", "Notification", "Stop", "StopFailure"]
         case .codex:
-            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Stop", "Interrupt"]
+            return ["PermissionRequest", "Stop", "Interrupt"]
         case .workBuddy:
-            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure"]
+            return ["PermissionRequest", "Notification", "Stop", "StopFailure"]
         case .deepSeekHarness:
-            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "SubagentStop"]
+            return ["Stop"]
         case .antigravity:
-            return ["SessionStart", "PreInvocation", "PreToolUse", "Stop"]
+            return ["PreToolUse", "Stop"]
         case .geminiCLI:
-            return ["BeforeAgent", "BeforeTool", "Notification", "AfterAgent"]
+            return ["Notification", "AfterAgent"]
         case .cursor:
-            return ["beforeSubmitPrompt", "beforeShellExecution", "beforeMCPExecution", "stop"]
+            return ["stop"]
         case .cline:
-            return ["TaskStart", "UserPromptSubmit", "PreToolUse", "TaskComplete", "TaskCancel"]
+            return ["TaskComplete", "TaskCancel"]
         case .openCode:
-            return ["permission.asked", "question.asked", "session.idle", "session.error", "session.status"]
+            return ["permission.asked", "question.asked", "session.idle", "session.error"]
         case .copilotCLI:
-            return ["sessionStart", "userPromptSubmitted", "preToolUse", "permissionRequest", "errorOccurred", "sessionEnd"]
+            return ["permissionRequest", "errorOccurred", "sessionEnd"]
         case .kimiCode:
-            return ["UserPromptSubmit", "PreToolUse", "Notification", "Stop", "StopFailure"]
+            return ["Notification", "Stop", "StopFailure"]
         case .qoder:
-            return ["UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+            return ["Notification", "Stop"]
         case .qwenCode:
-            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+            return ["Notification", "Stop"]
         case .iFlow:
-            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+            return ["Notification", "Stop"]
         case .augment:
-            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+            return ["Notification", "Stop"]
         case .windsurf:
-            return ["post_response", "pre_run_command", "pre_prompt"]
+            return ["post_response"]
         case .trae:
-            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+            return ["Notification", "Stop"]
         case .factoryDroid:
-            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"]
+            return ["Notification", "Stop"]
         case .kiro:
-            return ["userPromptSubmit", "preToolUse", "agentStop"]
+            return ["agentStop"]
         case .custom:
             return []
         }
     }
+
+    private static let legacyClineEventNames = ["TaskStart", "UserPromptSubmit", "PreToolUse"]
 
     @discardableResult
     public func autoInstallDetected(disabledAgents: Set<String> = []) -> [AgentKind] {
@@ -126,11 +128,12 @@ public struct AgentHookInstaller: Sendable {
 
         if let text = try? String(contentsOf: primary, encoding: .utf8),
            text.contains(Self.marker) {
+            let expected = Set(Self.expectedEventNames(for: kind))
             if kind == .codex {
                 guard codexEnabled == true,
                       let root = try? readJSONObject(at: primary),
                       let hooks = root["hooks"] as? [String: Any] else { return .needsUpdate }
-                let complete = Self.expectedEventNames(for: kind).allSatisfy { event in
+                let complete = expected.allSatisfy { event in
                     let entries = hooks[event] as? [[String: Any]] ?? []
                     return entries.contains { entry in
                         let leaves = entry["hooks"] as? [[String: Any]] ?? []
@@ -139,7 +142,20 @@ public struct AgentHookInstaller: Sendable {
                         }
                     }
                 }
-                return complete ? .installed : .needsUpdate
+                let hasStale = hooks.contains { key, value in
+                    !expected.contains(key) && containsTallyCommandInEntries(value)
+                }
+                return (complete && !hasStale) ? .installed : .needsUpdate
+            } else if kind == .antigravity {
+                guard let root = try? readJSONObject(at: primary),
+                      let block = root[Self.marker] as? [String: Any] else { return .needsUpdate }
+                let blockKeys = Set(block.keys)
+                if blockKeys != expected { return .needsUpdate }
+                if let preTool = block["PreToolUse"] as? [[String: Any]],
+                   let matcher = preTool.first?["matcher"] as? String,
+                   matcher == "*" {
+                    return .needsUpdate
+                }
             } else if kind == .deepSeekHarness {
                 let patchText = (try? String(contentsOf: dshCordisPatchURL, encoding: .utf8)) ?? ""
                 if !patchText.contains("tally-agent-hooks") || !patchText.contains(primary.path) {
@@ -149,11 +165,14 @@ public struct AgentHookInstaller: Sendable {
             guard text.contains(hookBinaryPath) else {
                 return .needsUpdate
             }
-            for evName in Self.expectedEventNames(for: kind) {
+            for evName in expected {
                 let markerToken = kind == .openCode ? "\"\(evName)\"" : "--event \(evName)"
                 if !text.contains(markerToken) {
                     return .needsUpdate
                 }
+            }
+            if hasStaleTallyEvent(in: text, agent: kind, expected: expected) {
+                return .needsUpdate
             }
             return .installed
         }
@@ -181,6 +200,14 @@ public struct AgentHookInstaller: Sendable {
                 }
             } else {
                 missingCount += 1
+            }
+        }
+
+        for legacyEv in Self.legacyClineEventNames {
+            let legacyURL = hooksDir.appendingPathComponent(legacyEv, isDirectory: false)
+            if let text = try? String(contentsOf: legacyURL, encoding: .utf8), text.contains(Self.marker) {
+                tallyManagedCount += 1
+                needsUpdate = true
             }
         }
 
@@ -231,8 +258,6 @@ public struct AgentHookInstaller: Sendable {
                 at: primaryConfigURL(for: .claudeCode),
                 agent: .claudeCode,
                 events: [
-                    ("UserPromptSubmit", ""),
-                    ("PreToolUse", "*"),
                     ("PermissionRequest", ""),
                     ("Notification", ""),
                     ("Stop", ""),
@@ -259,9 +284,6 @@ public struct AgentHookInstaller: Sendable {
                 at: primaryConfigURL(for: .workBuddy),
                 agent: .workBuddy,
                 events: [
-                    ("SessionStart", nil),
-                    ("UserPromptSubmit", nil),
-                    ("PreToolUse", "*"),
                     ("PermissionRequest", nil),
                     ("Notification", nil),
                     ("Stop", nil),
@@ -276,11 +298,7 @@ public struct AgentHookInstaller: Sendable {
                 at: hooksURL,
                 agent: .deepSeekHarness,
                 events: [
-                    ("SessionStart", nil),
-                    ("UserPromptSubmit", nil),
-                    ("PreToolUse", nil),
-                    ("Stop", nil),
-                    ("SubagentStop", nil)
+                    ("Stop", nil)
                 ],
                 includeTimeout: false,
                 useEventNamePrefix: false
@@ -291,8 +309,6 @@ public struct AgentHookInstaller: Sendable {
                 at: primaryConfigURL(for: .geminiCLI),
                 agent: .geminiCLI,
                 events: [
-                    ("BeforeAgent", "*"),
-                    ("BeforeTool", "*"),
                     ("Notification", "*"),
                     ("AfterAgent", "*")
                 ],
@@ -324,9 +340,6 @@ public struct AgentHookInstaller: Sendable {
                 at: primaryConfigURL(for: .qwenCode),
                 agent: .qwenCode,
                 events: [
-                    ("SessionStart", nil),
-                    ("UserPromptSubmit", nil),
-                    ("PreToolUse", ".*"),
                     ("Notification", nil),
                     ("Stop", nil)
                 ],
@@ -338,9 +351,6 @@ public struct AgentHookInstaller: Sendable {
                 at: primaryConfigURL(for: .iFlow),
                 agent: .iFlow,
                 events: [
-                    ("SessionStart", nil),
-                    ("UserPromptSubmit", nil),
-                    ("PreToolUse", "*"),
                     ("Notification", nil),
                     ("Stop", nil)
                 ],
@@ -352,9 +362,6 @@ public struct AgentHookInstaller: Sendable {
                 at: primaryConfigURL(for: .augment),
                 agent: .augment,
                 events: [
-                    ("SessionStart", nil),
-                    ("UserPromptSubmit", nil),
-                    ("PreToolUse", "*"),
                     ("Notification", nil),
                     ("Stop", nil)
                 ],
@@ -370,9 +377,6 @@ public struct AgentHookInstaller: Sendable {
                 at: primaryConfigURL(for: .trae),
                 agent: .trae,
                 events: [
-                    ("SessionStart", nil),
-                    ("UserPromptSubmit", nil),
-                    ("PreToolUse", "*"),
                     ("Notification", nil),
                     ("Stop", nil)
                 ],
@@ -384,9 +388,6 @@ public struct AgentHookInstaller: Sendable {
                 at: primaryConfigURL(for: .factoryDroid),
                 agent: .factoryDroid,
                 events: [
-                    ("SessionStart", ""),
-                    ("UserPromptSubmit", ""),
-                    ("PreToolUse", "*"),
                     ("Notification", ""),
                     ("Stop", "")
                 ],
@@ -537,27 +538,13 @@ public struct AgentHookInstaller: Sendable {
         return "\"\(escapedPath)\" --agent \(agent.rawValue) --event \(event)\(stdoutFlag)"
     }
 
-    // Antigravity: root["tally-hook"] = { SessionStart: [...], PreInvocation: [...], PreToolUse: [{ matcher, hooks }], Stop: [...] }
+    // Antigravity: root["tally-hook"] = { PreToolUse (ask_question only), Stop }
     private func installAntigravityHooksJSON(at url: URL) throws {
         var root = try readJSONObject(at: url)
         root[Self.marker] = [
-            "SessionStart": [
-                [
-                    "type": "command",
-                    "command": commandString(agent: .antigravity, event: "SessionStart", forceStdoutJSON: true),
-                    "timeout": 5
-                ]
-            ],
-            "PreInvocation": [
-                [
-                    "type": "command",
-                    "command": commandString(agent: .antigravity, event: "PreInvocation", forceStdoutJSON: true),
-                    "timeout": 5
-                ]
-            ],
             "PreToolUse": [
                 [
-                    "matcher": "*",
+                    "matcher": "ask_question|request_user_input",
                     "hooks": [
                         [
                             "type": "command",
@@ -660,7 +647,34 @@ public struct AgentHookInstaller: Sendable {
     ) throws {
         var root = try readJSONObject(at: url)
         guard var hooksMap = (root["hooks"] ?? [:]) as? [String: Any] else { throw CocoaError(.fileReadCorruptFile) }
+        let expectedSet = Set(events.map(\.name))
         var changed = false
+
+        // Prune stale Tally-managed hooks from legacy events (e.g., PreToolUse / SessionStart) without touching user hooks.
+        for key in Array(hooksMap.keys) where !expectedSet.contains(key) {
+            guard var entries = hooksMap[key] as? [[String: Any]] else { continue }
+            var keyModified = false
+            for index in entries.indices.reversed() {
+                if var leaves = entries[index]["hooks"] as? [[String: Any]] {
+                    let before = leaves.count
+                    leaves.removeAll(where: isTallyCommand)
+                    if leaves.count != before {
+                        keyModified = true
+                        if leaves.isEmpty { entries.remove(at: index) }
+                        else { entries[index]["hooks"] = leaves }
+                    }
+                } else if isTallyCommand(entries[index]) {
+                    entries.remove(at: index)
+                    keyModified = true
+                }
+            }
+            if keyModified {
+                changed = true
+                if entries.isEmpty { hooksMap.removeValue(forKey: key) }
+                else { hooksMap[key] = entries }
+            }
+        }
+
         for (eventName, matcher) in events {
             guard var entries = (hooksMap[eventName] ?? []) as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
             // Codex identifies a hook by event, wrapper index and leaf index. Keep all three stable.
@@ -709,7 +723,35 @@ public struct AgentHookInstaller: Sendable {
 
     private func isTallyCommand(_ leaf: [String: Any]) -> Bool {
         guard let command = leaf["command"] as? String else { return false }
-        return command.range(of: #"^"/[^"\r\n]*/tally-hook" --agent [a-z0-9-]+ --event [A-Za-z0-9_]+( --json-stdout)?$"#, options: .regularExpression) != nil
+        return command.range(of: #"^"/[^"\r\n]*/tally-hook" --agent [a-z0-9-]+ --event [A-Za-z0-9_.-]+( --json-stdout)?$"#, options: .regularExpression) != nil
+    }
+
+    private func containsTallyCommandInEntries(_ value: Any) -> Bool {
+        guard let entries = value as? [[String: Any]] else { return false }
+        return entries.contains { entry in
+            if let leaves = entry["hooks"] as? [[String: Any]] {
+                return leaves.contains(where: isTallyCommand)
+            }
+            return isTallyCommand(entry)
+        }
+    }
+
+    private func hasStaleTallyEvent(in text: String, agent: AgentKind, expected: Set<String>) -> Bool {
+        if agent == .openCode {
+            return text.contains("\"session.status\"")
+        }
+        let pattern = #"--agent "# + NSRegularExpression.escapedPattern(for: agent.rawValue) + #" --event ([A-Za-z0-9_.-]+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }
+        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        for match in regex.matches(in: text, range: nsRange) {
+            if let r = Range(match.range(at: 1), in: text) {
+                let ev = String(text[r])
+                if !expected.contains(ev) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private func removeTaggedMatcherEntriesJSON(at url: URL) throws {
@@ -745,11 +787,17 @@ public struct AgentHookInstaller: Sendable {
         try writeJSONObject(root, to: url)
     }
 
-    // Cursor: { version: 1, hooks: { beforeSubmitPrompt, beforeShellExecution, beforeMCPExecution, stop } }
+    // Cursor: { version: 1, hooks: { stop } }
     private func installCursorHooksJSON(at url: URL) throws {
         var root = try readJSONObject(at: url)
         if root["version"] == nil { root["version"] = 1 }
         var hooksMap = (root["hooks"] as? [String: Any]) ?? [:]
+        let expected = Set(Self.expectedEventNames(for: .cursor))
+        for key in Array(hooksMap.keys) where !expected.contains(key) {
+            guard var entries = hooksMap[key] as? [[String: Any]] else { continue }
+            entries.removeAll { containsMarker($0) }
+            if entries.isEmpty { hooksMap.removeValue(forKey: key) } else { hooksMap[key] = entries }
+        }
         for eventName in Self.expectedEventNames(for: .cursor) {
             var entries = (hooksMap[eventName] as? [[String: Any]]) ?? []
             entries.removeAll { containsMarker($0) }
@@ -764,11 +812,17 @@ public struct AgentHookInstaller: Sendable {
         try removeTaggedMatcherEntriesJSON(at: url)
     }
 
-    // Windsurf: { hooks: { post_response: [{ name, command, enabled }], pre_run_command: [...] } }
+    // Windsurf: { hooks: { post_response: [{ name, command, enabled }] } }
     private func installWindsurfHooksJSON(at url: URL) throws {
         var root = try readJSONObject(at: url)
         var hooksMap = (root["hooks"] as? [String: Any]) ?? [:]
-        for eventName in ["post_response", "pre_run_command", "pre_prompt"] {
+        let expected = Set(Self.expectedEventNames(for: .windsurf))
+        for key in Array(hooksMap.keys) where !expected.contains(key) {
+            guard var entries = hooksMap[key] as? [[String: Any]] else { continue }
+            entries.removeAll { containsMarker($0) }
+            if entries.isEmpty { hooksMap.removeValue(forKey: key) } else { hooksMap[key] = entries }
+        }
+        for eventName in Self.expectedEventNames(for: .windsurf) {
             var entries = (hooksMap[eventName] as? [[String: Any]]) ?? []
             entries.removeAll { containsMarker($0) }
             entries.append([
@@ -827,7 +881,7 @@ public struct AgentHookInstaller: Sendable {
         import { spawnSync } from "node:child_process";
 
         const HOOK_BIN = "\(escapedBinary)";
-        const TRACKED = new Set(["permission.asked", "question.asked", "session.idle", "session.error", "session.status"]);
+        const TRACKED = new Set(["permission.asked", "question.asked", "session.idle", "session.error"]);
 
         export const TallyHookPlugin = async () => {
           return {
@@ -864,6 +918,14 @@ public struct AgentHookInstaller: Sendable {
     private func installClineHookScripts(in dir: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        for legacyEv in Self.legacyClineEventNames {
+            let legacyURL = dir.appendingPathComponent(legacyEv, isDirectory: false)
+            if fm.fileExists(atPath: legacyURL.path),
+               let text = try? String(contentsOf: legacyURL, encoding: .utf8),
+               text.contains(Self.marker) {
+                try fm.removeItem(at: legacyURL)
+            }
+        }
         for evName in Self.expectedEventNames(for: .cline) {
             let scriptURL = dir.appendingPathComponent(evName, isDirectory: false)
             if fm.fileExists(atPath: scriptURL.path) {
@@ -887,7 +949,7 @@ public struct AgentHookInstaller: Sendable {
     private func removeClineHookScripts(in dir: URL) throws {
         let fm = FileManager.default
         guard fm.fileExists(atPath: dir.path) else { return }
-        for evName in Self.expectedEventNames(for: .cline) {
+        for evName in Self.expectedEventNames(for: .cline) + Self.legacyClineEventNames {
             let scriptURL = dir.appendingPathComponent(evName, isDirectory: false)
             guard fm.fileExists(atPath: scriptURL.path) else { continue }
             if let text = try? String(contentsOf: scriptURL, encoding: .utf8), text.contains(Self.marker) {

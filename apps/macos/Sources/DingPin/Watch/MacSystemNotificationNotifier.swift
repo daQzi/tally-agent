@@ -114,13 +114,15 @@ public final class MacSystemNotificationNotifier: NSObject, UNUserNotificationCe
         let pinIDString = response.notification.request.content.userInfo["pinID"] as? String
         let pinID = pinIDString.flatMap(UUID.init(uuidString:))
         Task { @MainActor in
-            NSApp?.activate(ignoringOtherApps: true)
-            if let run, let event { MacSystemNotificationNotifier.shared.onOpenBot?(run, event) }
-            else if info["isAgentHook"] as? Bool == true, let event {
+            if info["isAgentHook"] as? Bool == true, let event {
+                // Jump straight to the originating IDE/terminal without flashing Tally to front first.
                 MacSystemNotificationNotifier.shared.onOpenHookEvent?(event)
-            }
-            else if let pinID {
-                MacSystemNotificationNotifier.shared.onLocatePin?(pinID)
+            } else {
+                NSApp?.activate(ignoringOtherApps: true)
+                if let run, let event { MacSystemNotificationNotifier.shared.onOpenBot?(run, event) }
+                else if let pinID {
+                    MacSystemNotificationNotifier.shared.onLocatePin?(pinID)
+                }
             }
         }
         completionHandler()

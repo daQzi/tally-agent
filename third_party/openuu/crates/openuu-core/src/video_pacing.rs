@@ -30,12 +30,26 @@ pub(crate) struct VideoPacer {
     last_rtt: Duration,
     is_relay: bool,
     is_lan: bool,
+    unlimited_direct: bool,
     delayed: u8,
     clean_since: Option<Instant>,
 }
 
 impl VideoPacer {
     const LAN_MIN_FLOOR_KBPS: u64 = 4_000;
+
+    pub fn set_unlimited_direct(&mut self, enabled: bool) {
+        self.unlimited_direct = enabled;
+        if enabled && !self.is_relay {
+            self.cap_kbps = 0;
+            self.pressure = 0;
+            self.delayed = 0;
+        }
+    }
+
+    pub fn is_unlimited_direct(&self) -> bool {
+        self.unlimited_direct && !self.is_relay
+    }
 
     pub fn enqueued(&mut self, now: Instant) {
         self.queued_since.get_or_insert(now);
@@ -56,6 +70,8 @@ impl VideoPacer {
             let rtt_ms = self.last_rtt.as_millis() as u64;
             let age_ms = (rtt_ms.saturating_mul(3) / 2).clamp(100, 180);
             (3, Duration::from_millis(age_ms))
+        } else if self.unlimited_direct {
+            (6, Duration::from_millis(250))
         } else if !self.is_lan && !self.last_rtt.is_zero() {
             let rtt_ms = self.last_rtt.as_millis() as u64;
             let age_ms = (rtt_ms.saturating_mul(3) / 2).clamp(60, 110);
@@ -70,6 +86,9 @@ impl VideoPacer {
         let (max_queued, max_age) = self.backlog_thresholds();
         let defer = queued >= max_queued
             || oldest.is_some_and(|at| now.duration_since(at) >= max_age);
+        if self.unlimited_direct && !self.is_relay {
+            return (defer, 0);
+        }
         if defer {
             self.pressure = self.pressure.saturating_add(1);
         }
@@ -94,6 +113,13 @@ impl VideoPacer {
         self.last_rtt = cur.rtt;
         self.is_relay = cur.is_relay;
         self.is_lan = cur.lan;
+        if self.unlimited_direct && !cur.is_relay {
+            self.cap_kbps = 0;
+            self.delayed = 0;
+            self.clean_since = None;
+            self.clean_intervals = 0;
+            return;
+        }
         let elapsed = now.duration_since(then);
         if cur.path != prev.path || cur.lan != prev.lan || cur.is_relay != prev.is_relay
             || elapsed > Duration::from_secs(3)
@@ -354,5 +380,28 @@ mod tests {
         assert_eq!(p.cap_kbps, 2040);
         p.sample(t + Duration::from_secs(6), relay_path(1_420_000, 0, 80));
         assert!(p.cap_kbps > 2040 && p.cap_kbps < 2450);
+    }
+
+    #[test]
+    fn unlimited_direct_bypasses_cap_on_direct_only_not_relay() {
+        let mut p = VideoPacer::default();
+        let t = Instant::now();
+        p.set_unlimited_direct(true);
+        p.sample(t, path(0, 0));
+        // Direct link with pressure/loss stays uncapped when unlimited_direct is enabled.
+        for i in 1..=4 {
+            let (defer, cap) = p.budget(t + Duration::from_millis(20 * i), 3);
+            assert!(!defer);
+            assert_eq!(cap, 0);
+        }
+        p.sample(t + Duration::from_secs(1), path(400_000, 40_000));
+        assert_eq!(p.cap_kbps, 0);
+        assert!(p.is_unlimited_direct());
+
+        // Switching onto a relay path immediately restores relay congestion protection.
+        p.sample(t + Duration::from_secs(2), relay_path(0, 0, 90));
+        assert!(!p.is_unlimited_direct());
+        p.sample(t + Duration::from_secs(3), relay_path(300_000, 30_000, 150));
+        assert!(p.cap_kbps > 0);
     }
 }

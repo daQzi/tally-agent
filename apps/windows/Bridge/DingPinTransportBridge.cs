@@ -107,6 +107,16 @@ public sealed class DingPinTransportBridge : IDisposable
         [DllImport(NativeDll, CallingConvention = CallingConvention.Cdecl)]
         internal static extern int openuu_video_encode_budget(IntPtr rt, uint windowId, out uint maxKbps);
 
+        [DllImport(NativeDll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int openuu_set_video_unlimited_direct(IntPtr rt, [MarshalAs(UnmanagedType.I1)] bool enabled);
+
+        [DllImport(NativeDll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int openuu_set_remote_tools_policy(
+            IntPtr rt,
+            [MarshalAs(UnmanagedType.I1)] bool allowFiles,
+            [MarshalAs(UnmanagedType.I1)] bool allowTerminal,
+            IntPtr restrictedRootUtf8);
+
         [DllImport(NativeDll, EntryPoint = "openuu_send_video_frame", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int openuu_send_video_frame(
             IntPtr rt,
@@ -216,6 +226,8 @@ public sealed class DingPinTransportBridge : IDisposable
     private Action<string>? _activeDiagResultHandler;
     private bool _disposed;
     private bool _hasVideoBudget = true;
+    private bool _hasVideoUnlimited = true;
+    private bool _hasRemoteToolsPolicy = true;
 
     public event Action<string>? ControlEventReceived;
     public event Action<string>? StatusChanged;
@@ -488,6 +500,7 @@ public sealed class DingPinTransportBridge : IDisposable
             var payload = System.Text.Json.JsonSerializer.Serialize(new
             {
                 relay_url = token?.RelayUrl,
+                relay_urls = token?.RelayUrls is { Count: > 0 } ? token.RelayUrls : null,
                 relay_auth_token = token?.RelayAuthToken,
                 relay_profile = token?.RelayProfile,
                 udp_relay_enabled = token?.UdpRelayEnabled,
@@ -589,6 +602,41 @@ public sealed class DingPinTransportBridge : IDisposable
         {
             _hasVideoBudget = false; // Older transport DLL during an in-place upgrade.
             return default;
+        }
+    }
+
+    public void SetVideoUnlimitedDirect(bool enabled)
+    {
+        if (_runtime == IntPtr.Zero || !_hasVideoUnlimited) return;
+        try
+        {
+            _ = Native.openuu_set_video_unlimited_direct(_runtime, enabled);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _hasVideoUnlimited = false;
+        }
+    }
+
+    public void SetRemoteToolsPolicy(bool allowFiles, bool allowTerminal, string? restrictedRoot = null)
+    {
+        if (_runtime == IntPtr.Zero || !_hasRemoteToolsPolicy) return;
+        IntPtr rootPtr = IntPtr.Zero;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(restrictedRoot))
+            {
+                rootPtr = Marshal.StringToCoTaskMemUTF8(restrictedRoot);
+            }
+            _ = Native.openuu_set_remote_tools_policy(_runtime, allowFiles, allowTerminal, rootPtr);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _hasRemoteToolsPolicy = false;
+        }
+        finally
+        {
+            if (rootPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(rootPtr);
         }
     }
 

@@ -3,6 +3,8 @@ package ren.onekb.openuu
 import app.dingpin.remote.core.viewport.DisplayRect
 import app.dingpin.remote.core.viewport.MobileViewportSyncGate
 import app.dingpin.remote.core.viewport.ViewportMapper
+import app.dingpin.remote.ui.screens.RemoteFileManagerSheetContent
+import app.dingpin.remote.ui.screens.RemoteTerminalSheetContent
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -83,9 +85,11 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.AdsClick
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
@@ -97,13 +101,16 @@ import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -180,8 +187,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import app.dingpin.remote.core.gesture.InertialScrollEngine
 import app.dingpin.remote.core.viewport.SnugDensityPreset
 import app.dingpin.remote.core.viewport.SnugViewportSpec
+import app.dingpin.remote.ui.components.EdgeMagneticQuickIslandShell
+import app.dingpin.remote.ui.components.FlightDeckLiveDot
+import app.dingpin.remote.ui.components.HoldToConfirmFillButton
+import app.dingpin.remote.ui.components.ProUpgradePaywallSheet
 import app.dingpin.remote.ui.components.RemoteKeyboardStrip
 import app.dingpin.remote.ui.components.LinkDiagnosticsSheet
+import app.dingpin.remote.core.security.BiometricHostVault
+import app.dingpin.remote.ui.theme.BrushedReelTokens
 import app.dingpin.remote.ui.theme.LocalDingPinColors
 import java.util.Locale
 import kotlin.math.abs
@@ -299,6 +312,18 @@ fun RemoteWorkspaceView(
     val diagEvaluated by viewModel.diagEvaluated.collectAsState()
     val remoteBezelMode by viewModel.remoteBezelMode.collectAsState()
     val fullDesktopViewMode by viewModel.fullDesktopViewMode.collectAsState()
+    val hostScreenLocked by viewModel.hostScreenLocked.collectAsState()
+    val hostUnlocking by viewModel.hostUnlocking.collectAsState()
+    val hostUnlockFeedback by viewModel.hostUnlockFeedback.collectAsState()
+    val hasSavedUnlockCredential by viewModel.hasSavedUnlockCredential.collectAsState()
+    val biometricUnlockAvailable = remember { viewModel.isBiometricUnlockAvailable() }
+    var showUnlockPasswordDialog by remember { mutableStateOf(false) }
+    val hostDisplayAsleep by viewModel.hostDisplayAsleep.collectAsState()
+    val captureErrorReason by viewModel.captureErrorReason.collectAsState()
+    val keepAwakeActive by viewModel.keepAwakeActive.collectAsState()
+    val cloudUi by viewModel.cloudUiState.collectAsState()
+    val headerTelemetry by viewModel.videoTelemetry.collectAsState()
+    val headerLinkQuality by viewModel.linkQuality.collectAsState()
 
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -311,7 +336,13 @@ fun RemoteWorkspaceView(
     val isHandheldBezel = remoteBezelMode == RemoteBezelMode.HANDHELD_BEZEL
 
     var showControlSheet by rememberSaveable { mutableStateOf(false) }
+    var showPaywallFromRemote by rememberSaveable { mutableStateOf(false) }
+    var portraitChromeHidden by rememberSaveable { mutableStateOf(false) }
     var showDiagSheet by rememberSaveable { mutableStateOf(false) }
+    var showRemoteTerminal by rememberSaveable { mutableStateOf(false) }
+    var showRemoteFiles by rememberSaveable { mutableStateOf(false) }
+    var hudExpanded by remember { mutableStateOf(true) }
+    var hudAutoCollapseSeq by remember { mutableLongStateOf(0L) }
     var viewportSizeDp by remember { mutableStateOf(0f to 0f) }
     var showKeyboardDock by rememberSaveable(activeWindowId) { mutableStateOf(false) }
     var snapFeedbackLabel by remember { mutableStateOf<String?>(null) }
@@ -341,12 +372,28 @@ fun RemoteWorkspaceView(
 
     DisposableEffect(hostActivity) {
         onDispose {
-            hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            hostActivity?.let { act ->
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                val ctrl = androidx.core.view.WindowCompat.getInsetsController(act.window, act.window.decorView)
+                ctrl.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+                ctrl.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                act.window.decorView.requestApplyInsets()
+            }
         }
     }
 
     LaunchedEffect(showControlSheet) {
         if (showControlSheet) viewModel.refreshLayoutIfNeeded()
+    }
+    // Re-hide system bars ONLY while actively inside live video remote workspace (never while fading out or locked)
+    LaunchedEffect(isActive, hostScreenLocked, showControlSheet, showWindows, showDiagSheet, showGestureGuide, showRemoteTerminal, showRemoteFiles, showUnlockPasswordDialog, isLandscape) {
+        val act = hostActivity ?: return@LaunchedEffect
+        if (!isActive || hostScreenLocked || showUnlockPasswordDialog) return@LaunchedEffect
+        if (!showControlSheet && !showWindows && !showDiagSheet && !showGestureGuide && !showRemoteTerminal && !showRemoteFiles) {
+            val ctrl = androidx.core.view.WindowCompat.getInsetsController(act.window, act.window.decorView)
+            ctrl.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            ctrl.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
     }
     LaunchedEffect(transientToast) {
         if (transientToast != null) {
@@ -366,10 +413,17 @@ fun RemoteWorkspaceView(
         if (isSystemImeVisible) {
             sawImeVisibleForRequest = true
         } else if (sawImeVisibleForRequest && imeRequested) {
-            sawImeVisibleForRequest = false
-            imeRequested = false
-            showKeyboardDock = false
-            composingPreview = ""
+            // Debounce IME hide so tapping the keyboard's microphone button (which briefly swaps
+            // or hides the soft keyboard window for a voice overlay) does NOT kill dictation focus.
+            delay(850L)
+            if (!isSystemImeVisible && imeRequested) {
+                sawImeVisibleForRequest = false
+                // Only collapse keyboard dock if user wasn't actively composing/dictating.
+                if (composingPreview.isEmpty()) {
+                    imeRequested = false
+                    showKeyboardDock = false
+                }
+            }
         }
     }
 
@@ -436,6 +490,19 @@ fun RemoteWorkspaceView(
     val hasActiveWindow = activeWindowId != 0
     val isFullDesktop = activeWindowId == OpenUUConstants.FULL_DESKTOP_WINDOW_ID ||
         activeAdaptState.bundleId == OpenUUConstants.FULL_DESKTOP_BUNDLE_ID
+    val useImmersiveFullBleed = isFullDesktop || isLandscape
+    LaunchedEffect(useImmersiveFullBleed, hudExpanded, hudAutoCollapseSeq) {
+        if (useImmersiveFullBleed && hudExpanded) {
+            delay(3200L)
+            hudExpanded = false
+        }
+    }
+    LaunchedEffect(useImmersiveFullBleed) {
+        if (useImmersiveFullBleed) {
+            hudExpanded = true
+            hudAutoCollapseSeq++
+        }
+    }
     LaunchedEffect(isLandscape) {
         if (!isFullDesktop && !zoomLocked) {
             zoom = 1f
@@ -707,7 +774,8 @@ fun RemoteWorkspaceView(
                 },
                 snapLabel = snapFeedbackLabel,
                 onEdgeSplitSwipe = {},
-                cornerRadiusDp = if (roundedBezel) 24f else 0f
+                onOpenRemoteTerminal = { showRemoteTerminal = true },
+                cornerRadiusDp = if (roundedBezel) 22f else if (!isFullDesktop && !isLandscape && !portraitChromeHidden) 14f else 0f
             )
 
             // 首次进入远控 3.5 秒轻提示
@@ -834,9 +902,9 @@ fun RemoteWorkspaceView(
                             val mask = Path.combine(PathOperation.Difference, outer, inner)
                             val stroke = Stroke(width = 1.dp.toPx())
                             onDrawBehind {
-                                drawPath(path = mask, color = colors.canvas)
+                                drawPath(path = mask, color = Color.Black)
                                 drawRoundRect(
-                                    color = colors.border,
+                                    color = Color.White.copy(alpha = 0.14f),
                                     cornerRadius = CornerRadius(radiusPx, radiusPx),
                                     style = stroke
                                 )
@@ -850,25 +918,84 @@ fun RemoteWorkspaceView(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.canvas)
+            .background(Color.Black)
     ) {
+        val app = apps.firstOrNull { it.bundleId.equals(activeAdaptState.bundleId, true) }
+        val windows = remember(app, windowTopology) {
+            val siblings = windowTopology.filter { it.bundleId.equals(app?.bundleId, true) }
+            val popups = siblings.filter { it.kind == 2 }.map { it.windowId }.toSet()
+            (app?.windows.orEmpty() + siblings.map { AppWindowBrief(it.windowId, it.displayTitle) })
+                .filterNot { it.windowId in popups }.distinctBy { it.windowId }
+        }
+
         if (!hasActiveWindow) {
             RemoteConnectingBackdrop(
                 title = pendingRemoteTitle ?: activeRemoteTitle,
                 thumbnailBase64 = pendingRemotePinId?.let { pinThumbnails[it]?.imageBase64 },
                 onBack = onBackToMonitor,
                 error = videoStage.takeIf { it.isRemoteStartupError },
+                captureErrorReason = captureErrorReason,
+                hostScreenLocked = hostScreenLocked,
+                hostDisplayAsleep = hostDisplayAsleep,
+                hostUnlocking = hostUnlocking,
+                hostUnlockFeedback = hostUnlockFeedback,
+                hasSavedUnlockCredential = hasSavedUnlockCredential && biometricUnlockAvailable,
+                onBiometricUnlock = {
+                    val act = hostActivity ?: return@RemoteConnectingBackdrop
+                    BiometricHostVault.authenticateAndLoadPassword(
+                        context = act,
+                        hostKey = viewModel.currentHostVaultKey(),
+                        hostLabel = viewModel.hostName.value,
+                        onSuccess = { pwd -> viewModel.unlockHostWithPassword(pwd, saveForBiometric = false) },
+                        onError = { err ->
+                            if (err == "canceled") {
+                                showUnlockPasswordDialog = true
+                            } else {
+                                viewModel.showToast(err)
+                            }
+                        }
+                    )
+                },
+                onRequestPasswordUnlock = {
+                    viewModel.clearHostUnlockFeedback()
+                    showUnlockPasswordDialog = true
+                },
+                onWakeDisplay = {
+                    viewModel.wakeHostDisplay()
+                    viewModel.retryRemoteWindow()
+                },
+                onOpenTerminal = { showRemoteTerminal = true },
                 onRetry = viewModel::retryRemoteWindow
             )
-        } else if (isFullDesktop) {
+        } else if (useImmersiveFullBleed) {
+            // Full-bleed edge-to-edge canvas: ZERO cutout/status/nav bezels in landscape or full desktop!
             Box(Modifier.fillMaxSize()) {
                 BezelViewportBox(
                     roundedBezel = false,
                     modifier = Modifier.fillMaxSize()
                 )
-                FullDesktopFloatingToolbar(
+                ImmersiveFloatingHud(
+                    expanded = hudExpanded,
+                    isLandscape = isLandscape,
+                    isFullDesktop = isFullDesktop,
+                    touchMode = touchMode,
+                    videoFitMode = videoFitMode,
                     zoom = zoom,
+                    hasMultipleWindows = !isFullDesktop && windows.size > 1,
+                    onExpand = {
+                        hudExpanded = true
+                        hudAutoCollapseSeq++
+                    },
+                    onCollapse = { hudExpanded = false },
                     onBack = onBackToMonitor,
+                    onToggleTouchMode = {
+                        viewModel.toggleTouchMode()
+                        hudAutoCollapseSeq++
+                    },
+                    onToggleFitFill = {
+                        viewModel.toggleVideoFitMode()
+                        hudAutoCollapseSeq++
+                    },
                     onToggleFocusZoom = {
                         if (zoom > 1.03f) {
                             zoom = 1f
@@ -881,30 +1008,50 @@ fun RemoteWorkspaceView(
                             zoom = if (smart > 1.05f) smart else 1.8f
                             pan = Offset.Zero
                         }
+                        hudAutoCollapseSeq++
                     },
-                    onToggleKeyboard = toggleKeyboardDockAction,
+                    onShowWindows = {
+                        viewModel.requestHostAppLibrary(false)
+                        showWindows = true
+                        hudAutoCollapseSeq++
+                    },
+                    onToggleKeyboard = {
+                        toggleKeyboardDockAction()
+                        hudAutoCollapseSeq++
+                    },
+                    onRotate = {
+                        toggleSessionOrientation()
+                        hudAutoCollapseSeq++
+                    },
                     onOpenSettings = {
                         showControlSheet = true
+                        hudAutoCollapseSeq++
                     },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
                         .displayCutoutPadding()
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
                 )
             }
         } else {
-            val app = apps.firstOrNull { it.bundleId.equals(activeAdaptState.bundleId, true) }
-            val windows = remember(app, windowTopology) {
-                val siblings = windowTopology.filter { it.bundleId.equals(app?.bundleId, true) }
-                val popups = siblings.filter { it.kind == 2 }.map { it.windowId }.toSet()
-                (app?.windows.orEmpty() + siblings.map { AppWindowBrief(it.windowId, it.displayTitle) })
-                    .filterNot { it.windowId in popups }.distinctBy { it.windowId }
+            // Glass Cockpit portrait single-window stage (#121216 deep cockpit + floating frosted dock)
+            val telemetryText = remember(headerLinkQuality, headerTelemetry.fps, snugSpec.enabled, supportsVirtualDisplay) {
+                val linkPart = when (headerLinkQuality.linkMode) {
+                    "lan" -> "LAN"
+                    "tailscale" -> "TS"
+                    "wan_relay" -> "Relay"
+                    else -> "P2P"
+                }
+                val rttPart = if (headerLinkQuality.rttMs > 0) "${headerLinkQuality.rttMs}ms" else null
+                val fpsPart = if (headerTelemetry.fps > 0) "${headerTelemetry.fps}fps" else null
+                val fitPart = if (supportsVirtualDisplay && snugSpec.enabled) "手机适配" else null
+                listOfNotNull(linkPart, rttPart, fpsPart, fitPart).joinToString(" · ")
             }
             Box(
                 Modifier
                     .fillMaxSize()
-                    .displayCutoutPadding()
+                    .background(Color(0xFF121216))
             ) {
                 // Keep canvas dimensions stable across dock / IME toggles so host never rebuilds encoder.
                 BezelViewportBox(
@@ -914,82 +1061,139 @@ fun RemoteWorkspaceView(
                         .statusBarsPadding()
                         .navigationBarsPadding()
                         .padding(
-                            top = 54.dp,
-                            bottom = 62.dp,
-                            start = if (isHandheldBezel) 9.dp else 0.dp,
-                            end = if (isHandheldBezel) 9.dp else 0.dp
+                            top = if (portraitChromeHidden) 0.dp else 44.dp,
+                            bottom = if (portraitChromeHidden) 0.dp else 66.dp,
+                            start = if (isHandheldBezel) 6.dp else if (portraitChromeHidden) 0.dp else 6.dp,
+                            end = if (isHandheldBezel) 6.dp else if (portraitChromeHidden) 0.dp else 6.dp
+                        )
+                        .then(
+                            if (!portraitChromeHidden && !isHandheldBezel) {
+                                Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(0.6.dp, Color(0xFF2E2E36), RoundedCornerShape(14.dp))
+                            } else Modifier
                         )
                 )
 
-                Column(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                ) {
-                    RemoteSessionHeader(activeRemoteTitle, hostName, onBackToMonitor, windows, activeWindowId, allowControl) {
-                        viewModel.requestHostAppLibrary(false)
-                        showWindows = true
-                    }
-                    if (chatPanes != null && !isKeyboardUiVisible) {
+                if (portraitChromeHidden) {
+                    // Unobtrusive top-right pill to restore Glass Cockpit chrome
+                    Surface(
+                        onClick = { portraitChromeHidden = false },
+                        color = Color(0xCC1C1C22),
+                        shape = CircleShape,
+                        border = BorderStroke(0.6.dp, Color(0xFF3A3A44)),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(end = 10.dp, top = 8.dp)
+                    ) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            DingPinSplitFocus.entries.forEach { pane ->
-                                val selected = pane == visiblePane
-                                Surface(
-                                    onClick = { viewModel.setSplitFocus(pane) },
-                                    color = if (selected) colors.azureSoft else colors.elevated,
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Box(Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
-                                        Text(pane.label, color = if (selected) colors.azure else colors.ink, fontSize = 13.sp)
+                            FlightDeckLiveDot(color = colors.stateOk, active = true, size = 6.dp)
+                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "显示工具栏", tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                } else {
+                    Column(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .background(Color(0xFF121216))
+                            .statusBarsPadding()
+                    ) {
+                        RemoteSessionHeader(
+                            title = activeRemoteTitle,
+                            subtitle = telemetryText.ifBlank { hostName },
+                            isOnlineLive = videoStage == "ws.video_ready",
+                            onBack = onBackToMonitor,
+                            windows = windows,
+                            active = activeWindowId,
+                            allowControl = allowControl,
+                            onToggleChrome = { portraitChromeHidden = true },
+                            onWindows = {
+                                viewModel.requestHostAppLibrary(false)
+                                showWindows = true
+                            }
+                        )
+                        if (chatPanes != null && !isKeyboardUiVisible) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                DingPinSplitFocus.entries.forEach { pane ->
+                                    val selected = pane == visiblePane
+                                    Surface(
+                                        onClick = { viewModel.setSplitFocus(pane) },
+                                        color = if (selected) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.07f),
+                                        border = BorderStroke(0.6.dp, if (selected) Color.White.copy(alpha = 0.28f) else Color(0xFF2E2E36)),
+                                        modifier = Modifier.weight(1f).heightIn(min = 34.dp),
+                                        shape = CircleShape
+                                    ) {
+                                        Box(Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                pane.label,
+                                                color = if (selected) Color.White else Color.White.copy(alpha = 0.68f),
+                                                fontSize = 12.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                if (showWindows && app != null) {
-                    val previews by viewModel.windowPreviews.collectAsState()
-                    val thumbs by viewModel.pinThumbnails.collectAsState()
-                    DisposableEffect(app.bundleId, windows.map { it.windowId to it.ownerPid }, allowControl) {
-                        viewModel.requestWindowPreviews(app, windows)
-                        onDispose { viewModel.clearWindowPreviews() }
-                    }
-                    AppWindowSheet(app.name, windows, activeWindowId, allowControl,
-                        preview = { win -> previews[win] ?: watchedPins.firstOrNull {
-                            it.windowId?.toInt() == win.windowId && it.bundleID.equals(app.bundleId, true)
-                        }?.let { thumbs[it.id]?.imageBase64 } },
-                        tracked = watchedPins.filter { it.isWatching || it.isListening }.mapNotNull { it.windowId?.toInt() }.toSet(),
-                        onDismiss = { showWindows = false }, onSelect = viewModel::switchAppWindow,
-                        onClose = viewModel::requestWindowClose)
-                }
-
-                if (!isKeyboardUiVisible) {
-                    Column(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .background(colors.canvas)
-                            .navigationBarsPadding()
-                    ) {
-                        RemoteFrameDock(
-                            touchMode = touchMode,
-                            isLandscape = isLandscape,
-                            onTouch = viewModel::toggleTouchMode,
-                            onKeyboard = toggleKeyboardDockAction,
-                            onRotate = toggleSessionOrientation,
-                            onSettings = {
-                                showControlSheet = true
-                            }
-                        )
+                    if (!isKeyboardUiVisible) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            RemoteFrameDock(
+                                touchMode = touchMode,
+                                supportsMobileFit = supportsVirtualDisplay && allowControl && layoutReady,
+                                isMobileFitActive = snugSpec.enabled,
+                                videoFitMode = videoFitMode,
+                                isLandscape = isLandscape,
+                                onTouch = viewModel::toggleTouchMode,
+                                onKeyboard = toggleKeyboardDockAction,
+                                onToggleMobileFitOrZoom = {
+                                    if (supportsVirtualDisplay && allowControl && layoutReady) {
+                                        val nextMode = if (snugSpec.enabled) "original" else "dedicated"
+                                        viewModel.setDisplayMode(nextMode)
+                                        transientToast = if (nextMode == "dedicated") "已切换为手机适配" else "已切换为电脑布局"
+                                    } else {
+                                        viewModel.toggleVideoFitMode()
+                                    }
+                                },
+                                onRotate = toggleSessionOrientation,
+                                onSettings = { showControlSheet = true }
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        if (showWindows && app != null) {
+            val previews by viewModel.windowPreviews.collectAsState()
+            val thumbs by viewModel.pinThumbnails.collectAsState()
+            DisposableEffect(app.bundleId, windows.map { it.windowId to it.ownerPid }, allowControl) {
+                viewModel.requestWindowPreviews(app, windows)
+                onDispose { viewModel.clearWindowPreviews() }
+            }
+            AppWindowSheet(app.name, windows, activeWindowId, allowControl,
+                preview = { win -> previews[win] ?: watchedPins.firstOrNull {
+                    it.windowId?.toInt() == win.windowId && it.bundleID.equals(app.bundleId, true)
+                }?.let { thumbs[it.id]?.imageBase64 } },
+                tracked = watchedPins.filter { it.isWatching || it.isListening }.mapNotNull { it.windowId?.toInt() }.toSet(),
+                onDismiss = { showWindows = false }, onSelect = viewModel::switchAppWindow,
+                onClose = viewModel::requestWindowClose)
         }
 
         // 只有直接触摸模式需要切换单指行为；触控板和只读仍可锁定/还原缩放。
@@ -1120,6 +1324,7 @@ fun RemoteWorkspaceView(
             onKeyTap = { code -> viewModel.sendKeyTap(code, null, false) },
             onKeyCombo = { code, mods -> viewModel.sendKeyTap(code, mods, false) },
             onQuickCommand = { cmd -> viewModel.sendQuickCommand(cmd) },
+            onCommitText = { text -> viewModel.commitImeText(text) },
             onPasteClipboard = { viewModel.pushClipboardTextToHost() },
             onDismissKeyboard = {
                 imeRequested = false
@@ -1154,6 +1359,10 @@ fun RemoteWorkspaceView(
             onRightClick = viewModel::triggerOrArmRightClick,
             streamQualityPreset = streamQualityPreset,
             highRefreshEnabled = highRefreshEnabled,
+            highFpsAllowed = viewModel.isHighFpsAllowed(),
+            highFpsLimitedFree = viewModel.isHighFpsLimitedFree(),
+            deviceMaxRefreshRate = viewModel.deviceMaxRefreshRate,
+            keepAwakeActive = keepAwakeActive,
             videoTelemetry = sheetTelemetry,
             hostStats = sheetHostStats,
             linkBadge = sheetLinkBadge,
@@ -1190,7 +1399,19 @@ fun RemoteWorkspaceView(
                 }
             },
             onToggleHighRefresh = { enabled ->
-                viewModel.setHighRefreshEnabled(enabled)
+                if (enabled && !viewModel.isHighFpsAllowed()) {
+                    showControlSheet = false
+                    showPaywallFromRemote = true
+                } else {
+                    viewModel.setHighRefreshEnabled(enabled)
+                }
+            },
+            onToggleKeepAwake = {
+                viewModel.toggleHostKeepAwake(!keepAwakeActive)
+            },
+            onOpenPaywall = {
+                showControlSheet = false
+                showPaywallFromRemote = true
             },
             onSelectFitMode = { targetMode ->
                 if (videoFitMode != targetMode) {
@@ -1231,6 +1452,14 @@ fun RemoteWorkspaceView(
                 showControlSheet = false
                 showDiagSheet = true
             },
+            onOpenRemoteTerminal = {
+                showControlSheet = false
+                showRemoteTerminal = true
+            },
+            onOpenRemoteFiles = {
+                showControlSheet = false
+                showRemoteFiles = true
+            },
             onDisconnect = {
                 showControlSheet = false
                 onDisconnect()
@@ -1260,34 +1489,164 @@ fun RemoteWorkspaceView(
             onDismiss = { showDiagSheet = false }
         )
     }
+
+    if (showUnlockPasswordDialog) {
+        UnlockHostPasswordDialog(
+            hostName = viewModel.hostName.value,
+            biometricAvailable = biometricUnlockAvailable,
+            hasSavedCredential = hasSavedUnlockCredential,
+            isUnlocking = hostUnlocking,
+            feedback = hostUnlockFeedback,
+            onDismiss = { showUnlockPasswordDialog = false },
+            onSubmit = { pwd, save ->
+                showUnlockPasswordDialog = false
+                viewModel.unlockHostWithPassword(pwd, saveForBiometric = save)
+            },
+            onWakeOnly = {
+                showUnlockPasswordDialog = false
+                viewModel.wakeHostDisplay()
+            },
+            onClearSaved = { viewModel.clearSavedUnlockCredential() }
+        )
+    }
+
+    if (showRemoteTerminal) {
+        ModalBottomSheet(
+            onDismissRequest = { showRemoteTerminal = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.canvas,
+            contentColor = colors.ink,
+            dragHandle = null
+        ) {
+            RemoteTerminalSheetContent(
+                viewModel = viewModel,
+                onClose = { showRemoteTerminal = false }
+            )
+        }
+    }
+
+    if (showRemoteFiles) {
+        ModalBottomSheet(
+            onDismissRequest = { showRemoteFiles = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.canvas,
+            contentColor = colors.ink,
+            dragHandle = null
+        ) {
+            RemoteFileManagerSheetContent(
+                viewModel = viewModel,
+                onClose = { showRemoteFiles = false }
+            )
+        }
+    }
+
+    if (showPaywallFromRemote) {
+        ModalBottomSheet(
+            onDismissRequest = { showPaywallFromRemote = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.canvas,
+            contentColor = colors.ink,
+            dragHandle = null
+        ) {
+            ProUpgradePaywallSheet(
+                viewModel = viewModel,
+                onDismiss = { showPaywallFromRemote = false }
+            )
+        }
+    }
 }
 
 @Composable
-private fun RemoteSessionHeader(title: String, host: String, onBack: () -> Unit,
-                                windows: List<AppWindowBrief>, active: Int, allowControl: Boolean, onWindows: () -> Unit) {
+private fun RemoteSessionHeader(
+    title: String,
+    subtitle: String,
+    isOnlineLive: Boolean,
+    onBack: () -> Unit,
+    windows: List<AppWindowBrief>,
+    active: Int,
+    allowControl: Boolean,
+    onToggleChrome: () -> Unit,
+    onWindows: () -> Unit
+) {
     val colors = LocalDingPinColors.current
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 8.dp),
+        Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("ws.overlay_back"), tint = colors.ink)
+        Surface(
+            onClick = onBack,
+            color = Color.White.copy(alpha = 0.09f),
+            shape = CircleShape,
+            border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.14f)),
+            modifier = Modifier.size(32.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("ws.overlay_back"), tint = Color.White, modifier = Modifier.size(16.dp))
+            }
         }
-        Column(Modifier.weight(1f)) {
-            Text(title, color = colors.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (host.isNotBlank()) Text(host, color = colors.muted, fontSize = 11.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                title,
+                color = Color.White,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(if (isOnlineLive) colors.stateOk else colors.stateCaution)
+                    )
+                    Text(
+                        subtitle,
+                        color = Color(0xFFB5B4C2),
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
         val index = windows.indexOfFirst { it.windowId == active }
         if (index >= 0 && (windows.size > 1 || allowControl)) {
-            TextButton(onClick = onWindows) {
-                Text("${index + 1}/${windows.size}  ▾", color = colors.ink)
+            Surface(
+                onClick = onWindows,
+                color = Color.White.copy(alpha = 0.10f),
+                shape = CircleShape,
+                border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.14f))
+            ) {
+                Text(
+                    "${index + 1}/${windows.size} ▾",
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
             }
-        } else {
-            Box(Modifier.size(6.dp).clip(CircleShape).background(colors.emerald))
-            Text(tr("common.connected"), color = colors.muted, fontSize = 11.sp)
+        }
+        Surface(
+            onClick = onToggleChrome,
+            color = Color.White.copy(alpha = 0.08f),
+            shape = CircleShape,
+            border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.12f)),
+            modifier = Modifier.size(30.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Fullscreen, contentDescription = "隐藏工具栏", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(15.dp))
+            }
         }
     }
 }
@@ -1344,99 +1703,188 @@ private fun AppWindowSheet(
 }
 
 @Composable
-private fun FullDesktopFloatingToolbar(
+private fun ImmersiveFloatingHud(
+    expanded: Boolean,
+    isLandscape: Boolean,
+    isFullDesktop: Boolean,
+    touchMode: TouchMode,
+    videoFitMode: VideoFitMode,
     zoom: Float,
+    hasMultipleWindows: Boolean,
+    onExpand: () -> Unit,
+    onCollapse: () -> Unit,
     onBack: () -> Unit,
+    onToggleTouchMode: () -> Unit,
+    onToggleFitFill: () -> Unit,
     onToggleFocusZoom: () -> Unit,
+    onShowWindows: () -> Unit,
     onToggleKeyboard: () -> Unit,
+    onRotate: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalDingPinColors.current
-    Surface(
-        color = colors.surface.copy(alpha = 0.90f),
-        shape = RoundedCornerShape(999.dp),
-        border = BorderStroke(0.75.dp, colors.borderStrong),
-        shadowElevation = 8.dp,
-        modifier = modifier
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("ws.overlay_back"), tint = colors.ink, modifier = Modifier.size(18.dp))
-            }
-            Surface(
-                onClick = onToggleFocusZoom,
-                color = if (zoom > 1.03f) colors.azureSoft else Color.Transparent,
-                shape = RoundedCornerShape(999.dp)
+    EdgeMagneticQuickIslandShell(
+        expanded = expanded,
+        onExpand = onExpand,
+        modifier = modifier,
+        collapsedContent = {
+            FlightDeckLiveDot(color = colors.stateOk, active = true, size = 6.dp)
+            Icon(
+                Icons.Rounded.Tune,
+                tr("ws.toolbar_expand"),
+                tint = Color.White.copy(alpha = 0.92f),
+                modifier = Modifier.size(14.dp)
+            )
+        },
+        expandedContent = {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = tr(if (zoom > 1.03f) "ws.overview_short" else "ws.focus_short"),
-                    color = if (zoom > 1.03f) colors.azure else colors.ink,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                )
-            }
-            IconButton(onClick = onToggleKeyboard, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Rounded.Keyboard, tr("remote.pod.keyboard"), tint = colors.ink, modifier = Modifier.size(18.dp))
-            }
-            IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Rounded.MoreHoriz, tr("common.more"), tint = colors.ink, modifier = Modifier.size(18.dp))
+                IconButton(onClick = onBack, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("ws.overlay_back"), tint = Color.White, modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = onToggleTouchMode, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        if (touchMode == TouchMode.DIRECT_TOUCH) Icons.Rounded.TouchApp else Icons.Rounded.Mouse,
+                        tr(if (touchMode == TouchMode.DIRECT_TOUCH) "remote.pod.touch_direct" else "remote.pod.touch_trackpad"),
+                        tint = if (touchMode == TouchMode.TRACKPAD) colors.selectedViolet else Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                IconButton(onClick = onToggleFitFill, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        if (videoFitMode == VideoFitMode.FILL) Icons.Rounded.AspectRatio else Icons.Rounded.Fullscreen,
+                        tr("ws.fit_picker"),
+                        tint = if (videoFitMode == VideoFitMode.FILL) colors.selectedViolet else Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                if (isFullDesktop) {
+                    Surface(
+                        onClick = onToggleFocusZoom,
+                        color = if (zoom > 1.03f) colors.selectedViolet.copy(alpha = 0.25f) else Color.Transparent,
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = tr(if (zoom > 1.03f) "ws.overview_short" else "ws.focus_short"),
+                            color = if (zoom > 1.03f) colors.selectedViolet else Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
+                        )
+                    }
+                } else if (hasMultipleWindows) {
+                    IconButton(onClick = onShowWindows, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.DesktopWindows, tr("workspace.windows"), tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+                }
+                IconButton(onClick = onToggleKeyboard, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.Keyboard, tr("remote.pod.keyboard"), tint = Color.White, modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = onRotate, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.Rounded.ScreenRotation,
+                        tr(if (isLandscape) "ws.overlay_rotate_portrait" else "ws.overlay_rotate_landscape"),
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.MoreHoriz, tr("common.more"), tint = Color.White, modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = onCollapse, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, tr("ws.toolbar_collapse"), tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
+                }
             }
         }
-    }
+    )
 }
 
 @Composable
 private fun RemoteFrameDock(
     touchMode: TouchMode,
+    supportsMobileFit: Boolean,
+    isMobileFitActive: Boolean,
+    videoFitMode: VideoFitMode,
     isLandscape: Boolean,
     onTouch: () -> Unit,
     onKeyboard: () -> Unit,
+    onToggleMobileFitOrZoom: () -> Unit,
     onRotate: () -> Unit,
     onSettings: () -> Unit
 ) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    Surface(
+        color = Color(0xEB1E1E24),
+        shape = CircleShape,
+        border = BorderStroke(0.6.dp, Color(0xFF3A3A44)),
+        shadowElevation = 14.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
     ) {
-        RemoteFrameTool(
-            if (touchMode == TouchMode.DIRECT_TOUCH) Icons.Rounded.TouchApp else Icons.Rounded.Mouse,
-            tr(if (touchMode == TouchMode.DIRECT_TOUCH) "remote.pod.touch_direct" else "remote.pod.touch_trackpad"),
-            touchMode == TouchMode.TRACKPAD, Modifier.weight(1f), onTouch
-        )
-        RemoteFrameTool(Icons.Rounded.Keyboard, tr("remote.pod.keyboard"), false, Modifier.weight(1f), onKeyboard)
-        RemoteFrameTool(
-            Icons.Rounded.ScreenRotation,
-            tr(if (isLandscape) "ws.overlay_rotate_portrait" else "ws.overlay_rotate_landscape"),
-            false, Modifier.weight(1f), onRotate
-        )
-        RemoteFrameTool(Icons.Rounded.MoreHoriz, tr("common.more"), false, Modifier.weight(1f), onSettings)
+        Row(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            RemoteFrameTool(
+                if (touchMode == TouchMode.DIRECT_TOUCH) Icons.Rounded.TouchApp else Icons.Rounded.Mouse,
+                tr(if (touchMode == TouchMode.DIRECT_TOUCH) "remote.pod.touch_direct" else "remote.pod.touch_trackpad"),
+                touchMode == TouchMode.TRACKPAD, Modifier.weight(1f), onTouch
+            )
+            RemoteFrameTool(Icons.Rounded.Keyboard, tr("remote.pod.keyboard"), false, Modifier.weight(1f), onKeyboard)
+            if (supportsMobileFit) {
+                RemoteFrameTool(
+                    if (isMobileFitActive) Icons.Rounded.Smartphone else Icons.Rounded.DesktopWindows,
+                    if (isMobileFitActive) "手机适配" else "电脑布局",
+                    isMobileFitActive, Modifier.weight(1f), onToggleMobileFitOrZoom
+                )
+            } else {
+                RemoteFrameTool(
+                    if (videoFitMode == VideoFitMode.FILL) Icons.Rounded.AspectRatio else Icons.Rounded.Fullscreen,
+                    tr(if (videoFitMode == VideoFitMode.FILL) "fill.short" else "fit.short"),
+                    videoFitMode == VideoFitMode.FILL, Modifier.weight(1f), onToggleMobileFitOrZoom
+                )
+            }
+            RemoteFrameTool(
+                Icons.Rounded.ScreenRotation,
+                tr(if (isLandscape) "ws.overlay_rotate_portrait" else "ws.overlay_rotate_landscape"),
+                false, Modifier.weight(1f), onRotate
+            )
+            RemoteFrameTool(Icons.Rounded.MoreHoriz, tr("common.more"), false, Modifier.weight(1f), onSettings)
+        }
     }
 }
 
 @Composable
 private fun RemoteFrameTool(icon: ImageVector, label: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val colors = LocalDingPinColors.current
-    val ink = if (active) colors.azure else colors.ink
+    val ink = if (active) Color.White else Color(0xFFC4C3D0)
     Surface(
         onClick = onClick,
-        color = if (active) colors.azureSoft else Color.Transparent,
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier.heightIn(min = 52.dp)
+        color = if (active) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+        shape = CircleShape,
+        modifier = modifier.height(44.dp)
     ) {
         Column(
-            Modifier.padding(vertical = 5.dp, horizontal = 3.dp),
+            Modifier.padding(vertical = 3.dp, horizontal = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
         ) {
-            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(20.dp))
-            Text(label, color = ink, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+            Text(
+                label,
+                color = ink,
+                fontSize = 9.5.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1447,6 +1895,10 @@ private fun SessionControlSheet(
     onRightClick: () -> Unit,
     streamQualityPreset: StreamQualityPreset,
     highRefreshEnabled: Boolean,
+    highFpsAllowed: Boolean,
+    highFpsLimitedFree: Boolean,
+    deviceMaxRefreshRate: Int,
+    keepAwakeActive: Boolean,
     videoTelemetry: VideoTelemetry,
     hostStats: HostVideoStats?,
     linkBadge: String,
@@ -1475,6 +1927,8 @@ private fun SessionControlSheet(
     onToggleAutoIme: () -> Unit,
     onSelectQuality: (StreamQualityPreset) -> Unit,
     onToggleHighRefresh: (Boolean) -> Unit,
+    onToggleKeepAwake: () -> Unit,
+    onOpenPaywall: () -> Unit,
     onSelectFitMode: (VideoFitMode) -> Unit,
     onSelectDisplayMode: (String) -> Unit,
     onSelectSnugDensity: (SnugDensityPreset) -> Unit,
@@ -1487,6 +1941,8 @@ private fun SessionControlSheet(
     onRefreshKeyframe: () -> Unit,
     onOpenGestureGuide: () -> Unit,
     onOpenLinkDiagnostics: () -> Unit,
+    onOpenRemoteTerminal: () -> Unit,
+    onOpenRemoteFiles: () -> Unit,
     onDisconnect: () -> Unit
 ) {
     val colors = LocalDingPinColors.current
@@ -1534,22 +1990,22 @@ private fun SessionControlSheet(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top 4 high-frequency quick tiles (aligned with iOS; Restore Windows stays outside)
+            // Top 4 high-frequency quick tiles (including Host Keep-Awake & Terminal)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                SheetQuickTile(Icons.Rounded.Terminal, tr("mobile.remote.terminal"), modifier = Modifier.weight(1f)) {
+                    onOpenRemoteTerminal()
+                }
+                SheetQuickTile(Icons.Rounded.Bolt, if (keepAwakeActive) "防休眠开" else "防休眠", active = keepAwakeActive, modifier = Modifier.weight(1f)) {
+                    onToggleKeepAwake()
+                }
                 SheetQuickTile(Icons.Rounded.Lock, tr("ws.quick_privacy"), active = privacyCurtainEnabled, modifier = Modifier.weight(1f)) {
                     onTogglePrivacyCurtain(!privacyCurtainEnabled, privacyLockOnExit)
                 }
-                SheetQuickTile(Icons.Rounded.UploadFile, tr("ws.action_send_file"), modifier = Modifier.weight(1f)) {
-                    onPickFile()
-                }
                 SheetQuickTile(Icons.Rounded.ContentPaste, tr("ws.quick_clipboard"), modifier = Modifier.weight(1f)) {
                     onPushClipboard()
-                }
-                if (!isFullDesktop && canRestore) SheetQuickTile(Icons.Rounded.AspectRatio, tr("ws.quick_restore"), modifier = Modifier.weight(1f)) {
-                    onRestoreAllHostWindows()
                 }
             }
             if (privacyCurtainEnabled) {
@@ -1565,22 +2021,23 @@ private fun SessionControlSheet(
                 }
             }
 
-            // Quality 3-tier capsule bar (7-tier & high refresh live in single-level More)
+            // Quality 3-tier capsule bar + Prominent High-FPS (Limited-Free / Pro) row
+            val metal = if (colors.isDark) BrushedReelTokens.dark else BrushedReelTokens.light
             Surface(
                 color = colors.elevated,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, colors.border),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.6.dp, colors.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(tr("ws.quality_header"), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.ink)
+                    Text(tr("ws.quality_header"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.ink)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(colors.recessed)
                             .padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -1589,9 +2046,9 @@ private fun SessionControlSheet(
                             val selected = streamQualityPreset.compactTier == preset
                             Surface(
                                 onClick = { onSelectQuality(preset) },
-                                color = if (selected) colors.azureSoft else Color.Transparent,
-                                shape = RoundedCornerShape(6.dp),
-                                border = if (selected) BorderStroke(0.5.dp, colors.borderStrong) else null,
+                                color = if (selected) colors.surface else Color.Transparent,
+                                shape = RoundedCornerShape(8.dp),
+                                border = if (selected) BorderStroke(0.6.dp, colors.borderStrong) else null,
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
@@ -1599,7 +2056,7 @@ private fun SessionControlSheet(
                                         text = preset.compactLabel,
                                         fontSize = 12.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) colors.azure else colors.muted,
+                                        color = if (selected) colors.ink else colors.muted,
                                         maxLines = 1
                                     )
                                 }
@@ -1607,6 +2064,103 @@ private fun SessionControlSheet(
                         }
                     }
                     Text(streamQualityPreset.detailLabel, fontSize = 11.sp, color = colors.muted)
+
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.border)
+
+                    // First-class High-FPS (60 / 90 / 120 FPS) toggle with Limited-Free / Pro badge
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (!highFpsAllowed) onOpenPaywall()
+                                else if (deviceMaxRefreshRate > 60) onToggleHighRefresh(!highRefreshEnabled)
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (deviceMaxRefreshRate > 60) "高帧率高刷（60/${deviceMaxRefreshRate} FPS）" else "高帧率流畅（60 FPS）",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.ink
+                                )
+                                val badgeBg = when {
+                                    highFpsLimitedFree -> metal.chipSage
+                                    highFpsAllowed -> metal.chipMist
+                                    else -> metal.chipButter
+                                }
+                                val badgeFg = when {
+                                    highFpsLimitedFree -> metal.chipSageInk
+                                    highFpsAllowed -> metal.chipMistInk
+                                    else -> metal.chipButterInk
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(badgeBg)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = when {
+                                            highFpsLimitedFree -> "限免"
+                                            highFpsAllowed -> "PRO"
+                                            else -> "PRO 专享"
+                                        },
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = badgeFg
+                                    )
+                                }
+                            }
+                            Text(
+                                text = when {
+                                    !highFpsAllowed -> "免费版当前限制 30 FPS，升级 Pro 解锁 60/${deviceMaxRefreshRate} FPS 高帧率"
+                                    highFpsLimitedFree && deviceMaxRefreshRate > 60 -> "限时免费开放，开启后局域网/极速直连可达 ${deviceMaxRefreshRate} FPS（后续转 Pro）"
+                                    highFpsLimitedFree -> "限时免费开放，已自动解锁 60 FPS（当前屏幕 60Hz，后续转 Pro）"
+                                    deviceMaxRefreshRate > 60 -> "局域网与极速直连下可提升至 ${deviceMaxRefreshRate} FPS"
+                                    else -> "已解锁 60 FPS 高帧率流畅传输"
+                                },
+                                fontSize = 11.sp,
+                                color = colors.muted,
+                                lineHeight = 15.sp
+                            )
+                        }
+                        if (!highFpsAllowed) {
+                            Surface(
+                                onClick = onOpenPaywall,
+                                color = colors.ctaStart,
+                                shape = CircleShape
+                            ) {
+                                Text(
+                                    text = "解锁",
+                                    color = colors.ctaInk,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        } else if (deviceMaxRefreshRate > 60) {
+                            Switch(
+                                checked = highRefreshEnabled,
+                                onCheckedChange = { onToggleHighRefresh(it) }
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(metal.chipSage)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("已生效", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = metal.chipSageInk)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1860,6 +2414,11 @@ private fun SessionControlSheet(
 
                         HorizontalDivider(thickness = 0.5.dp, color = colors.border)
 
+                        SheetActionRow(Icons.Rounded.UploadFile, tr("ws.action_send_file"), onPickFile)
+                        if (!isFullDesktop && canRestore) {
+                            SheetActionRow(Icons.Rounded.AspectRatio, tr("ws.quick_restore"), onRestoreAllHostWindows)
+                        }
+                        SheetActionRow(Icons.Rounded.UploadFile, tr("mobile.remote.files"), onOpenRemoteFiles)
                         SheetActionRow(Icons.Rounded.AdsClick, tr("remote.longpress_rightclick")) {
                             onRightClick()
                             onDismiss()
@@ -1890,23 +2449,16 @@ private fun SessionControlSheet(
                 }
             }
 
-            Surface(
-                onClick = onDisconnect,
-                color = colors.vermilionSoft,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, colors.vermilion.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, tint = colors.vermilion, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(7.dp))
-                    Text(tr("lobby.back_to_devices"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.vermilion)
-                }
-            }
+            HoldToConfirmFillButton(
+                text = tr("lobby.back_to_devices"),
+                holdingHint = "继续按住断开远控…",
+                nudgeText = "请长按确认断开连接",
+                doneText = "已断开",
+                holdDurationMs = 850L,
+                accentColor = colors.stateAlert,
+                height = 46.dp,
+                onConfirmed = onDisconnect
+            )
         }
     }
 }
@@ -2011,6 +2563,7 @@ private fun RemoteVideoCanvas(
     onViewportDpSizeChanged: (Float, Float) -> Unit = { _, _ -> },
     snapLabel: String? = null,
     onEdgeSplitSwipe: (Boolean) -> Unit = {},
+    onOpenRemoteTerminal: () -> Unit = {},
     cornerRadiusDp: Float = 0f
 ) {
     val colors = LocalDingPinColors.current
@@ -2022,7 +2575,7 @@ private fun RemoteVideoCanvas(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (isFullDesktop) Color.Black else colors.canvas)
+            .background(Color.Black)
             .clipToBounds()
     ) {
         val containerW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -2708,18 +3261,72 @@ private fun RemoteVideoCanvas(
         }
 
         val videoStage by viewModel.videoStage.collectAsState()
+        val captureReason by viewModel.captureErrorReason.collectAsState()
+        val lockedState by viewModel.hostScreenLocked.collectAsState()
+        val asleepState by viewModel.hostDisplayAsleep.collectAsState()
+        val unlockingState by viewModel.hostUnlocking.collectAsState()
+        val unlockFeedbackState by viewModel.hostUnlockFeedback.collectAsState()
+        val savedCredState by viewModel.hasSavedUnlockCredential.collectAsState()
+        val biometricAvail = remember { viewModel.isBiometricUnlockAvailable() }
+        val localCtx = LocalContext.current
+        var showInlineUnlockDialog by remember { mutableStateOf(false) }
         if (videoStage != "ws.video_ready") {
-            // Keep the decoder surface attached underneath the opaque loading state.
-            Surface(color = colors.surface.copy(alpha = 1f), modifier = Modifier.matchParentSize()) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    if (!videoStage.isRemoteStartupError) CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                    Text(tr(videoStage), style = MaterialTheme.typography.bodySmall, color = colors.ink,
-                        modifier = Modifier.padding(12.dp))
-                    if (videoStage.isRemoteStartupError) {
-                        TextButton(onClick = viewModel::retryRemoteWindow) { Text(tr("ws.retry_window")) }
-                    }
-                }
-            }
+            // Keep the decoder surface attached underneath the dark Flight Deck stage (no white flash in Light Mode!).
+            RemoteDarkStageStatusCard(
+                title = "",
+                videoStage = videoStage,
+                captureErrorReason = captureReason,
+                hostScreenLocked = lockedState,
+                hostDisplayAsleep = asleepState,
+                hostUnlocking = unlockingState,
+                hostUnlockFeedback = unlockFeedbackState,
+                hasSavedUnlockCredential = savedCredState && biometricAvail,
+                onBiometricUnlock = {
+                    BiometricHostVault.authenticateAndLoadPassword(
+                        context = localCtx,
+                        hostKey = viewModel.currentHostVaultKey(),
+                        hostLabel = viewModel.hostName.value,
+                        onSuccess = { pwd -> viewModel.unlockHostWithPassword(pwd, saveForBiometric = false) },
+                        onError = { err ->
+                            if (err == "canceled") {
+                                showInlineUnlockDialog = true
+                            } else {
+                                viewModel.showToast(err)
+                            }
+                        }
+                    )
+                },
+                onRequestPasswordUnlock = {
+                    viewModel.clearHostUnlockFeedback()
+                    showInlineUnlockDialog = true
+                },
+                onWakeDisplay = {
+                    viewModel.wakeHostDisplay()
+                    viewModel.retryRemoteWindow()
+                },
+                onOpenTerminal = onOpenRemoteTerminal,
+                onRetry = viewModel::retryRemoteWindow,
+                modifier = Modifier.matchParentSize()
+            )
+        }
+        if (showInlineUnlockDialog) {
+            UnlockHostPasswordDialog(
+                hostName = viewModel.hostName.value,
+                biometricAvailable = biometricAvail,
+                hasSavedCredential = savedCredState,
+                isUnlocking = unlockingState,
+                feedback = unlockFeedbackState,
+                onDismiss = { showInlineUnlockDialog = false },
+                onSubmit = { pwd, save ->
+                    showInlineUnlockDialog = false
+                    viewModel.unlockHostWithPassword(pwd, saveForBiometric = save)
+                },
+                onWakeOnly = {
+                    showInlineUnlockDialog = false
+                    viewModel.wakeHostDisplay()
+                },
+                onClearSaved = { viewModel.clearSavedUnlockCredential() }
+            )
         }
 
         val badgeText = gestureVisual.persistentBadge ?: transientToast
@@ -3668,10 +4275,32 @@ private class DirectRemoteImeEditText(context: Context) : EditText(context) {
     fun resetToSentinel() {
         internalMutation = true
         try {
-            setText(IME_SENTINEL)
-            setSelection(IME_SENTINEL.length)
+            val editable = text
+            if (editable != null) {
+                // In-place replace avoids TextView.setText() -> InputMethodManager.restartInput(),
+                // keeping continuous OS/third-party voice dictation alive (OpenUU v0.13.0 99d4a9c7).
+                editable.replace(0, editable.length, IME_SENTINEL)
+                setSelection(editable.length)
+            } else {
+                setText(IME_SENTINEL)
+                setSelection(IME_SENTINEL.length)
+            }
         } finally {
             internalMutation = false
+        }
+    }
+
+    fun flushPendingTextIfIdle() {
+        val s = text ?: return
+        val compStart = BaseInputConnection.getComposingSpanStart(s)
+        val compEnd = BaseInputConnection.getComposingSpanEnd(s)
+        if (compStart >= 0 && compEnd > compStart) return
+        val raw = s.toString()
+        val committed = raw.replace("\u200B", "")
+        if (committed.isNotEmpty()) {
+            resetToSentinel()
+            onComposingCallback?.invoke("")
+            onCommitCallback?.invoke(committed)
         }
     }
 
@@ -3712,6 +4341,38 @@ private class DirectRemoteImeEditText(context: Context) : EditText(context) {
                 val cs = BaseInputConnection.getComposingSpanStart(s)
                 val ce = BaseInputConnection.getComposingSpanEnd(s)
                 return cs >= 0 && ce > cs
+            }
+
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                val raw = text?.toString()?.replace("\u200B", "").orEmpty()
+                if (raw.isNotEmpty()) {
+                    // Commit directly so voice IMEs that stream chunks via commitText work seamlessly
+                    // without restarting the active voice session.
+                    finishComposingText()
+                    resetToSentinel()
+                    onComposingCallback?.invoke("")
+                    onCommitCallback?.invoke(raw)
+                    return true
+                }
+                return super.commitText(text, newCursorPosition)
+            }
+
+            override fun finishComposingText(): Boolean {
+                val res = super.finishComposingText()
+                flushPendingTextIfIdle()
+                return res
+            }
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                if (!isComposingNow() && beforeLength > 0) {
+                    val count = beforeLength.coerceIn(1, 16)
+                    resetToSentinel()
+                    for (i in 0 until count) {
+                        onBackspaceCallback?.invoke(i > 0 || count > 1)
+                    }
+                    return true
+                }
+                return super.deleteSurroundingText(beforeLength, afterLength)
             }
 
             override fun sendKeyEvent(event: KeyEvent): Boolean {
@@ -3925,13 +4586,22 @@ private fun RemoteConnectingBackdrop(
     thumbnailBase64: String?,
     onBack: () -> Unit,
     error: String?,
+    captureErrorReason: String? = null,
+    hostScreenLocked: Boolean = false,
+    hostDisplayAsleep: Boolean = false,
+    hostUnlocking: Boolean = false,
+    hostUnlockFeedback: String? = null,
+    hasSavedUnlockCredential: Boolean = false,
+    onBiometricUnlock: () -> Unit = {},
+    onRequestPasswordUnlock: () -> Unit = {},
+    onWakeDisplay: () -> Unit = {},
+    onOpenTerminal: () -> Unit = {},
     onRetry: () -> Unit
 ) {
-    val colors = LocalDingPinColors.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.canvas)
+            .background(Color(0xFF141418))
     ) {
         if (!thumbnailBase64.isNullOrBlank()) {
             val bmp = remember(thumbnailBase64) {
@@ -3945,68 +4615,285 @@ private fun RemoteConnectingBackdrop(
                     bitmap = bmp,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    alpha = 0.16f,
+                    alpha = 0.14f,
                     modifier = Modifier.fillMaxSize()
                 )
             }
         }
 
+        RemoteDarkStageStatusCard(
+            title = title,
+            videoStage = error ?: "ws.connecting_window",
+            captureErrorReason = captureErrorReason,
+            hostScreenLocked = hostScreenLocked,
+            hostDisplayAsleep = hostDisplayAsleep,
+            hostUnlocking = hostUnlocking,
+            hostUnlockFeedback = hostUnlockFeedback,
+            hasSavedUnlockCredential = hasSavedUnlockCredential,
+            onBiometricUnlock = onBiometricUnlock,
+            onRequestPasswordUnlock = onRequestPasswordUnlock,
+            onWakeDisplay = onWakeDisplay,
+            onOpenTerminal = onOpenTerminal,
+            onRetry = onRetry,
+            modifier = Modifier.fillMaxSize()
+        )
+
         Surface(
             onClick = onBack,
             shape = CircleShape,
-            color = colors.surface,
-            border = BorderStroke(0.75.dp, colors.border),
+            color = Color(0xCC24242C),
+            border = BorderStroke(0.7.dp, Color(0xFF3A3A44)),
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
                 .displayCutoutPadding()
                 .padding(12.dp)
-                .size(48.dp)
+                .size(40.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = tr("btn.back"),
-                    tint = colors.ink,
-                    modifier = Modifier.size(20.dp)
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
+    }
+}
 
+@Composable
+private fun RemoteDarkStageStatusCard(
+    title: String,
+    videoStage: String,
+    captureErrorReason: String?,
+    hostScreenLocked: Boolean,
+    hostDisplayAsleep: Boolean,
+    hostUnlocking: Boolean = false,
+    hostUnlockFeedback: String? = null,
+    hasSavedUnlockCredential: Boolean = false,
+    onBiometricUnlock: () -> Unit = {},
+    onRequestPasswordUnlock: () -> Unit = {},
+    onWakeDisplay: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isLocked = captureErrorReason == "screen_locked" || (videoStage.isRemoteStartupError && hostScreenLocked)
+    val isAsleep = !isLocked && (captureErrorReason == "display_asleep" || (videoStage.isRemoteStartupError && hostDisplayAsleep))
+    val isSystemSleep = captureErrorReason == "system_sleep"
+    val isWaking = captureErrorReason == "waking_display"
+    val isError = videoStage.isRemoteStartupError || isLocked || isAsleep || isSystemSleep
+
+    Box(
+        modifier = modifier.background(Color(0xFF141418)),
+        contentAlignment = Alignment.Center
+    ) {
         Surface(
-            color = colors.surface,
+            color = Color(0xFF1F1F26),
             shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(0.75.dp, colors.border),
+            border = BorderStroke(0.7.dp, Color(0xFF34343E)),
             modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 32.dp)
+                .padding(horizontal = 24.dp)
+                .widthIn(max = 356.dp)
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
+                modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (error == null) CircularProgressIndicator(
-                    modifier = Modifier.size(26.dp),
-                    strokeWidth = 2.4.dp,
-                    color = colors.ink
-                )
-                if (title.isNotBlank()) {
-                    Text(
-                        text = title,
-                        color = colors.ink,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                when {
+                    isLocked && hostUnlocking -> CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.4.dp, color = Color(0xFF3AD16F))
+                    isLocked -> Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color(0xFFF6B94C), modifier = Modifier.size(28.dp))
+                    isAsleep || isSystemSleep -> Icon(Icons.Rounded.Bolt, contentDescription = null, tint = Color(0xFF8E7CF8), modifier = Modifier.size(28.dp))
+                    !isError -> CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.2.dp, color = Color.White)
+                    else -> Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color(0xFFE5383B), modifier = Modifier.size(26.dp))
+                }
+
+                val heading = when {
+                    isLocked && hostUnlocking -> "正在解锁电脑…"
+                    isLocked -> "电脑已锁屏"
+                    isSystemSleep -> "电脑已进入休眠"
+                    isAsleep -> "电脑屏幕已熄灭"
+                    isWaking -> "正在唤醒电脑屏幕…"
+                    title.isNotBlank() -> title
+                    else -> tr(videoStage)
                 }
                 Text(
-                    text = tr(error ?: "ws.connecting_window"),
-                    color = colors.muted,
-                    fontSize = 12.sp
+                    text = heading,
+                    color = Color.White,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
-                if (error != null) TextButton(onClick = onRetry) { Text(tr("ws.retry_window")) }
+
+                val detail = when {
+                    isLocked && hostUnlocking -> "正在唤醒显示器并验证电脑解锁，解锁后将自动恢复画面…"
+                    isLocked && hasSavedUnlockCredential -> "可通过手机指纹 / 面容一键解锁电脑，或直接使用远程终端。"
+                    isLocked -> "支持远程输入电脑开机密码解锁（首次解锁可开启手机指纹一键解锁），远程终端亦可直接使用。"
+                    isSystemSleep -> "电脑进入深度休眠后已暂停连接，唤醒电脑后将自动恢复在线。"
+                    isAsleep -> "屏幕当前处于熄屏状态，可点击下方按钮尝试唤醒显示器。"
+                    isWaking -> "正在点亮显示器并准备单窗采集，请稍候…"
+                    title.isNotBlank() -> tr(videoStage)
+                    else -> null
+                }
+                if (!detail.isNullOrBlank()) {
+                    Text(
+                        text = detail,
+                        color = Color(0xFFB5B4C2),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+
+                if (isLocked && !hostUnlockFeedback.isNullOrBlank()) {
+                    Surface(
+                        color = Color(0x28E5383B),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.6.dp, Color(0x66E5383B)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = hostUnlockFeedback,
+                            color = Color(0xFFFFB4B4),
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+
+                if (isLocked) {
+                    // Primary CTA: UU-style Biometric One-Tap Unlock or Password Unlock
+                    Surface(
+                        onClick = {
+                            if (!hostUnlocking) {
+                                if (hasSavedUnlockCredential) onBiometricUnlock() else onRequestPasswordUnlock()
+                            }
+                        },
+                        color = if (hasSavedUnlockCredential) Color(0xFF3AD16F) else Color.White,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .height(42.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.LockOpen,
+                                contentDescription = null,
+                                tint = Color(0xFF0E1113),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    hostUnlocking -> "正在解锁…"
+                                    hasSavedUnlockCredential -> "指纹 / 面容一键解锁"
+                                    else -> "输入密码解锁电脑"
+                                },
+                                color = Color(0xFF0E1113),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (hasSavedUnlockCredential) {
+                            Surface(
+                                onClick = onRequestPasswordUnlock,
+                                color = Color.White.copy(alpha = 0.11f),
+                                shape = CircleShape,
+                                border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.16f)),
+                                modifier = Modifier.weight(1f).height(36.dp)
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("改用密码", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                        Surface(
+                            onClick = onOpenTerminal,
+                            color = Color.White.copy(alpha = 0.11f),
+                            shape = CircleShape,
+                            border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Terminal, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("远程终端", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                        Surface(
+                            onClick = onRetry,
+                            color = Color.White.copy(alpha = 0.11f),
+                            shape = CircleShape,
+                            border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Box(Modifier.padding(horizontal = 13.dp), contentAlignment = Alignment.Center) {
+                                Text("重试", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                    Text(
+                        text = "● 正在监听电脑解锁，解锁后自动恢复…",
+                        color = Color(0xFF3AD16F),
+                        fontSize = 11.sp
+                    )
+                } else if (isAsleep) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            onClick = onWakeDisplay,
+                            color = Color.White,
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f).height(38.dp)
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("唤醒屏幕并打开", color = Color(0xFF111114), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Surface(
+                            onClick = onOpenTerminal,
+                            color = Color.White.copy(alpha = 0.12f),
+                            shape = CircleShape,
+                            border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.18f)),
+                            modifier = Modifier.height(38.dp)
+                        ) {
+                            Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                Text("终端", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                } else if (isError) {
+                    Surface(
+                        onClick = onRetry,
+                        color = Color.White,
+                        shape = CircleShape,
+                        modifier = Modifier.padding(top = 4.dp).height(36.dp)
+                    ) {
+                        Box(Modifier.padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
+                            Text(tr("ws.retry_window"), color = Color(0xFF111114), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
         }
     }

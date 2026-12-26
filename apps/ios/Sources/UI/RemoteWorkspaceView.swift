@@ -28,9 +28,17 @@ public struct RemoteWorkspaceView: View {
     @State private var showWindows = false
     @State private var closeTarget: AppWindowBrief?
     @State private var showSessionMenu: Bool = false
+    @State private var showPaywallFromRemote: Bool = false
+    @State private var portraitChromeHidden: Bool = false
+    @State private var showRemoteTerminalSheet: Bool = false
+    @State private var showUnlockPasswordSheet: Bool = false
+    @State private var showRemoteFilesSheet: Bool = false
     @State private var showDiagSheet: Bool = false
     @State private var showKeyboardDock: Bool = false
     @State private var autoOpenedKeyboard: Bool = false
+    @State private var keyboardFocusSeq: Int = 0
+    @State private var hudExpanded: Bool = true
+    @State private var hudAutoHideTask: Task<Void, Never>? = nil
     @State private var showDebugHUD: Bool = false
     @State private var showAdvancedControls: Bool = false
     @State private var showGestureGuide: Bool = false
@@ -73,53 +81,93 @@ public struct RemoteWorkspaceView: View {
         GeometryReader { outerGeo in
             let isTablet = UIDevice.current.userInterfaceIdiom == .pad || min(outerGeo.size.width, outerGeo.size.height) >= 600
             let isLandscape = outerGeo.size.width > outerGeo.size.height
+            let useImmersiveFullBleed = isFullDesktop || isLandscape
 
             ZStack(alignment: .bottom) {
-                if isFullDesktop {
+                if useImmersiveFullBleed {
+                    // Full-bleed edge-to-edge canvas: zero static borders/paddings in landscape or full-desktop mode.
                     ZStack(alignment: .topTrailing) {
-                        remoteVideoViewport(palette: palette, isTablet: isTablet, isFullDesktop: true)
-                            .ignoresSafeArea()
+                        remoteVideoViewport(palette: palette, isTablet: isTablet, isFullDesktop: isFullDesktop)
+                            .frame(width: outerGeo.size.width, height: outerGeo.size.height)
 
-                        fullDesktopFloatingToolbar(
+                        immersiveFloatingHud(
+                            isLandscape: isLandscape,
+                            isFullDesktop: isFullDesktop,
                             viewportSize: canvasSizePt.width > 0 ? canvasSizePt : outerGeo.size
                         )
-                        .padding(.top, 10)
-                        .padding(.trailing, 10)
+                        .padding(.top, max(8, outerGeo.safeAreaInsets.top + 4))
+                        .padding(.trailing, max(10, outerGeo.safeAreaInsets.trailing + 4))
                     }
                 } else {
+                    // Glass Cockpit portrait single-window frame (#121216 deep cockpit + floating frosted dock).
+                    let topInset = outerGeo.safeAreaInsets.top
+                    let bottomInset = outerGeo.safeAreaInsets.bottom
+                    let headerHeight: CGFloat = portraitChromeHidden ? 0 : 44
+                    let dockHeight: CGFloat = portraitChromeHidden ? 0 : 66
+                    let cornerRadius: CGFloat = isHandheldBezel ? 20 : (portraitChromeHidden ? 0 : 14)
                     ZStack {
-                        // Keep viewport size constant when toggling dock / keyboard strip.
+                        Color(hex: 0x121216).ignoresSafeArea()
+
                         remoteVideoViewport(palette: palette, isTablet: isTablet, isFullDesktop: false)
-                            .clipShape(RoundedRectangle(cornerRadius: isHandheldBezel ? 24 : 0, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                             .overlay {
-                                if isHandheldBezel {
-                                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                        .strokeBorder(palette.border, lineWidth: 1)
+                                if !portraitChromeHidden {
+                                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                        .strokeBorder(Color(hex: 0x2E2E36), lineWidth: 0.65)
                                         .allowsHitTesting(false)
                                 }
                             }
-                            .padding(.top, 54)
-                            .padding(.bottom, 62)
-                            .padding(.horizontal, isHandheldBezel ? 9 : 0)
+                            .padding(.top, topInset + headerHeight)
+                            .padding(.bottom, bottomInset + dockHeight)
+                            .padding(.horizontal, portraitChromeHidden ? 0 : 6)
 
-                        VStack(spacing: 0) {
-                            VStack(spacing: 0) {
-                                remoteSessionHeader(isFullDesktop: false)
-                                if chatPanes != nil && !showKeyboardDock {
-                                    Picker(l10n.t("ws.split_focus"), selection: $viewModel.splitFocus) {
-                                        ForEach(SplitFocusMode.allCases) { Text($0.label).tag($0) }
+                        if portraitChromeHidden {
+                            VStack {
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.2)) { portraitChromeHidden = false }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            FlightDeckLiveDot(color: palette.stateOk, active: true, size: 6)
+                                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 28)
+                                        .background(Color(hex: 0x1C1C22).opacity(0.82), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(Color(hex: 0x3A3A44), lineWidth: 0.6))
                                     }
-                                    .pickerStyle(.segmented)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
+                                    .buttonStyle(.plain)
+                                    .padding(.top, topInset + 8)
+                                    .padding(.trailing, 10)
                                 }
+                                Spacer()
                             }
+                        } else {
+                            VStack(spacing: 0) {
+                                VStack(spacing: 0) {
+                                    remoteSessionHeader(isFullDesktop: false)
+                                        .padding(.top, topInset)
+                                    if chatPanes != nil && !showKeyboardDock {
+                                        Picker(l10n.t("ws.split_focus"), selection: $viewModel.splitFocus) {
+                                            ForEach(SplitFocusMode.allCases) { Text($0.label).tag($0) }
+                                        }
+                                        .pickerStyle(.segmented)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 4)
+                                    }
+                                }
+                                .background(Color(hex: 0x121216))
 
-                            Spacer()
+                                Spacer()
 
-                            if !showKeyboardDock {
-                                remoteFrameDock(isLandscape: isLandscape, isFullDesktop: false)
-                                    .background(palette.canvas)
+                                if !showKeyboardDock {
+                                    remoteFrameDock(isLandscape: isLandscape, isFullDesktop: false)
+                                        .padding(.horizontal, 12)
+                                        .padding(.bottom, bottomInset + 7)
+                                }
                             }
                         }
                     }
@@ -131,6 +179,7 @@ public struct RemoteWorkspaceView: View {
                         imeDraft: $imeDraft,
                         palette: palette,
                         autoFocusInput: autoOpenedKeyboard,
+                        focusRequestSeq: keyboardFocusSeq,
                         showRefocusInput: showKeyboardDock && pan.height != 0,
                         onRefocusInput: { pan = CGSize(width: pan.width, height: 0) },
                         onDismiss: {
@@ -140,10 +189,20 @@ public struct RemoteWorkspaceView: View {
                             }
                         }
                     )
+                    .padding(.bottom, outerGeo.safeAreaInsets.bottom > 0 && keyboardFrame.isNull ? outerGeo.safeAreaInsets.bottom : 0)
                 }
             }
             .onAppear {
                 updateFullDesktopOrientation(isFullDesktop: isFullDesktop)
+                scheduleHudAutoCollapse(active: useImmersiveFullBleed)
+            }
+            .onChange(of: useImmersiveFullBleed) { _, immersive in
+                if immersive {
+                    hudExpanded = true
+                    scheduleHudAutoCollapse(active: true)
+                } else {
+                    hudAutoHideTask?.cancel()
+                }
             }
             .onChange(of: isFullDesktop) { _, _ in
                 updateFullDesktopOrientation(isFullDesktop: isFullDesktop)
@@ -157,6 +216,7 @@ public struct RemoteWorkspaceView: View {
                 updateFullDesktopOrientation(isFullDesktop: isFullDesktop)
             }
         }
+        .ignoresSafeArea()
         .task(id: viewModel.inAppWatchAlert?.alertId) {
             guard viewModel.inAppWatchAlert != nil else { return }
             try? await Task.sleep(for: .milliseconds(4500))
@@ -198,7 +258,7 @@ public struct RemoteWorkspaceView: View {
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
-        .background(palette.canvas.ignoresSafeArea())
+        .background(Color.black.ignoresSafeArea())
         .sheet(isPresented: $showWindows, onDismiss: { closeTarget = nil }) {
             windowList.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
@@ -210,6 +270,38 @@ public struct RemoteWorkspaceView: View {
         }
         .sheet(isPresented: $showGestureGuide) {
             gestureGuideSheet(palette: palette)
+        }
+        .sheet(isPresented: $showRemoteTerminalSheet) {
+            RemoteTerminalView(viewModel: viewModel, onClose: { showRemoteTerminalSheet = false })
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showUnlockPasswordSheet) {
+            UnlockHostPasswordSheet(
+                hostName: viewModel.hostName,
+                biometricAvailable: BiometricHostVault.isBiometricAvailable(),
+                biometricLabel: BiometricHostVault.biometricLabel(),
+                hasSavedCredential: viewModel.hasSavedUnlockCredential,
+                isUnlocking: viewModel.hostUnlocking,
+                feedback: viewModel.hostUnlockFeedback,
+                onSubmit: { pwd, save in
+                    viewModel.unlockHostWithPassword(pwd, saveForBiometric: save)
+                },
+                onWakeOnly: { viewModel.wakeHostDisplay() },
+                onClearSaved: { viewModel.clearSavedUnlockCredential() }
+            )
+        }
+        .sheet(isPresented: $showRemoteFilesSheet) {
+            RemoteFileManagerView(viewModel: viewModel, onClose: { showRemoteFilesSheet = false })
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showPaywallFromRemote) {
+            ProUpgradePaywallSheetView(cloudAccount: viewModel.cloudAccount) {
+                showPaywallFromRemote = false
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showDiagSheet) {
             LinkDiagnosticsSheetView(
@@ -287,99 +379,225 @@ public struct RemoteWorkspaceView: View {
         }
     }
 
-    @ViewBuilder
-    private func fullDesktopFloatingToolbar(viewportSize: CGSize) -> some View {
-        HStack(spacing: 2) {
-            Button {
-                viewModel.exitRemoteToHome()
-            } label: {
-                Image(systemName: "chevron.backward")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                    .frame(width: 34, height: 34)
+    private func scheduleHudAutoCollapse(active: Bool) {
+        hudAutoHideTask?.cancel()
+        guard active else { return }
+        hudAutoHideTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(3200))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.22)) {
+                hudExpanded = false
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(l10n.t("ws.overlay_back"))
-
-            Button {
-                if zoom > 1.03 {
-                    zoom = 1.0
-                    pan = .zero
-                    zoomLocked = false
-                    zoomSingleFingerMode = .scrollPage
-                } else {
-                    let videoSize = viewModel.videoDimensions
-                    let smart = videoSize.width > 0
-                        ? RemoteViewportProjection.fullDesktopSmartZoom(container: viewportSize, video: videoSize)
-                        : 1.8
-                    zoom = smart > 1.05 ? smart : 1.8
-                    pan = .zero
-                }
-            } label: {
-                Text(l10n.t(zoom > 1.03 ? "ws.overview_short" : "ws.focus_short"))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(zoom > 1.03 ? palette.azure : palette.ink)
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
-                    .background(zoom > 1.03 ? palette.azureSoft : Color.clear, in: Capsule())
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                autoOpenedKeyboard = true
-                showKeyboardDock = true
-            } label: {
-                Image(systemName: "keyboard")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(palette.ink)
-                    .frame(width: 34, height: 34)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(l10n.t("remote.pod.keyboard"))
-
-            Button {
-                showSessionMenu = true
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(palette.ink)
-                    .frame(width: 34, height: 34)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(l10n.t("common.more"))
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(palette.surface.opacity(0.92), in: Capsule())
-        .overlay(Capsule().strokeBorder(palette.borderStrong, lineWidth: 0.75))
+    }
+
+    @ViewBuilder
+    private func immersiveFloatingHud(isLandscape: Bool, isFullDesktop: Bool, viewportSize: CGSize) -> some View {
+        let windows = viewModel.switchableWindows
+        if !hudExpanded {
+            Button {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.68)) {
+                    hudExpanded = true
+                }
+                scheduleHudAutoCollapse(active: true)
+            } label: {
+                HStack(spacing: 5) {
+                    FlightDeckLiveDot(color: palette.stateOk, active: true, size: 6)
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(palette.stageBg.opacity(0.76), in: Capsule())
+                .overlay(Capsule().strokeBorder(palette.stageHairline.opacity(0.85), lineWidth: 0.65))
+                .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(l10n.t("ws.toolbar_expand"))
+        } else {
+            HStack(spacing: 2) {
+                Button {
+                    viewModel.exitRemoteToHome()
+                } label: {
+                    Image(systemName: "chevron.backward")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(l10n.t("ws.overlay_back"))
+
+                // 1-tap Touch / Trackpad toggle (previously missing in landscape / full-desktop HUD)
+                Button {
+                    viewModel.toggleTouchMode()
+                    let isTrackpad = viewModel.touchMode == .trackpad
+                    triggerSwipeToast(message: l10n.t(isTrackpad ? "remote.pod.touch_trackpad" : "remote.pod.touch_direct"))
+                    scheduleHudAutoCollapse(active: true)
+                } label: {
+                    Image(systemName: viewModel.touchMode == .trackpad ? "cursorarrow" : "hand.tap")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(viewModel.touchMode == .trackpad ? palette.selectedViolet : .white)
+                        .frame(width: 32, height: 32)
+                        .background(viewModel.touchMode == .trackpad ? palette.selectedViolet.opacity(0.22) : Color.clear, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(l10n.t(viewModel.touchMode == .trackpad ? "remote.pod.touch_trackpad" : "remote.pod.touch_direct"))
+
+                // 1-tap Fit / Fill toggle for instant landscape full-bleed control
+                Button {
+                    viewModel.toggleVideoFitMode()
+                    triggerSwipeToast(message: l10n.t(viewModel.videoFitMode == .fill ? "fill.short" : "fit.short"))
+                    scheduleHudAutoCollapse(active: true)
+                } label: {
+                    Image(systemName: viewModel.videoFitMode == .fill
+                          ? "arrow.down.right.and.arrow.up.left"
+                          : "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(viewModel.videoFitMode == .fill ? palette.selectedViolet : .white)
+                        .frame(width: 32, height: 32)
+                        .background(viewModel.videoFitMode == .fill ? palette.selectedViolet.opacity(0.22) : Color.clear, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(l10n.t("ws.fit_picker"))
+
+                if isFullDesktop {
+                    Button {
+                        if zoom > 1.03 {
+                            zoom = 1.0
+                            pan = .zero
+                            zoomLocked = false
+                            zoomSingleFingerMode = .scrollPage
+                        } else {
+                            let videoSize = viewModel.videoDimensions
+                            let smart = videoSize.width > 0
+                                ? RemoteViewportProjection.fullDesktopSmartZoom(container: viewportSize, video: videoSize)
+                                : 1.8
+                            zoom = smart > 1.05 ? smart : 1.8
+                            pan = .zero
+                        }
+                        scheduleHudAutoCollapse(active: true)
+                    } label: {
+                        Text(l10n.t(zoom > 1.03 ? "ws.overview_short" : "ws.focus_short"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(zoom > 1.03 ? palette.azure : .white)
+                            .padding(.horizontal, 7)
+                            .frame(height: 26)
+                            .background(zoom > 1.03 ? palette.azure.opacity(0.22) : Color.clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                } else if windows.count > 1 {
+                    Button {
+                        viewModel.requestHostAppLibrary(includeInstalled: false)
+                        showWindows = true
+                        scheduleHudAutoCollapse(active: true)
+                    } label: {
+                        Image(systemName: "rectangle.on.rectangle")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(l10n.t("workspace.windows"))
+                }
+
+                Button {
+                    autoOpenedKeyboard = true
+                    keyboardFocusSeq &+= 1
+                    showKeyboardDock = true
+                    scheduleHudAutoCollapse(active: true)
+                } label: {
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(l10n.t("remote.pod.keyboard"))
+
+                Button {
+                    rotateSessionOrientation(isLandscape: isLandscape, isFullDesktop: isFullDesktop)
+                    scheduleHudAutoCollapse(active: true)
+                } label: {
+                    Image(systemName: "rotate.right")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(l10n.t(isLandscape ? "ws.overlay_rotate_portrait" : "ws.overlay_rotate_landscape"))
+
+                Button {
+                    showSessionMenu = true
+                    scheduleHudAutoCollapse(active: true)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(l10n.t("common.more"))
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        hudExpanded = false
+                    }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.68))
+                        .frame(width: 24, height: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(l10n.t("ws.toolbar_collapse"))
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(palette.stageBg.opacity(0.88), in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.stageHairline.opacity(0.9), lineWidth: 0.65))
+            .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
+        }
     }
 
     private func remoteSessionHeader(isFullDesktop: Bool) -> some View {
-        HStack(spacing: 9) {
+        let linkMode = viewModel.linkQuality.linkMode
+        let linkPart = linkMode == "lan" ? "LAN" : (linkMode == "tailscale" ? "TS" : (linkMode == "wan_relay" ? "Relay" : "P2P"))
+        let rttPart = viewModel.linkQuality.rttMs > 0 ? "\(viewModel.linkQuality.rttMs)ms" : nil
+        let fpsPart = viewModel.videoTelemetry.fps > 0 ? "\(viewModel.videoTelemetry.fps)fps" : nil
+        let fitPart = (viewModel.supportsVirtualDisplay && viewModel.snugController.spec.enabled) ? "手机适配" : nil
+        let telemetryLine = [linkPart, rttPart, fpsPart, fitPart].compactMap { $0 }.joined(separator: " · ")
+
+        return HStack(spacing: 8) {
             Button {
                 viewModel.exitRemoteToHome()
             } label: {
                 Image(systemName: "chevron.backward")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(Color.white.opacity(0.09), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(l10n.t("ws.overlay_back"))
-            VStack(alignment: .leading, spacing: 2) {
+
+            VStack(alignment: .leading, spacing: 1) {
                 Text(activePinDisplayTitle(isFullDesktop: isFullDesktop))
-                    .font(.headline)
-                    .foregroundStyle(palette.ink)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.white)
                     .lineLimit(1)
-                if !viewModel.hostName.isEmpty {
-                    Text(viewModel.hostName)
-                        .font(.caption)
-                        .foregroundStyle(palette.muted)
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(viewModel.videoStage == .ready ? palette.stateOk : palette.stateCaution)
+                        .frame(width: 5, height: 5)
+                    Text(telemetryLine.isEmpty ? viewModel.hostName : telemetryLine)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Color(hex: 0xB5B4C2))
                         .lineLimit(1)
                 }
             }
-            Spacer()
+            Spacer(minLength: 4)
             let windows = viewModel.switchableWindows
             if let index = windows.firstIndex(where: { $0.id == viewModel.activeWindowId }),
                windows.count > 1 || viewModel.allowControl {
@@ -387,19 +605,31 @@ public struct RemoteWorkspaceView: View {
                     viewModel.requestHostAppLibrary(includeInstalled: false)
                     showWindows = true
                 } label: {
-                    Label("\(index + 1)/\(windows.count)", systemImage: "rectangle.on.rectangle")
-                        .font(.subheadline.monospacedDigit()).frame(minHeight: 44)
-                }.accessibilityLabel(l10n.t("workspace.windows"))
-            } else {
-            Circle().fill(palette.emerald).frame(width: 6, height: 6)
-                .accessibilityHidden(true)
-            Text(l10n.t("common.connected"))
-                .font(.caption)
-                .foregroundStyle(palette.muted)
-                .fixedSize()
+                    Text("\(index + 1)/\(windows.count) ▾")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 9)
+                        .frame(height: 28)
+                        .background(Color.white.opacity(0.10), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(l10n.t("workspace.windows"))
             }
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { portraitChromeHidden = true }
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 28, height: 28)
+                    .background(Color.white.opacity(0.08), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("隐藏工具栏")
         }
-        .frame(minHeight: 50)
+        .frame(height: 44)
         .padding(.horizontal, 10)
     }
 
@@ -454,7 +684,9 @@ public struct RemoteWorkspaceView: View {
 
     private func remoteFrameDock(isLandscape: Bool, isFullDesktop: Bool) -> some View {
         let trackpad = viewModel.touchMode == .trackpad
-        return HStack(spacing: 6) {
+        let supportsMobileFit = !isFullDesktop && viewModel.supportsVirtualDisplay && viewModel.allowControl && viewModel.layoutReady
+        let mobileFitActive = viewModel.snugController.spec.enabled
+        return HStack(spacing: 3) {
             remoteFrameTool(trackpad ? "cursorarrow" : "hand.tap",
                             l10n.t(trackpad ? "remote.pod.touch_trackpad" : "remote.pod.touch_direct"),
                             selected: trackpad) {
@@ -462,7 +694,23 @@ public struct RemoteWorkspaceView: View {
             }
             remoteFrameTool("keyboard", l10n.t("remote.pod.keyboard")) {
                 autoOpenedKeyboard = true
+                keyboardFocusSeq &+= 1
                 showKeyboardDock = true
+            }
+            if supportsMobileFit {
+                remoteFrameTool(mobileFitActive ? "iphone" : "macwindow",
+                                mobileFitActive ? "手机适配" : "电脑布局",
+                                selected: mobileFitActive) {
+                    let nextMode = mobileFitActive ? "original" : "dedicated"
+                    viewModel.setDisplayMode(nextMode)
+                    triggerSwipeToast(message: nextMode == "dedicated" ? "已切换为手机适配" : "已切换为电脑布局")
+                }
+            } else {
+                remoteFrameTool(viewModel.videoFitMode == .fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                                l10n.t(viewModel.videoFitMode == .fill ? "fill.short" : "fit.short"),
+                                selected: viewModel.videoFitMode == .fill) {
+                    viewModel.toggleVideoFitMode()
+                }
             }
             remoteFrameTool("rotate.right", l10n.t(isLandscape ? "ws.overlay_rotate_portrait" : "ws.overlay_rotate_landscape")) {
                 rotateSessionOrientation(isLandscape: isLandscape, isFullDesktop: isFullDesktop)
@@ -471,28 +719,29 @@ public struct RemoteWorkspaceView: View {
                 showSessionMenu = true
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+        .frame(height: 52)
+        .background(Color(hex: 0x1E1E24).opacity(0.92), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color(hex: 0x3A3A44), lineWidth: 0.6))
+        .shadow(color: .black.opacity(0.36), radius: 14, y: 5)
     }
 
     private func remoteFrameTool(
         _ icon: String, _ label: String, selected: Bool = false, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 Image(systemName: icon)
-                    .font(.system(size: 17, weight: .medium))
+                    .font(.system(size: 14.5, weight: .medium))
                 Text(label)
-                    .font(.caption2.weight(.medium))
+                    .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.8)
             }
-            .foregroundStyle(selected ? palette.azure : palette.ink)
-            .padding(.vertical, 3)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background(selected ? palette.azureSoft : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(Rectangle())
+            .foregroundStyle(selected ? .white : Color(hex: 0xC4C3D0))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(selected ? Color.white.opacity(0.14) : Color.clear, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -503,7 +752,7 @@ public struct RemoteWorkspaceView: View {
             let size = geo.size
             let tf = viewportTransform(in: size, isFullDesktop: isFullDesktop)
             ZStack {
-                isFullDesktop ? Color.black : palette.canvas
+                Color.black
 
                 IOSVideoDisplayRenderer(
                     pipeline: viewModel.videoPipeline,
@@ -534,17 +783,7 @@ public struct RemoteWorkspaceView: View {
                 }
 
                 if viewModel.videoStage != .ready {
-                    ZStack {
-                        Color(uiColor: .systemBackground)
-                        VStack(spacing: 14) {
-                            if !viewModel.videoStage.isError { ProgressView() }
-                            Text(l10n.t(viewModel.videoStage.labelKey)).font(.callout).foregroundStyle(palette.ink)
-                            if viewModel.videoStage.isError {
-                                Button(l10n.t("ws.retry_window")) { viewModel.retryRemoteWindow() }
-                                    .buttonStyle(.borderedProminent)
-                            }
-                        }
-                    }.frame(width: size.width, height: size.height).contentShape(Rectangle())
+                    remoteDarkStageStatusOverlay(size: size)
                 }
 
                 if (zoom > 1.03 || zoomLocked) && !showKeyboardDock {
@@ -868,6 +1107,7 @@ public struct RemoteWorkspaceView: View {
                 viewModel.releasePointer()
                 inertialScroll?.cancelMomentumAndBrake()
                 swipeToastTask?.cancel()
+                hudAutoHideTask?.cancel()
                 snugSyncTask?.cancel()
                 OrientationController.setPreferred(landscape: nil)
             }
@@ -955,6 +1195,7 @@ public struct RemoteWorkspaceView: View {
             onKeyboard: {
                 showKeyboardDock.toggle()
                 autoOpenedKeyboard = showKeyboardDock
+                if showKeyboardDock { keyboardFocusSeq &+= 1 }
             },
             onTransform: { center, delta, factor in
                 let next = zoomLocked ? zoom : max(1, min(4, zoom * factor))
@@ -1112,21 +1353,18 @@ public struct RemoteWorkspaceView: View {
                         columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
                         spacing: 8
                     ) {
+                        quickTile(l10n.t("mobile.remote.terminal"), symbol: "terminal", palette: palette) {
+                            showSessionMenu = false
+                            showRemoteTerminalSheet = true
+                        }
+                        quickTile(viewModel.keepAwakeActive ? "防休眠开" : "防休眠", symbol: "sun.max", active: viewModel.keepAwakeActive, palette: palette) {
+                            viewModel.toggleKeepAwake(!viewModel.keepAwakeActive)
+                        }
                         quickTile(l10n.t("ws.quick_privacy"), symbol: "eye.slash", active: viewModel.privacyCurtainEnabled, palette: palette) {
                             viewModel.togglePrivacyCurtain(!viewModel.privacyCurtainEnabled, lockOnExit: viewModel.privacyLockOnExit)
                         }
                         quickTile(l10n.t("ws.quick_audio"), symbol: "speaker.wave.2", active: viewModel.audioEnabled, palette: palette) {
                             viewModel.toggleAudio()
-                        }
-                        quickTile(l10n.t("ws.quick_clipboard"), symbol: "doc.on.clipboard", palette: palette) {
-                            viewModel.pushClipboardTextToHost()
-                            showSessionMenu = false
-                        }
-                        if !isFullDesktop && viewModel.canRestoreLayout {
-                            quickTile(l10n.t("ws.quick_restore"), symbol: "arrow.uturn.backward.square", palette: palette) {
-                                viewModel.requestRestoreAllHostWindows()
-                                showSessionMenu = false
-                            }
                         }
                     }
                     if viewModel.privacyCurtainEnabled {
@@ -1170,6 +1408,63 @@ public struct RemoteWorkspaceView: View {
                     Text(viewModel.streamQualityPreset.detailLabel)
                         .font(.caption)
                         .foregroundStyle(palette.muted)
+
+                    // First-class High-FPS (60 / 120 FPS) Limited-Free / Pro row
+                    let maxRefresh = UIScreen.main.maximumFramesPerSecond
+                    let highAllowed = viewModel.isHighFPSAllowed
+                    let limitedFree = viewModel.isHighFPSLimitedFree
+                    let metal = palette.isDark ? BrushedReelTokens.dark : BrushedReelTokens.light
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(maxRefresh > 60 ? "高帧率高刷（60/\(maxRefresh) FPS）" : "高帧率流畅（60 FPS）")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(palette.ink)
+                                Text(limitedFree ? "限免" : (highAllowed ? "PRO" : "PRO 专享"))
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(limitedFree ? metal.chipSageInk : (highAllowed ? metal.chipMistInk : metal.chipButterInk))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(limitedFree ? metal.chipSage : (highAllowed ? metal.chipMist : metal.chipButter), in: Capsule())
+                            }
+                            Text(
+                                !highAllowed
+                                    ? "免费版当前限制 30 FPS，升级 Pro 解锁 60/\(maxRefresh) FPS 高帧率"
+                                    : (limitedFree
+                                       ? (maxRefresh > 60 ? "限时免费开放，开启后局域网/极速直连可达 \(maxRefresh) FPS（后续转 Pro）" : "限时免费开放，已自动解锁 60 FPS（当前屏幕 60Hz，后续转 Pro）")
+                                       : (maxRefresh > 60 ? "局域网与极速直连下可提升至 \(maxRefresh) FPS" : "已解锁 60 FPS 高帧率流畅传输"))
+                            )
+                            .font(.caption)
+                            .foregroundStyle(palette.muted)
+                        }
+                        Spacer(minLength: 4)
+                        if !highAllowed {
+                            Button("解锁") {
+                                showSessionMenu = false
+                                showPaywallFromRemote = true
+                            }
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.ctaInk)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(palette.ctaStart, in: Capsule())
+                            .buttonStyle(.plain)
+                        } else if maxRefresh > 60 {
+                            Toggle("", isOn: Binding(
+                                get: { viewModel.highRefreshEnabled },
+                                set: { viewModel.setHighRefreshEnabled($0) }
+                            ))
+                            .labelsHidden()
+                        } else {
+                            Text("已生效")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(metal.chipSageInk)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(metal.chipSage, in: Capsule())
+                        }
+                    }
+                    .padding(.vertical, 2)
                 } header: {
                     HStack {
                         Text(l10n.t("ws.quality_header"))
@@ -1277,6 +1572,20 @@ public struct RemoteWorkspaceView: View {
                             ))
                         }
 
+                        Button(l10n.t("ws.quick_clipboard")) {
+                            viewModel.pushClipboardTextToHost()
+                            showSessionMenu = false
+                        }
+                        if !isFullDesktop && viewModel.canRestoreLayout {
+                            Button(l10n.t("ws.quick_restore")) {
+                                viewModel.requestRestoreAllHostWindows()
+                                showSessionMenu = false
+                            }
+                        }
+                        Button(l10n.t("mobile.remote.files")) {
+                            showSessionMenu = false
+                            showRemoteFilesSheet = true
+                        }
                         Button(l10n.t("remote.longpress_rightclick")) {
                             viewModel.triggerOrArmRightClick()
                             showSessionMenu = false
@@ -1299,12 +1608,23 @@ public struct RemoteWorkspaceView: View {
                     }
                 }
 
-                // 5. Disconnect
+                // 5. Hold-to-Confirm Disconnect (DESIGN.md)
                 Section {
-                    Button(l10n.t("lobby.back_to_devices"), role: .destructive) {
+                    HoldToConfirmFillButton(
+                        text: l10n.t("lobby.back_to_devices"),
+                        holdingHint: "继续按住断开远控…",
+                        nudgeText: "请长按确认断开连接",
+                        doneText: "已断开",
+                        holdDuration: 0.85,
+                        accentColor: palette.stateAlert,
+                        height: 46,
+                        palette: palette
+                    ) {
                         showSessionMenu = false
                         viewModel.disconnect()
                     }
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
                 }
             }
             .scrollContentBackground(.hidden)
@@ -1321,6 +1641,186 @@ public struct RemoteWorkspaceView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func remoteDarkStageStatusOverlay(size: CGSize) -> some View {
+        let reason = viewModel.captureErrorReason
+        let isLocked = reason == "screen_locked" || (viewModel.videoStage.isError && viewModel.hostScreenLocked)
+        let isAsleep = !isLocked && (reason == "display_asleep" || (viewModel.videoStage.isError && viewModel.hostDisplayAsleep))
+        let isSystemSleep = reason == "system_sleep"
+        let isWaking = reason == "waking_display"
+        let isError = viewModel.videoStage.isError || isLocked || isAsleep || isSystemSleep
+        let canBio = viewModel.hasSavedUnlockCredential && BiometricHostVault.isBiometricAvailable()
+        let bioLabel = BiometricHostVault.biometricLabel()
+
+        ZStack {
+            Color(hex: 0x141418)
+            VStack(spacing: 11) {
+                if isLocked && viewModel.hostUnlocking {
+                    ProgressView().tint(Color(hex: 0x3AD16F))
+                } else if isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(Color(hex: 0xF6B94C))
+                } else if isAsleep || isSystemSleep {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(Color(hex: 0x8E7CF8))
+                } else if !isError {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: "arrow.clockwise.circle")
+                        .font(.system(size: 26))
+                        .foregroundStyle(Color(hex: 0xE5383B))
+                }
+
+                Text(
+                    isLocked && viewModel.hostUnlocking ? "正在解锁电脑…"
+                    : isLocked ? "电脑已锁屏"
+                    : isSystemSleep ? "电脑已进入休眠"
+                    : isAsleep ? "电脑屏幕已熄灭"
+                    : isWaking ? "正在唤醒电脑屏幕…"
+                    : l10n.t(viewModel.videoStage.labelKey)
+                )
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+
+                if let detail: String = (
+                    isLocked && viewModel.hostUnlocking ? "正在唤醒显示器并验证电脑解锁，解锁后将自动恢复画面…"
+                    : isLocked && canBio ? "可通过手机\(bioLabel)一键解锁电脑，或直接使用远程终端。"
+                    : isLocked ? "支持远程输入电脑开机密码解锁（首次解锁可开启\(bioLabel)一键解锁），远程终端亦可直接使用。"
+                    : isSystemSleep ? "电脑进入深度休眠后已暂停连接，唤醒电脑后将自动恢复在线。"
+                    : isAsleep ? "屏幕当前处于熄屏状态，可点击下方按钮尝试唤醒显示器。"
+                    : isWaking ? "正在点亮显示器并准备单窗采集，请稍候…"
+                    : nil
+                ) {
+                    Text(detail)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(hex: 0xB5B4C2))
+                        .multilineTextAlignment(.center)
+                }
+
+                if isLocked, let fb = viewModel.hostUnlockFeedback, !fb.isEmpty {
+                    Text(fb)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(hex: 0xFFB4B4))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                        .background(Color(hex: 0xE5383B).opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                if isLocked {
+                    Button {
+                        guard !viewModel.hostUnlocking else { return }
+                        if canBio {
+                            viewModel.triggerBiometricUnlock {
+                                showUnlockPasswordSheet = true
+                            }
+                        } else {
+                            viewModel.hostUnlockFeedback = nil
+                            showUnlockPasswordSheet = true
+                        }
+                    } label: {
+                        Label(
+                            viewModel.hostUnlocking ? "正在解锁…" : (canBio ? "\(bioLabel)一键解锁" : "输入密码解锁电脑"),
+                            systemImage: canBio ? "faceid" : "lock.open.fill"
+                        )
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color(hex: 0x0E1113))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 42)
+                        .background(canBio ? Color(hex: 0x3AD16F) : Color.white, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+
+                    HStack(spacing: 8) {
+                        if canBio {
+                            Button("改用密码") {
+                                viewModel.hostUnlockFeedback = nil
+                                showUnlockPasswordSheet = true
+                            }
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 36)
+                            .background(Color.white.opacity(0.12), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
+                            .buttonStyle(.plain)
+                        }
+                        Button {
+                            showRemoteTerminalSheet = true
+                        } label: {
+                            Label("远程终端", systemImage: "terminal")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 36)
+                                .background(Color.white.opacity(0.12), in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button("重试") { viewModel.retryRemoteWindow() }
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 13)
+                            .frame(height: 36)
+                            .background(Color.white.opacity(0.12), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
+                            .buttonStyle(.plain)
+                    }
+
+                    Text("● 正在监听电脑解锁，解锁后自动恢复…")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color(hex: 0x3AD16F))
+                } else if isAsleep {
+                    HStack(spacing: 8) {
+                        Button("唤醒屏幕并打开") {
+                            viewModel.wakeHostDisplay()
+                            viewModel.retryRemoteWindow()
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color(hex: 0x111114))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 38)
+                        .background(Color.white, in: Capsule())
+                        .buttonStyle(.plain)
+
+                        Button("终端") { showRemoteTerminalSheet = true }
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 38)
+                            .background(Color.white.opacity(0.12), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
+                            .buttonStyle(.plain)
+                    }
+                    .padding(.top, 4)
+                } else if isError {
+                    Button(l10n.t("ws.retry_window")) { viewModel.retryRemoteWindow() }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color(hex: 0x111114))
+                        .padding(.horizontal, 20)
+                        .frame(height: 36)
+                        .background(Color.white, in: Capsule())
+                        .buttonStyle(.plain)
+                        .padding(.top, 4)
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 20)
+            .frame(maxWidth: 340)
+            .background(Color(hex: 0x1F1F26), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color(hex: 0x34343E), lineWidth: 0.7))
+            .padding(.horizontal, 28)
+        }
+        .frame(width: size.width, height: size.height)
+        .contentShape(Rectangle())
         .tint(palette.azure)
     }
 

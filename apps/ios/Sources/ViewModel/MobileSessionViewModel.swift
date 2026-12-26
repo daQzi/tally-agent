@@ -65,7 +65,18 @@ public final class MobileSessionViewModel {
     public var watchRules: [String: DingPinWatchRuleState] = [:]
     public var candidateWindows: [DingPinCandidateWindow] = []
     public var hostScreenLocked: Bool = false
+    public var hostDisplayAsleep: Bool = false
+    public var hostUnlocking: Bool = false
+    public var hostUnlockFeedback: String? = nil
+    public var hasSavedUnlockCredential: Bool = false
+    @ObservationIgnored private var pendingUnlockRequestId: String? = nil
+    @ObservationIgnored private var pendingUnlockSavePassword: String? = nil
+    @ObservationIgnored private var unlockTimeoutTask: Task<Void, Never>? = nil
+    public var captureErrorReason: String? = nil
     public var keepAwakeActive: Bool = false
+    @ObservationIgnored private var recentOfflineOverrides: [String: Date] = [:]
+    @ObservationIgnored private var nextChoicePersist: Bool = true
+    @ObservationIgnored private var pendingLayoutAutoDefault: Bool = false
 
     // Cloud Account & Agent Companion State
     public let cloudAccount = CloudAccountStore()
@@ -104,7 +115,7 @@ public final class MobileSessionViewModel {
     @ObservationIgnored private var heldPointer: (windowID: UInt32, x: Float, y: Float, button: UInt32, clicks: UInt32)?
     public var cursorKind: String = "arrow"
     public var touchMode: TouchMode = .directTouch
-    public var videoFitMode: VideoFitMode = .fit
+    public var videoFitMode: VideoFitMode = (UserDefaults.standard.string(forKey: "dingpin.remote.video_fit") == "fill") ? .fill : .fit
     public var remoteBezelMode: RemoteBezelMode = .frameless
     public var fullDesktopViewMode: FullDesktopViewMode = .autoLandscape
     public var streamQualityPreset: StreamQualityPreset = .stable
@@ -126,6 +137,26 @@ public final class MobileSessionViewModel {
     public var inAppWatchAlert: RemoteWatchAlertPush?
     private var pendingWatchTarget: WatchNotificationTarget?
     private var pendingDeepLinkPinID: String?
+
+    // Phase 6: Remote Terminal (PTY/ConPTY) & Remote File Manager
+    public var remoteTermSessionId: String = ""
+    public var remoteTermConnected: Bool = false
+    public var remoteTermConnecting: Bool = false
+    public var remoteTermCwd: String = ""
+    public var remoteTermShell: String = ""
+    public var remoteTermOutput: String = ""
+    public var remoteTermError: String?
+
+    public var remoteFsPath: String = ""
+    public var remoteFsParentPath: String = ""
+    public var remoteFsEntries: [RemoteFsEntry] = []
+    public var remoteFsLoading: Bool = false
+    public var remoteFsError: String?
+    public var remoteFsTransferLabel: String?
+    public var remoteFsTransferProgress: Double = 0
+    public var remoteFsDownloadedURL: URL?
+    @ObservationIgnored private var pendingFsContinuations: [String: CheckedContinuation<ControlEventMessage, Never>] = [:]
+    @ObservationIgnored private var fsListRequestID: String = ""
 
     public let videoPipeline = IOSVideoPipeline()
     public let audioPlayer = IOSAudioStreamPlayer()
@@ -267,14 +298,15 @@ public final class MobileSessionViewModel {
         }
     }
 
-    func setDisplayMode(_ mode: String) { chooseLayout(mode == "dedicated" ? .dedicated : .original) }
-    func setMaximizeWindow(_ value: Bool) { chooseLayout(value ? .maximize : .original) }
-    func requestRestoreAllHostWindows() { chooseLayout(.restore) }
+    func setDisplayMode(_ mode: String) { chooseLayout(mode == "dedicated" ? .dedicated : .original, persist: true) }
+    func setMaximizeWindow(_ value: Bool) { chooseLayout(value ? .maximize : .original, persist: true) }
+    func requestRestoreAllHostWindows() { chooseLayout(.restore, persist: true) }
 
-    private func chooseLayout(_ choice: LayoutChoice) {
+    private func chooseLayout(_ choice: LayoutChoice, persist: Bool = true) {
         guard canRestoreLayout, layoutReady || choice == .restore,
               choice != .dedicated || supportsVirtualDisplay, choice != .maximize || supportsMaximize else { return }
         nextChoice = choice
+        nextChoicePersist = persist
         submitLayout()
     }
 
@@ -306,7 +338,9 @@ public final class MobileSessionViewModel {
         queryID = nil
         pendingID = id
         pendingChoice = choice
+        pendingLayoutAutoDefault = !nextChoicePersist
         nextChoice = nil
+        nextChoicePersist = true
         waitForLayout()
         sendExt("window_layout", payload: payload)
     }
@@ -329,7 +363,9 @@ public final class MobileSessionViewModel {
         guard state.result != "pending" else { return }
         layoutTimeout?.cancel()
         let choice = pendingChoice
+        let wasAutoDefault = pendingLayoutAutoDefault
         pendingChoice = nil
+        pendingLayoutAutoDefault = false
         pendingID = nil
         queryID = nil
         let host = bookStore.lastDeviceID
@@ -337,13 +373,22 @@ public final class MobileSessionViewModel {
         snugController.spec.enabled = state.effectiveMode == "dedicated"
         maximizeWindow = state.maximizeActive
         layoutMessage = state.message
-        if !layoutMessage.isEmpty { showToast(L10nStore.shared.t(layoutMessage)) }
+        if !layoutMessage.isEmpty && !(wasAutoDefault && layoutMessage == "layout.limited") {
+            showToast(L10nStore.shared.t(layoutMessage))
+        }
         if !layoutReady || overridden { nextChoice = nil; return }
         guard state.success else { submitLayout(); return }
         if let key = preferenceKey {
-            if first, queried, let raw = UserDefaults.standard.string(forKey: key), let saved = LayoutChoice(rawValue: raw),
-               saved != .restore, !state.matches(saved) { chooseLayout(saved); return }
-            if let choice, state.matches(choice), state.clientRevision == layoutRevision {
+            if first, queried {
+                if let raw = UserDefaults.standard.string(forKey: key), let saved = LayoutChoice(rawValue: raw), saved != .restore {
+                    if !state.matches(saved) { chooseLayout(saved, persist: false); return }
+                } else if supportsVirtualDisplay && !state.matches(.dedicated) {
+                    // Default single-window remote sessions to Mobile Fit (dedicated) unless user explicitly chose original.
+                    chooseLayout(.dedicated, persist: false)
+                    return
+                }
+            }
+            if let choice, !wasAutoDefault, state.matches(choice), state.clientRevision == layoutRevision {
                 UserDefaults.standard.set(choice == .restore ? nil : choice.rawValue, forKey: key)
             }
         }
@@ -415,6 +460,9 @@ public final class MobileSessionViewModel {
         }
         if cloudAccount.isCloudEnabled && cloudAccount.isLoggedIn {
             cloudAccount.bootstrap()
+            Task { [weak self] in
+                await self?.syncOfflineInboxAlerts()
+            }
         }
         if let target = pendingWatchTarget, !connectionPhase.isConnected && !connectionPhase.isConnecting {
             openWatchNotification(target)
@@ -672,7 +720,27 @@ public final class MobileSessionViewModel {
         bridge?.probeDevicesOnline(queries) { [weak self] results in
             Task { @MainActor [weak self] in
                 guard let self, generation == self.probeGeneration else { return }
-                self.probeResults = Dictionary(results.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+                let now = Date()
+                var merged = self.probeResults
+                for res in results {
+                    let inCooldown = self.recentOfflineOverrides[res.id].map { now.timeIntervalSince($0) < 30.0 } ?? false
+                    if res.online && res.via == "wan" && inCooldown {
+                        merged[res.id] = DeviceProbeResultModel(id: res.id, online: false, via: "offline", remote_name: res.remote_name)
+                    } else {
+                        if res.online && res.via == "lan" {
+                            self.recentOfflineOverrides.removeValue(forKey: res.id)
+                        }
+                        merged[res.id] = res
+                    }
+                }
+                self.probeResults = merged
+                if case .error(let msg) = self.connectionPhase,
+                   let pendingID = self.pendingConnection?.id,
+                   !pendingID.isEmpty,
+                   merged[pendingID]?.online == true,
+                   msg == L10nStore.shared.t("conn.error_host_offline") {
+                    self.connectionPhase = .idle
+                }
             }
         }
     }
@@ -1032,6 +1100,7 @@ public final class MobileSessionViewModel {
 
     private func beginConnection(_ entry: DeviceBookEntry, source: String, timeoutRetry: Bool = false) {
         guard !connectionPhase.isConnected, !connectionPhase.isConnecting else { return }
+        probeGeneration += 1
         usedTimeoutRetry = timeoutRetry
         let l10n = L10nStore.shared
         connectionSource = source
@@ -1168,6 +1237,12 @@ public final class MobileSessionViewModel {
         remoteApps = []
         candidateWindows = []
         hostScreenLocked = false
+        hostUnlocking = false
+        hostUnlockFeedback = nil
+        hasSavedUnlockCredential = false
+        pendingUnlockRequestId = nil
+        pendingUnlockSavePassword = nil
+        unlockTimeoutTask?.cancel()
         keepAwakeActive = false
         if wasConnected, !bookStore.lastDeviceID.isEmpty {
             otherUnread[bookStore.lastDeviceID] = watchedPins.reduce(0) { $0 + ($1.unreadAlertCount ?? 0) }
@@ -1365,17 +1440,101 @@ public final class MobileSessionViewModel {
     public func sendAgentVoiceReply(sessionID: String, agent: String, text: String, submit: Bool = true) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
+        guard connectionPhase.isConnected else {
+            showToast(L10nStore.shared.f("mobile.agent.voice_failed_prefix", "disconnected"))
+            return
+        }
         sendExt("agent_voice_reply", payload: [
+            "request_id": UUID().uuidString,
             "session_id": sessionID,
             "agent": agent,
             "text": clean,
             "submit": submit,
             "source": "voice_draft"
         ])
-        showToast("已发送到电脑端 Agent")
+    }
+
+    public func markAgentSessionHandled(_ sessionID: String) {
+        guard !sessionID.isEmpty else { return }
+        sendExt("agent_mark_handled", payload: ["session_id": sessionID])
+        agentHookSessions = agentHookSessions.map { s in
+            guard s.sessionID == sessionID, s.needsAttention else { return s }
+            return MobileAgentHookSession(
+                sessionID: s.sessionID,
+                agent: s.agent,
+                agentName: s.agentName,
+                projectName: s.projectName,
+                sessionTitle: s.sessionTitle,
+                cwd: s.cwd,
+                phase: "completed",
+                headline: s.headline,
+                detail: s.detail,
+                markdownBody: s.markdownBody,
+                updatedAtMs: s.updatedAtMs,
+                matchedWindowID: s.matchedWindowID,
+                matchedBundleID: s.matchedBundleID
+            )
+        }
+    }
+
+    public func dismissAgentSession(_ sessionID: String) {
+        guard !sessionID.isEmpty else { return }
+        sendExt("agent_dismiss_session", payload: ["session_id": sessionID])
+        agentHookSessions.removeAll { $0.sessionID == sessionID }
+    }
+
+    public func clearAgentSessions(keepWorking: Bool = false) {
+        sendExt("agent_clear_sessions", payload: ["keep_working": keepWorking])
+        if keepWorking {
+            agentHookSessions = agentHookSessions.filter(\.isWorking)
+        } else {
+            agentHookSessions = []
+        }
+    }
+
+    public func syncOfflineInboxAlerts() async {
+        let items = await cloudAccount.fetchOfflineInboxAlerts()
+        guard !items.isEmpty else { return }
+        var ackIDs: [String] = []
+        for item in items {
+            ackIDs.append(item.id)
+            let dedupKey = "inbox:\(item.id)"
+            guard !seenNotificationKeys.contains(dedupKey) else { continue }
+            seenNotificationKeys.append(dedupKey)
+            if seenNotificationKeys.count > 256 { seenNotificationKeys.removeFirst() }
+            let agent = (item.agent_name?.isEmpty == false ? item.agent_name! : "Tally Agent")
+            let ctx = (item.project_name?.isEmpty == false ? item.project_name! : (item.host_name ?? ""))
+            let title = ctx.isEmpty || ctx == agent ? agent : "\(agent) · \(ctx)"
+            let subtitle = (item.title?.isEmpty == false ? item.title! : "有新的编程助手提醒")
+            showToast("\(title)：\(subtitle)")
+        }
+        await cloudAccount.ackOfflineInboxAlerts(ackIDs)
     }
 
     public func openAgentSessionRemote(_ session: MobileAgentHookSession) {
+        // 1. Exact host-snapshotted window ID
+        if let wid = session.matchedWindowID, wid != 0,
+           let byWin = remoteApps.first(where: { $0.windows?.contains(where: { $0.window_id == wid }) == true }) {
+            openHostApp(byWin, windowID: wid)
+            return
+        }
+        // 2. Exact host bundle ID
+        if !session.matchedBundleID.isEmpty,
+           let byBundle = remoteApps.first(where: { $0.bundle_id.caseInsensitiveCompare(session.matchedBundleID) == .orderedSame }) {
+            openHostApp(byBundle)
+            return
+        }
+        // 3. Project name matched against running window titles (covers CLI agents in terminals/IDEs)
+        let projectNeedle = session.projectName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if projectNeedle.count >= 2 {
+            for app in remoteApps {
+                if let win = app.windows?.first(where: { $0.title.lowercased().contains(projectNeedle) }) {
+                    openHostApp(app, windowID: win.window_id)
+                    return
+                }
+            }
+        }
+        // 4. Fallback app name/bundle substring match
         let needles = [session.agent, session.agentName, session.projectName]
             .map { $0.lowercased() }
             .filter { !$0.isEmpty }
@@ -1571,6 +1730,74 @@ public final class MobileSessionViewModel {
         sendExt("wake_display", payload: [:])
     }
 
+    public var currentHostVaultKey: String {
+        let id = bookStore.lastDeviceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return id.isEmpty ? hostName.trimmingCharacters(in: .whitespacesAndNewlines) : id
+    }
+
+    public func refreshSavedUnlockCredential() {
+        let key = currentHostVaultKey
+        hasSavedUnlockCredential = !key.isEmpty && BiometricHostVault.hasSavedPassword(for: key)
+    }
+
+    public func clearSavedUnlockCredential() {
+        let key = currentHostVaultKey
+        if !key.isEmpty {
+            BiometricHostVault.clearPassword(for: key)
+        }
+        hasSavedUnlockCredential = false
+    }
+
+    public func unlockHostWithPassword(_ password: String, saveForBiometric: Bool = false) {
+        guard !password.isEmpty else {
+            hostUnlockFeedback = "请输入电脑锁屏密码"
+            return
+        }
+        guard allowControl else {
+            hostUnlockFeedback = "当前为只读观看模式，无法解锁电脑"
+            return
+        }
+        let reqId = UUID().uuidString
+        pendingUnlockRequestId = reqId
+        pendingUnlockSavePassword = saveForBiometric ? password : nil
+        hostUnlocking = true
+        hostUnlockFeedback = nil
+        sendExt("unlock_host", payload: ["requestId": reqId, "password": password])
+        unlockTimeoutTask?.cancel()
+        unlockTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(6500))
+            guard let self, self.pendingUnlockRequestId == reqId, self.hostUnlocking else { return }
+            self.hostUnlocking = false
+            self.pendingUnlockSavePassword = nil
+            self.hostUnlockFeedback = "等待电脑响应超时：请确认电脑端 Tally 为最新版本且网络正常"
+        }
+    }
+
+    public func triggerBiometricUnlock(fallbackToPassword: @escaping () -> Void) {
+        let key = currentHostVaultKey
+        let label = hostName
+        Task { @MainActor [weak self] in
+            let result = await BiometricHostVault.authenticateAndLoadPassword(for: key, hostLabel: label)
+            guard let self else { return }
+            switch result {
+            case .success(let pwd):
+                self.unlockHostWithPassword(pwd, saveForBiometric: false)
+            case .failure(.canceled):
+                fallbackToPassword()
+            case .failure(.notFound):
+                self.refreshSavedUnlockCredential()
+                fallbackToPassword()
+            case .failure(.unavailable(let msg)):
+                self.hostUnlockFeedback = msg
+            }
+        }
+    }
+
+    public func lockHostScreen() {
+        guard allowControl else { return }
+        sendExt("lock_host", payload: [:])
+    }
+
     // MARK: - Remote Media & Input Control
 
     public func activateWindow(_ windowId: UInt32) {
@@ -1632,7 +1859,16 @@ public final class MobileSessionViewModel {
     private func syncTouchMode() {
         guard allowControl, activeWindowId != 0, connectionPhase.isConnected else { return }
         let snap = activeWindowId != DingPinLinkConstants.fullDesktopWindowID && touchMode == .directTouch
-        sendExt("touch_native_config", payload: ["magneticSnapEnabled": snap])
+        let macNativeGestures = UserDefaults.standard.bool(forKey: "tally.ios.mac_native_gestures")
+        sendExt("touch_native_config", payload: [
+            "magneticSnapEnabled": snap,
+            "macNativeGesturesEnabled": macNativeGestures
+        ])
+    }
+
+    public func refreshRemotePreferences() {
+        syncTouchMode()
+        sendCurrentStreamQuality()
     }
 
     public func toggleTouchMode() {
@@ -1907,18 +2143,34 @@ public final class MobileSessionViewModel {
 
     public func toggleVideoFitMode() {
         videoFitMode = (videoFitMode == .fit) ? .fill : .fit
+        UserDefaults.standard.set(videoFitMode == .fill ? "fill" : "fit", forKey: "dingpin.remote.video_fit")
+    }
+
+    public var isHighFPSAllowed: Bool {
+        guard cloudAccount.isCloudEnabled, cloudAccount.isLoggedIn else { return true }
+        return cloudAccount.isPro || cloudAccount.entitlement.features.highFPS
+    }
+
+    public var isHighFPSLimitedFree: Bool {
+        guard cloudAccount.isCloudEnabled, cloudAccount.isLoggedIn, !cloudAccount.isPro else { return false }
+        return cloudAccount.entitlement.features.highFPS && cloudAccount.entitlement.features.highFPSLimitedFree
     }
 
     private func sendCurrentStreamQuality() {
+        let highAllowed = isHighFPSAllowed
+        let allowUnlimitedDirect = UserDefaults.standard.bool(forKey: "tally.ios.unlimited_direct_quality") && highAllowed
         bridge?.sendStreamQuality(
             preset: streamQualityPreset,
             link: linkQuality,
             disableHEVC: hevcFailedThisSession,
-            highRefreshEnabled: highRefreshEnabled && UIScreen.main.maximumFramesPerSecond > 60
+            highRefreshEnabled: highRefreshEnabled && highAllowed && UIScreen.main.maximumFramesPerSecond > 60,
+            allowUnlimitedDirect: allowUnlimitedDirect,
+            highFPSAllowed: highAllowed
         )
     }
 
     public func setHighRefreshEnabled(_ enabled: Bool) {
+        if enabled && !isHighFPSAllowed { return }
         guard highRefreshEnabled != enabled else { return }
         highRefreshEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: Self.highRefreshPrefKey)
@@ -2148,7 +2400,33 @@ public final class MobileSessionViewModel {
             sendKeyTap(keyCode: mapped.keyCode, modifiers: mods)
             return
         }
-        bridge?.sendTextCommit(windowID: activeWindowId, text: text)
+        // Split newlines and tabs into explicit Return / Tab key taps so multi-line voice dictation works cleanly.
+        var segment = ""
+        let chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "\r" || ch == "\n" {
+                if !segment.isEmpty {
+                    bridge?.sendTextCommit(windowID: activeWindowId, text: segment)
+                    segment = ""
+                }
+                if ch == "\r" && i + 1 < chars.count && chars[i + 1] == "\n" { i += 1 }
+                sendKeyTap(keyCode: MacKeyCodes.return, modifiers: 0)
+            } else if ch == "\t" {
+                if !segment.isEmpty {
+                    bridge?.sendTextCommit(windowID: activeWindowId, text: segment)
+                    segment = ""
+                }
+                sendKeyTap(keyCode: MacKeyCodes.tab, modifiers: 0)
+            } else {
+                segment.append(ch)
+            }
+            i += 1
+        }
+        if !segment.isEmpty {
+            bridge?.sendTextCommit(windowID: activeWindowId, text: segment)
+        }
     }
 
     public func sendQuickCommand(_ command: String, pressReturn: Bool = true) {
@@ -2331,10 +2609,21 @@ public final class MobileSessionViewModel {
     }
 
     private func markPendingHostOffline() {
-        guard let entry = pendingConnection, !entry.id.isEmpty else { return }
-        let existing = probeResults[entry.id]
-        probeResults[entry.id] = DeviceProbeResultModel(
-            id: entry.id,
+        probeGeneration += 1
+        guard let entry = pendingConnection else { return }
+        let matchedID: String = if !entry.id.isEmpty {
+            entry.id
+        } else {
+            savedDevices.first { cand in
+                (!entry.resolvedEndpointId.isEmpty && cand.resolvedEndpointId.caseInsensitiveCompare(entry.resolvedEndpointId) == .orderedSame) ||
+                    (!entry.deviceCode.isEmpty && cand.deviceCode == entry.deviceCode)
+            }?.id ?? ""
+        }
+        guard !matchedID.isEmpty else { return }
+        recentOfflineOverrides[matchedID] = Date()
+        let existing = probeResults[matchedID]
+        probeResults[matchedID] = DeviceProbeResultModel(
+            id: matchedID,
             online: false,
             via: "offline",
             remote_name: existing?.remote_name ?? ""
@@ -2582,18 +2871,344 @@ public final class MobileSessionViewModel {
             if isAgent {
                 requestAgentHooksFeed()
             }
-            if route == .remote {
-                let toastHeadline = subtitle.isEmpty ? title : subtitle
-                if !toastHeadline.isEmpty {
-                    showToast(toastHeadline)
-                }
+            let toastHeadline = subtitle.isEmpty ? title : "\(title) · \(subtitle)"
+            if !toastHeadline.isEmpty {
+                showToast(toastHeadline)
             }
 
         case "dingpin_ext":
             handleExtensionEvent(kind: evt.kind ?? "", payloadJSON: evt.payload_json ?? "{}")
 
+        case "fs_response":
+            handleRemoteFsResponse(evt)
+
+        case "term_opened":
+            guard (evt.session_id ?? "") == remoteTermSessionId else { break }
+            remoteTermConnecting = false
+            if evt.ok == true {
+                remoteTermConnected = true
+                remoteTermError = nil
+                remoteTermCwd = evt.cwd ?? remoteTermCwd
+                remoteTermShell = evt.shell ?? ""
+            } else {
+                remoteTermConnected = false
+                remoteTermError = localizedRemoteToolsError(evt.error ?? "remote_terminal_disabled")
+            }
+
+        case "term_data":
+            guard (evt.session_id ?? "") == remoteTermSessionId else { break }
+            if let b64 = evt.data_b64, let raw = Data(base64Encoded: b64), !raw.isEmpty {
+                appendRemoteTermBytes(raw)
+                sendTermCommand(["cmd": "credit", "session_id": remoteTermSessionId, "add_bytes": raw.count])
+            }
+
+        case "term_closed":
+            guard (evt.session_id ?? "") == remoteTermSessionId else { break }
+            remoteTermConnecting = false
+            remoteTermConnected = false
+            let code = evt.exit_code ?? 0
+            remoteTermOutput += "\n[\(L10nStore.shared.t("mobile.term.closed")) (code \(code))]\n"
+
         default:
             break
+        }
+    }
+
+    // MARK: - Phase 6: Remote Terminal & Remote File Manager
+
+    private func localizedRemoteToolsError(_ raw: String) -> String {
+        switch raw {
+        case "remote_terminal_disabled":
+            return L10nStore.shared.t("mobile.term.disabled")
+        case "remote_files_disabled":
+            return L10nStore.shared.t("mobile.files.disabled")
+        case "protected_path":
+            return L10nStore.shared.t("mobile.files.protected")
+        default:
+            return raw
+        }
+    }
+
+    private func sendTermCommand(_ dict: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let json = String(data: data, encoding: .utf8) else { return }
+        _ = bridge?.sendTermCommandJSON(json)
+    }
+
+    private func sendFsRequest(_ dict: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let json = String(data: data, encoding: .utf8) else { return }
+        _ = bridge?.sendFsRequestJSON(json)
+    }
+
+    public func openRemoteTerminal(cwd: String? = nil, cols: Int = 80, rows: Int = 24) {
+        if !remoteTermSessionId.isEmpty {
+            sendTermCommand(["cmd": "close", "session_id": remoteTermSessionId])
+        }
+        let sid = "ios-\(UUID().uuidString.prefix(8))"
+        remoteTermSessionId = sid
+        remoteTermConnected = false
+        remoteTermConnecting = true
+        remoteTermError = nil
+        remoteTermCwd = cwd ?? ""
+        sendTermCommand([
+            "cmd": "open",
+            "session_id": sid,
+            "cwd": cwd ?? "",
+            "cols": cols,
+            "rows": rows
+        ])
+    }
+
+    public func sendRemoteTerminalInput(_ text: String) {
+        guard let data = text.data(using: .utf8) else { return }
+        sendRemoteTerminalRawBytes(data)
+    }
+
+    public func sendRemoteTerminalRawBytes(_ data: Data) {
+        guard !remoteTermSessionId.isEmpty, remoteTermConnected, !data.isEmpty else { return }
+        sendTermCommand([
+            "cmd": "data",
+            "session_id": remoteTermSessionId,
+            "data_b64": data.base64EncodedString()
+        ])
+    }
+
+    public func resizeRemoteTerminal(cols: Int, rows: Int) {
+        guard !remoteTermSessionId.isEmpty, remoteTermConnected else { return }
+        sendTermCommand([
+            "cmd": "resize",
+            "session_id": remoteTermSessionId,
+            "cols": max(20, cols),
+            "rows": max(6, rows)
+        ])
+    }
+
+    public func closeRemoteTerminal() {
+        guard !remoteTermSessionId.isEmpty else { return }
+        sendTermCommand(["cmd": "close", "session_id": remoteTermSessionId])
+        remoteTermConnected = false
+        remoteTermConnecting = false
+        remoteTermSessionId = ""
+    }
+
+    public func clearRemoteTerminalOutput() {
+        remoteTermOutput = ""
+    }
+
+    private func appendRemoteTermBytes(_ data: Data) {
+        let rawStr = String(decoding: data, as: UTF8.self)
+        let cleaned = Self.stripAnsiSequences(rawStr)
+        remoteTermOutput.append(cleaned)
+        let maxChars = 100_000
+        if remoteTermOutput.count > maxChars {
+            remoteTermOutput = String(remoteTermOutput.suffix(80_000))
+        }
+    }
+
+    private static func stripAnsiSequences(_ input: String) -> String {
+        // Strip CSI (`\u{1B}[...m/K/H/J`), OSC (`\u{1B}]...\u{07}` or ST), and standalone CR before LF.
+        var out = input.replacingOccurrences(of: "\r\n", with: "\n")
+        if let regex = try? NSRegularExpression(pattern: "\\u{001B}(?:\\[[0-?]*[ -/]*[@-~]|\\][^\\u{0007}\\u{001B}]*(?:\\u{0007}|\\u{001B}\\\\)|[@-Z\\\\-_])") {
+            let range = NSRange(out.startIndex..<out.endIndex, in: out)
+            out = regex.stringByReplacingMatches(in: out, range: range, withTemplate: "")
+        }
+        return out.replacingOccurrences(of: "\r", with: "")
+    }
+
+    private func handleRemoteFsResponse(_ evt: ControlEventMessage) {
+        let reqID = evt.request_id ?? ""
+        if let cont = pendingFsContinuations.removeValue(forKey: reqID) {
+            cont.resume(returning: evt)
+            return
+        }
+        guard reqID == fsListRequestID else { return }
+        remoteFsLoading = false
+        if evt.ok == true {
+            remoteFsError = nil
+            remoteFsPath = evt.resolved_path ?? remoteFsPath
+            remoteFsParentPath = evt.parent_path ?? ""
+            remoteFsEntries = evt.entries ?? []
+        } else {
+            remoteFsError = localizedRemoteToolsError(evt.error ?? "list_failed")
+        }
+    }
+
+    private func awaitFsRequest(_ payload: [String: Any]) async -> ControlEventMessage {
+        let reqID = UUID().uuidString
+        var full = payload
+        full["request_id"] = reqID
+        return await withCheckedContinuation { cont in
+            pendingFsContinuations[reqID] = cont
+            sendFsRequest(full)
+        }
+    }
+
+    public func listRemoteDirectory(path: String? = nil) {
+        let target = path ?? remoteFsPath
+        let reqID = UUID().uuidString
+        fsListRequestID = reqID
+        remoteFsLoading = true
+        remoteFsError = nil
+        sendFsRequest([
+            "request_id": reqID,
+            "op": "list_dir",
+            "path": target
+        ])
+    }
+
+    public func createRemoteFolder(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !remoteFsPath.isEmpty else { return }
+        let sep = remoteFsPath.contains("\\") ? "\\" : "/"
+        let base = remoteFsPath.hasSuffix(sep) ? remoteFsPath : (remoteFsPath + sep)
+        Task { @MainActor in
+            let resp = await awaitFsRequest([
+                "op": "mkdir",
+                "path": base + trimmed
+            ])
+            if resp.ok == true {
+                listRemoteDirectory(path: remoteFsPath)
+            } else {
+                remoteFsError = localizedRemoteToolsError(resp.error ?? "mkdir_failed")
+            }
+        }
+    }
+
+    public func renameRemoteEntry(_ entry: RemoteFsEntry, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let sep = entry.path.contains("\\") ? "\\" : "/"
+        let parent = (entry.path as NSString).deletingLastPathComponent
+        let dest = parent.hasSuffix(sep) ? (parent + trimmed) : (parent + sep + trimmed)
+        Task { @MainActor in
+            let resp = await awaitFsRequest([
+                "op": "rename",
+                "path": entry.path,
+                "dest_path": dest
+            ])
+            if resp.ok == true {
+                listRemoteDirectory(path: remoteFsPath)
+            } else {
+                remoteFsError = localizedRemoteToolsError(resp.error ?? "rename_failed")
+            }
+        }
+    }
+
+    public func deleteRemoteEntry(_ entry: RemoteFsEntry) {
+        Task { @MainActor in
+            let resp = await awaitFsRequest([
+                "op": "delete",
+                "path": entry.path
+            ])
+            if resp.ok == true {
+                listRemoteDirectory(path: remoteFsPath)
+            } else {
+                remoteFsError = localizedRemoteToolsError(resp.error ?? "delete_failed")
+            }
+        }
+    }
+
+    public func uploadLocalFileToRemote(_ fileURL: URL) {
+        guard !remoteFsPath.isEmpty else { return }
+        Task { @MainActor in
+            let granted = fileURL.startAccessingSecurityScopedResource()
+            defer { if granted { fileURL.stopAccessingSecurityScopedResource() } }
+            guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
+                remoteFsError = "Unable to read selected file"
+                return
+            }
+            defer { try? handle.close() }
+            let attrs = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)) ?? [:]
+            let totalSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+            let name = fileURL.lastPathComponent
+            let sep = remoteFsPath.contains("\\") ? "\\" : "/"
+            let base = remoteFsPath.hasSuffix(sep) ? remoteFsPath : (remoteFsPath + sep)
+            let remoteDest = base + name
+            let chunkSize = 256 * 1024
+            var offset: UInt64 = 0
+            remoteFsError = nil
+            remoteFsTransferLabel = L10nStore.shared.f("mobile.files.transferring", name)
+            remoteFsTransferProgress = 0
+            defer {
+                remoteFsTransferLabel = nil
+                remoteFsTransferProgress = 0
+            }
+            while true {
+                let chunk = (try? handle.read(upToCount: chunkSize)) ?? Data()
+                let isFirst = offset == 0
+                if chunk.isEmpty && !isFirst { break }
+                let resp = await awaitFsRequest([
+                    "op": "write_chunk",
+                    "path": remoteDest,
+                    "offset": offset,
+                    "data_b64": chunk.base64EncodedString(),
+                    "truncate": isFirst
+                ])
+                guard resp.ok == true else {
+                    remoteFsError = localizedRemoteToolsError(resp.error ?? "write_failed")
+                    return
+                }
+                offset += UInt64(chunk.count)
+                if totalSize > 0 {
+                    remoteFsTransferProgress = min(1.0, Double(offset) / Double(totalSize))
+                }
+                if chunk.count < chunkSize { break }
+            }
+            showToast(L10nStore.shared.t("mobile.files.upload_done"))
+            listRemoteDirectory(path: remoteFsPath)
+        }
+    }
+
+    public func downloadRemoteFile(_ entry: RemoteFsEntry) {
+        guard !entry.is_dir else { return }
+        Task { @MainActor in
+            let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("TallyDownloads", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            let outURL = tmpDir.appendingPathComponent(entry.name)
+            try? FileManager.default.removeItem(at: outURL)
+            FileManager.default.createFile(atPath: outURL.path, contents: nil)
+            guard let handle = try? FileHandle(forWritingTo: outURL) else {
+                remoteFsError = "Unable to create local file"
+                return
+            }
+            defer { try? handle.close() }
+
+            var offset: UInt64 = 0
+            let chunkSize = 256 * 1024
+            remoteFsError = nil
+            remoteFsDownloadedURL = nil
+            remoteFsTransferLabel = L10nStore.shared.f("mobile.files.transferring", entry.name)
+            remoteFsTransferProgress = 0
+            defer {
+                remoteFsTransferLabel = nil
+                remoteFsTransferProgress = 0
+            }
+
+            while true {
+                let resp = await awaitFsRequest([
+                    "op": "read_chunk",
+                    "path": entry.path,
+                    "offset": offset,
+                    "length": chunkSize
+                ])
+                guard resp.ok == true else {
+                    remoteFsError = localizedRemoteToolsError(resp.error ?? "read_failed")
+                    return
+                }
+                let data = resp.data_b64.flatMap { Data(base64Encoded: $0) } ?? Data()
+                if !data.isEmpty {
+                    try? handle.write(contentsOf: data)
+                    offset += UInt64(data.count)
+                }
+                let total = max(entry.size, resp.total_size ?? 0)
+                if total > 0 {
+                    remoteFsTransferProgress = min(1.0, Double(offset) / Double(total))
+                }
+                if resp.eof == true || data.isEmpty { break }
+            }
+            remoteFsDownloadedURL = outURL
+            showToast(L10nStore.shared.t("mobile.files.download_done"))
         }
     }
 
@@ -2606,21 +3221,85 @@ public final class MobileSessionViewModel {
             if let stats = try? decoder.decode(HostVideoStats.self, from: data),
                activeWindowId != 0, stats.windowId == activeWindowId { hostVideoStats = stats }
 
+        case "host_power_state":
+            if let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let locked = (response["hostScreenLocked"] as? Bool) ?? hostScreenLocked
+                let asleep = (response["hostDisplayAsleep"] as? Bool) ?? false
+                let keepAwake = (response["keepAwakeActive"] as? Bool) ?? keepAwakeActive
+                let reason = (response["reason"] as? String) ?? ""
+                let wasBlocked = captureErrorReason == "screen_locked" || captureErrorReason == "display_asleep" || captureErrorReason == "system_sleep"
+                hostScreenLocked = locked
+                hostDisplayAsleep = asleep
+                keepAwakeActive = keepAwake
+                if !locked {
+                    hostUnlocking = false
+                    hostUnlockFeedback = nil
+                }
+                if route == .remote {
+                    if reason == "screen_locked" || reason == "display_asleep" || reason == "system_sleep" {
+                        captureErrorReason = reason
+                        layoutWait?.cancel()
+                        pictureTimeout?.cancel()
+                        videoStage = .failed
+                    } else if (reason == "screen_unlocked" || reason == "awake"), !locked, !asleep,
+                              (wasBlocked || videoStage.isError) {
+                        captureErrorReason = nil
+                        retryRemoteWindow()
+                    }
+                }
+            }
+
+        case "unlock_host_result":
+            if let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let reqId = (response["requestId"] as? String) ?? ""
+                if !reqId.isEmpty, let expected = pendingUnlockRequestId, reqId != expected { return }
+                unlockTimeoutTask?.cancel()
+                hostUnlocking = false
+                let ok = (response["ok"] as? Bool) ?? false
+                let message = ((response["message"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let pwdToSave = pendingUnlockSavePassword
+                pendingUnlockSavePassword = nil
+                pendingUnlockRequestId = nil
+                if ok {
+                    if let pwdToSave, !pwdToSave.isEmpty, !currentHostVaultKey.isEmpty {
+                        BiometricHostVault.savePassword(pwdToSave, for: currentHostVaultKey)
+                    }
+                    refreshSavedUnlockCredential()
+                    hostScreenLocked = false
+                    hostUnlockFeedback = nil
+                    if route == .remote {
+                        captureErrorReason = nil
+                        retryRemoteWindow()
+                    }
+                } else {
+                    hostUnlockFeedback = message.isEmpty ? "未能自动解锁电脑，请核对密码后重试" : message
+                }
+            }
+
         case "capture_state":
-            guard activeWindowId != 0, let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  (response["windowId"] as? NSNumber)?.uint32Value == activeWindowId else { return }
+            guard let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            let wid = (response["windowId"] as? NSNumber)?.uint32Value ?? 0
+            let reason = (response["reason"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let matchesTarget = (wid != 0 && wid == activeWindowId) || (activeWindowId == 0 && route == .remote) || (wid == 0 && route == .remote)
+            guard matchesTarget else { return }
             switch response["state"] as? String {
             case "recovering", "failed":
                 layoutWait?.cancel()
+                captureErrorReason = reason
+                if reason == "screen_locked" { hostScreenLocked = true }
+                if reason == "display_asleep" || reason == "waking_display" { hostDisplayAsleep = true }
                 videoStage = response["state"] as? String == "failed" ? .failed : .recovering
                 if videoStage == .failed { pendingVisit = nil; pictureTimeout?.cancel() }
                 videoSelection &+= 1
                 if videoStage == .recovering { watchFirstPicture() }
-                videoPipeline.resetForWindow(activeWindowId, selection: videoSelection)
-            case "streaming" where [.waiting, .recovering, .failed].contains(videoStage):
+                if activeWindowId != 0 { videoPipeline.resetForWindow(activeWindowId, selection: videoSelection) }
+            case "streaming" where [.waiting, .recovering, .failed, .pictureTimeout].contains(videoStage):
+                captureErrorReason = nil
+                hostDisplayAsleep = false
                 let resuming = videoStage != .waiting
                 videoStage = .inTransit
-                if resuming { watchFirstPicture(); bridge?.requestKeyframe(windowID: activeWindowId) }
+                let targetWid = wid != 0 ? wid : activeWindowId
+                if resuming && targetWid != 0 { watchFirstPicture(); bridge?.requestKeyframe(windowID: targetWid) }
             default: break
             }
 
@@ -2671,6 +3350,7 @@ public final class MobileSessionViewModel {
                 reconcileAlerts()
                 otherUnread[bookStore.lastDeviceID] = nil
                 hostScreenLocked = snap.hostScreenLocked
+                refreshSavedUnlockCredential()
                 if let visit = pendingVisit, !validVisit(visit, pin: visit.pin, window: visit.window) { pendingVisit = nil }
                 keepAwakeActive = snap.keepAwakeActive
                 resolveWatchNotification()
@@ -2721,6 +3401,27 @@ public final class MobileSessionViewModel {
             if let feed = try? decoder.decode(FeedEnvelope.self, from: data),
                agentHookSessions != feed.sessions {
                 agentHookSessions = feed.sessions
+            }
+
+        case "agent_voice_reply_ack":
+            struct AckEnvelope: Decodable {
+                let request_id: String?
+                let session_id: String?
+                let ok: Bool
+                let reason: String?
+            }
+            if let ack = try? decoder.decode(AckEnvelope.self, from: data) {
+                if ack.ok {
+                    showToast(L10nStore.shared.t("mobile.agent.voice_delivered"))
+                } else {
+                    let reason: String = switch ack.reason ?? "" {
+                    case "accessibility_denied": "macOS 缺少辅助功能权限"
+                    case "control_disabled": "电脑端已关闭远程控制"
+                    case "window_not_found": "未找到对应会话窗口"
+                    default: (ack.reason?.isEmpty == false) ? ack.reason! : "unknown"
+                    }
+                    showToast(L10nStore.shared.f("mobile.agent.voice_failed_prefix", reason))
+                }
             }
 
         case "privacy_state":

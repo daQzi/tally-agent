@@ -94,6 +94,7 @@ DP_WIN_API void dp_win_audio_stop(void);
 
 DP_WIN_API int32_t dp_win_set_topmost(uint64_t hwnd_val, int32_t topmost);
 DP_WIN_API int32_t dp_win_set_keep_awake(int32_t enabled);
+DP_WIN_API int32_t dp_win_wake_display(void);
 DP_WIN_API int32_t dp_win_lock_workstation(void);
 
 /// Injects normalized `[0,1]` mouse movement/clicks against `hwnd_val` (0 = primary desktop).

@@ -174,6 +174,7 @@ public enum AgentHookNormalizer {
             command: command?.isEmpty == true ? nil : command,
             pid: raw.pid,
             ancestorPIDs: raw.ancestorPIDs,
+            envContext: raw.envContext,
             timestampMs: raw.timestampMs
         )
     }

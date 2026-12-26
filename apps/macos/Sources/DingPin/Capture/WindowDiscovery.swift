@@ -218,7 +218,7 @@ public enum WindowDiscovery {
 
         AXWindowLookup.activateProcess(pid, windowID: resolvedWindowID)
 
-        if let bundleURL = running?.bundleURL {
+        if axWindow == nil, let bundleURL = running?.bundleURL {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
             config.createsNewApplicationInstance = false
@@ -227,7 +227,7 @@ public enum WindowDiscovery {
 
         if let axWindow {
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(90))
+                try? await Task.sleep(for: .milliseconds(70))
                 AXWindowLookup.activateProcess(pid, windowID: resolvedWindowID)
                 AXWindowLookup.raise(axWindow)
             }

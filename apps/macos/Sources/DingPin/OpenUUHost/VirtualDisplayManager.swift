@@ -19,11 +19,46 @@ final class VirtualDisplayManager {
         }
     }
     var onLifecycleStateChanged: (@MainActor () -> Void)?
+    private var displayObservers: [NSObjectProtocol] = []
 
     init() {
         retirement.onParkedStateChanged = { [weak self] in
             self?.onLifecycleStateChanged?()
         }
+        // Snug v2.16.3 clamshell & wake recovery: re-verify virtual display mode and non-overlapping
+        // placement whenever display parameters change or Mac wakes from sleep/lid close.
+        let screenObs = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleDisplayTopologyChanged()
+            }
+        }
+        let wakeObs = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                self?.handleDisplayTopologyChanged()
+            }
+        }
+        displayObservers = [screenObs, wakeObs]
+    }
+
+    private func handleDisplayTopologyChanged() {
+        guard isActive, displayID != 0 else { return }
+        if CGDisplayIsOnline(displayID) == 0 || CGDisplayCopyDisplayMode(displayID) == nil {
+            OpenUULogger.shared.warn("VD", "virtual display id=\(displayID) offline after screen/clamshell event; re-applying settings")
+            let size = CGSize(width: CGFloat(configuredLogicalSize.width), height: CGFloat(configuredLogicalSize.height))
+            _ = reconfigureIfNeeded(preferredLogicalSize: size)
+        } else {
+            _ = VirtualDisplayTopology.placeVirtualDisplaySafely(id: displayID)
+        }
+        onLifecycleStateChanged?()
     }
 
     var effectiveVirtualDisplayID: CGDirectDisplayID {
@@ -201,6 +236,7 @@ final class VirtualDisplayManager {
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
         }
         guard !Task.isCancelled, displayID == expectedDisplayID, displayBounds != nil else { return false }
+        _ = VirtualDisplayTopology.placeVirtualDisplaySafely(id: expectedDisplayID)
         await VirtualDisplayTopology.shared.waitForSettlement()
         return !Task.isCancelled && displayID == expectedDisplayID && displayBounds != nil
     }
@@ -521,8 +557,12 @@ final class VirtualDisplayManager {
            (initial.width > targetSize.width + 4 || initial.height > targetSize.height + 4) {
             AXWindowLookup.setSize(axWin, PhysicalDisplayRestoreGeometry.preMoveSize(current: initial.size, target: targetSize))
         }
+        let isStageManager = UserDefaults(suiteName: "com.apple.WindowManager")?.bool(forKey: "GloballyEnabled") == true
+        let initialDelayMs = isStageManager ? 120 : 80
+        let settleDelayMs = isStageManager ? 110 : 70
+        let maxPasses = isStageManager ? 5 : 3
         AXWindowLookup.setPosition(axWin, targetOrigin)
-        try? await Task.sleep(for: .milliseconds(80))
+        try? await Task.sleep(for: .milliseconds(initialDelayMs))
         var prevFrame: CGRect?
         let physBounds = physicalDisplayBounds(excluding: virtualDisplayID)
         let virtBounds: CGRect? = {
@@ -530,7 +570,7 @@ final class VirtualDisplayManager {
             let b = CGDisplayBounds(virtualDisplayID)
             return b.width > 0 && b.height > 0 ? b : nil
         }()
-        for pass in 0..<3 {
+        for pass in 0..<maxPasses {
             guard !Task.isCancelled, shouldContinue() else { return false }
             // A position write can be acknowledged before the window actually leaves the VD.
             // Do not expand to desktop width on that screen, even on a later verification pass.
@@ -541,7 +581,7 @@ final class VirtualDisplayManager {
                 AXWindowLookup.setSize(axWin, targetSize)
                 AXWindowLookup.setPosition(axWin, targetOrigin)
             }
-            try? await Task.sleep(for: .milliseconds(70))
+            try? await Task.sleep(for: .milliseconds(settleDelayMs))
             guard !Task.isCancelled, shouldContinue() else { return false }
             let actual = AXWindowLookup.frame(of: axWin)
             if PlacedMobileWindowRecord.matchesRestoredFrame(actual, origin: targetOrigin, size: targetSize) {

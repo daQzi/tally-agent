@@ -101,19 +101,65 @@ struct DingPinApp: App {
         MenuBarExtra {
             MenuBarPopoverView(appState: delegate.appState)
         } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: delegate.appState.isStealthEnabled ? "eye.slash" : "camera.fill")
-                    .symbolRenderingMode(.monochrome)
-                if delegate.appState.totalUnreadCapsuleCount > 0 {
-                    Circle()
-                        .fill(BrushedReelTokens.light.signal)
-                        .frame(width: 5, height: 5)
-                        .offset(x: 2, y: -1)
-                }
-            }
+            Image(nsImage: TallyMenuBarIcon.image(
+                hasUnread: delegate.appState.totalUnreadCapsuleCount > 0,
+                isStealth: delegate.appState.isStealthEnabled
+            ))
             .accessibilityLabel(delegate.appState.totalUnreadCapsuleCount > 0 ? "Tally，有待处理提醒" : "Tally")
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+/// Bespoke 18×18pt macOS menu bar icon matching the Tally rounded-frame + top-right Tally Light brand mark.
+private enum TallyMenuBarIcon {
+    static func image(hasUnread: Bool, isStealth: Bool) -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let img = NSImage(size: size, flipped: false) { _ in
+            let strokeColor: NSColor = hasUnread ? NSColor.labelColor : NSColor.black
+            strokeColor.setStroke()
+            strokeColor.setFill()
+
+            // Outer rounded monitor/tally chassis (optical match with macOS 18pt menu bar icons)
+            let frameRect = NSRect(x: 2.0, y: 2.5, width: 14.0, height: 13.0)
+            let framePath = NSBezierPath(roundedRect: frameRect, xRadius: 3.4, yRadius: 3.4)
+            framePath.lineWidth = 1.5
+            framePath.stroke()
+
+            // Subtle inner bottom-left window frame divider echoing the Tally app icon
+            let innerRect = NSRect(x: 4.4, y: 4.7, width: 6.4, height: 6.2)
+            let innerPath = NSBezierPath(roundedRect: innerRect, xRadius: 1.3, yRadius: 1.3)
+            innerPath.lineWidth = 1.0
+            strokeColor.withAlphaComponent(0.55).setStroke()
+            innerPath.stroke()
+
+            if isStealth {
+                // Stealth slash across the Tally frame
+                strokeColor.setStroke()
+                let slash = NSBezierPath()
+                slash.move(to: NSPoint(x: 3.2, y: 3.5))
+                slash.line(to: NSPoint(x: 14.8, y: 14.5))
+                slash.lineWidth = 1.5
+                slash.lineCapStyle = .round
+                slash.stroke()
+            } else {
+                // Top-right Tally Light dot: solid vermilion when unread, crisp monochrome indicator when idle
+                let dotRect = NSRect(x: 11.4, y: 10.6, width: 3.1, height: 3.1)
+                let dotPath = NSBezierPath(ovalIn: dotRect)
+                if hasUnread {
+                    NSColor(srgbRed: 0.90, green: 0.23, blue: 0.19, alpha: 1.0).setFill()
+                    dotPath.fill()
+                } else {
+                    strokeColor.setFill()
+                    dotPath.fill()
+                }
+            }
+            return true
+        }
+        // Template mode in idle/stealth adapts automatically to any menu bar wallpaper;
+        // colored mode when unread preserves the vivid Tally Red Light while still adapting frame stroke via labelColor.
+        img.isTemplate = !hasUnread
+        return img
     }
 }
 
@@ -228,13 +274,27 @@ private struct MenuBarPopoverView: View {
             // 3. 胶囊与快捷操作
             VStack(spacing: 4) {
                 MenuActionRow(
-                    title: appState.studioDrawerState.isVisible ? "隐藏顶部悬浮胶囊" : "显示顶部悬浮胶囊",
+                    title: appState.studioDrawerState.isVisible ? "隐藏桌面悬浮胶囊" : "显示桌面悬浮胶囊",
                     symbol: appState.studioDrawerState.isVisible ? "capsule.fill" : "capsule",
                     shortcut: "",
                     palette: palette,
-                    tooltip: "显示或隐藏屏幕顶部的 Tally Agent 悬浮胶囊"
+                    tooltip: "显示或隐藏 Tally Agent 悬浮胶囊"
                 ) {
                     appState.toggleCapsuleVisibility()
+                }
+
+                MenuActionRow(
+                    title: appState.isAlertsMutedEffective ? "恢复提醒" : "暂停提醒 30 分钟",
+                    symbol: appState.isAlertsMutedEffective ? "bell.fill" : "bell.slash",
+                    shortcut: "",
+                    palette: palette,
+                    tooltip: "暂时静音胶囊与系统提醒"
+                ) {
+                    if appState.isAlertsMutedEffective {
+                        appState.resumeAlerts()
+                    } else {
+                        appState.muteAlertsFor(minutes: 30)
+                    }
                 }
 
                 MenuActionRow(
@@ -259,7 +319,7 @@ private struct MenuBarPopoverView: View {
                     symbol: "gearshape",
                     shortcut: "⌘,",
                     palette: palette,
-                    tooltip: "管理模型、通知和声音"
+                    tooltip: "管理胶囊、提醒与手机远控设置"
                 ) {
                     appState.showSettings()
                 }

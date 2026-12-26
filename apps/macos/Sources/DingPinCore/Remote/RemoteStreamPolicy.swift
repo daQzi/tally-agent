@@ -138,13 +138,14 @@ public enum StreamQualityMode: UInt32, Sendable, Equatable {
     case low = 4
     case locked = 5
     case stable = 6
+    case unlimited = 99
 
     /// The client's target before applying network and congestion limits.
     public func targetFPS(requestedFPS: Int) -> Int {
         let cap: Int
         switch self {
         case .stable: return RemoteStreamPolicy.stableTargetFPS(requestedFPS: requestedFPS)
-        case .auto, .high: cap = 120
+        case .auto, .high, .unlimited: cap = 120
         case .locked: cap = 60
         case .balanced: cap = 45
         case .smooth: cap = 30

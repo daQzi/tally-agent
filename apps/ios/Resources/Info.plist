@@ -57,6 +57,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Used to scan the pairing QR code shown on your computer in Tally.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Tally uses Face ID to verify your identity before unlocking your paired computer.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Used to discover and connect directly to Tally desktop hosts on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>

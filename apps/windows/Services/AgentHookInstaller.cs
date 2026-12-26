@@ -64,27 +64,29 @@ internal sealed class AgentHookInstaller
 
     internal static string[] ExpectedEventNames(AgentKind kind) => kind switch
     {
-        AgentKind.ClaudeCode => ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure"],
-        AgentKind.Codex => ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Stop", "Interrupt"],
-        AgentKind.WorkBuddy => ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure"],
-        AgentKind.DeepSeekHarness => ["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "SubagentStop"],
-        AgentKind.Antigravity => ["SessionStart", "PreInvocation", "PreToolUse", "Stop"],
-        AgentKind.GeminiCLI => ["BeforeAgent", "BeforeTool", "Notification", "AfterAgent"],
-        AgentKind.Cursor => ["beforeSubmitPrompt", "beforeShellExecution", "beforeMCPExecution", "stop"],
-        AgentKind.Cline => ["TaskStart", "UserPromptSubmit", "PreToolUse", "TaskComplete", "TaskCancel"],
-        AgentKind.OpenCode => ["permission.asked", "question.asked", "session.idle", "session.error", "session.status"],
-        AgentKind.CopilotCLI => ["sessionStart", "userPromptSubmitted", "preToolUse", "permissionRequest", "errorOccurred", "sessionEnd"],
-        AgentKind.KimiCode => ["UserPromptSubmit", "PreToolUse", "Notification", "Stop", "StopFailure"],
-        AgentKind.Qoder => ["UserPromptSubmit", "PreToolUse", "Notification", "Stop"],
-        AgentKind.QwenCode => ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"],
-        AgentKind.IFlow => ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"],
-        AgentKind.Augment => ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"],
-        AgentKind.Windsurf => ["post_response", "pre_run_command", "pre_prompt"],
-        AgentKind.Trae => ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"],
-        AgentKind.FactoryDroid => ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"],
-        AgentKind.Kiro => ["userPromptSubmit", "preToolUse", "agentStop"],
+        AgentKind.ClaudeCode => ["PermissionRequest", "Notification", "Stop", "StopFailure"],
+        AgentKind.Codex => ["PermissionRequest", "Stop", "Interrupt"],
+        AgentKind.WorkBuddy => ["PermissionRequest", "Notification", "Stop", "StopFailure"],
+        AgentKind.DeepSeekHarness => ["Stop"],
+        AgentKind.Antigravity => ["PreToolUse", "Stop"],
+        AgentKind.GeminiCLI => ["Notification", "AfterAgent"],
+        AgentKind.Cursor => ["stop"],
+        AgentKind.Cline => ["TaskComplete", "TaskCancel"],
+        AgentKind.OpenCode => ["permission.asked", "question.asked", "session.idle", "session.error"],
+        AgentKind.CopilotCLI => ["permissionRequest", "errorOccurred", "sessionEnd"],
+        AgentKind.KimiCode => ["Notification", "Stop", "StopFailure"],
+        AgentKind.Qoder => ["Notification", "Stop"],
+        AgentKind.QwenCode => ["Notification", "Stop"],
+        AgentKind.IFlow => ["Notification", "Stop"],
+        AgentKind.Augment => ["Notification", "Stop"],
+        AgentKind.Windsurf => ["post_response"],
+        AgentKind.Trae => ["Notification", "Stop"],
+        AgentKind.FactoryDroid => ["Notification", "Stop"],
+        AgentKind.Kiro => ["agentStop"],
         _ => []
     };
+
+    private static readonly string[] LegacyClineEventNames = ["TaskStart", "UserPromptSubmit", "PreToolUse"];
 
     internal List<AgentKind> AutoInstallDetected(IEnumerable<string>? disabledAgents = null)
     {
@@ -134,15 +136,28 @@ internal sealed class AgentHookInstaller
             var text = File.ReadAllText(primary);
             if (text.Contains(Marker, StringComparison.Ordinal))
             {
+                var expected = ExpectedEventNames(kind).ToHashSet(StringComparer.Ordinal);
                 if (kind == AgentKind.Codex)
                 {
                     if (codexEnabled != true || ReadJsonObject(primary)["hooks"] is not JsonObject map)
                         return AgentInstallStatus.NeedsUpdate;
-                    var complete = ExpectedEventNames(kind).All(ev => map[ev] is JsonArray entries &&
+                    var complete = expected.All(ev => map[ev] is JsonArray entries &&
                         entries.OfType<JsonObject>().Any(entry => entry["hooks"] is JsonArray leaves &&
                             leaves.OfType<JsonObject>().Any(leaf => leaf["type"]?.ToString() == "command" &&
                                 leaf["command"]?.ToString() == CommandString(kind, ev))));
-                    return complete ? AgentInstallStatus.Installed : AgentInstallStatus.NeedsUpdate;
+                    var hasStale = map.Any(kv => !expected.Contains(kv.Key) && ContainsTallyCommandInEntries(kv.Value));
+                    return (complete && !hasStale) ? AgentInstallStatus.Installed : AgentInstallStatus.NeedsUpdate;
+                }
+                else if (kind == AgentKind.Antigravity)
+                {
+                    if (ReadJsonObject(primary)[Marker] is not JsonObject block)
+                        return AgentInstallStatus.NeedsUpdate;
+                    var blockKeys = block.Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal);
+                    if (!blockKeys.SetEquals(expected))
+                        return AgentInstallStatus.NeedsUpdate;
+                    if (block["PreToolUse"] is JsonArray preArr &&
+                        preArr.OfType<JsonObject>().FirstOrDefault()?["matcher"]?.ToString() == "*")
+                        return AgentInstallStatus.NeedsUpdate;
                 }
                 else if (kind == AgentKind.DeepSeekHarness)
                 {
@@ -160,12 +175,14 @@ internal sealed class AgentHookInstaller
                 {
                     return AgentInstallStatus.NeedsUpdate;
                 }
-                foreach (var evName in ExpectedEventNames(kind))
+                foreach (var evName in expected)
                 {
                     var markerToken = kind == AgentKind.OpenCode ? $"\"{evName}\"" : $"--event {evName}";
                     if (!text.Contains(markerToken, StringComparison.Ordinal))
                         return AgentInstallStatus.NeedsUpdate;
                 }
+                if (HasStaleTallyEvent(text, kind, expected))
+                    return AgentInstallStatus.NeedsUpdate;
                 return AgentInstallStatus.Installed;
             }
         }
@@ -204,6 +221,16 @@ internal sealed class AgentHookInstaller
             }
         }
 
+        foreach (var legacyEv in LegacyClineEventNames)
+        {
+            var legacyPath = Path.Combine(hooksDir, legacyEv + ".ps1");
+            if (File.Exists(legacyPath) && File.ReadAllText(legacyPath).Contains(Marker, StringComparison.Ordinal))
+            {
+                tallyManaged++;
+                needsUpdate = true;
+            }
+        }
+
         if (tallyManaged > 0)
             return (needsUpdate || missing > 0) ? AgentInstallStatus.NeedsUpdate : AgentInstallStatus.Installed;
 
@@ -228,7 +255,7 @@ internal sealed class AgentHookInstaller
         {
             case AgentKind.ClaudeCode:
                 InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.ClaudeCode), AgentKind.ClaudeCode,
-                    [("UserPromptSubmit", ""), ("PreToolUse", "*"), ("PermissionRequest", ""), ("Notification", ""), ("Stop", ""), ("StopFailure", "")],
+                    [("PermissionRequest", ""), ("Notification", ""), ("Stop", ""), ("StopFailure", "")],
                     includeTimeout: false, useNamePrefix: false);
                 break;
             case AgentKind.Codex:
@@ -240,21 +267,21 @@ internal sealed class AgentHookInstaller
                 break;
             case AgentKind.WorkBuddy:
                 InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.WorkBuddy), AgentKind.WorkBuddy,
-                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", "*"), ("PermissionRequest", null), ("Notification", null), ("Stop", null), ("StopFailure", null)],
+                    [("PermissionRequest", null), ("Notification", null), ("Stop", null), ("StopFailure", null)],
                     includeTimeout: false, useNamePrefix: false);
                 break;
             case AgentKind.DeepSeekHarness:
             {
                 var hooksPath = PrimaryConfigPath(AgentKind.DeepSeekHarness);
                 InstallMatcherHooksJson(hooksPath, AgentKind.DeepSeekHarness,
-                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", null), ("Stop", null), ("SubagentStop", null)],
+                    [("Stop", null)],
                     includeTimeout: false, useNamePrefix: false);
                 InstallDeepSeekCordisPatch(DshCordisPatchPath, hooksPath);
                 break;
             }
             case AgentKind.GeminiCLI:
                 InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.GeminiCLI), AgentKind.GeminiCLI,
-                    [("BeforeAgent", "*"), ("BeforeTool", "*"), ("Notification", "*"), ("AfterAgent", "*")],
+                    [("Notification", "*"), ("AfterAgent", "*")],
                     includeTimeout: true, useNamePrefix: true);
                 break;
             case AgentKind.Cursor:
@@ -277,17 +304,17 @@ internal sealed class AgentHookInstaller
                 break;
             case AgentKind.QwenCode:
                 InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.QwenCode), AgentKind.QwenCode,
-                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", ".*"), ("Notification", null), ("Stop", null)],
+                    [("Notification", null), ("Stop", null)],
                     includeTimeout: false, useNamePrefix: false);
                 break;
             case AgentKind.IFlow:
                 InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.IFlow), AgentKind.IFlow,
-                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", "*"), ("Notification", null), ("Stop", null)],
+                    [("Notification", null), ("Stop", null)],
                     includeTimeout: false, useNamePrefix: false);
                 break;
             case AgentKind.Augment:
                 InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.Augment), AgentKind.Augment,
-                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", "*"), ("Notification", null), ("Stop", null)],
+                    [("Notification", null), ("Stop", null)],
                     includeTimeout: false, useNamePrefix: false);
                 break;
             case AgentKind.Windsurf:
@@ -298,12 +325,12 @@ internal sealed class AgentHookInstaller
                 break;
             case AgentKind.Trae:
                 InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.Trae), AgentKind.Trae,
-                    [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", "*"), ("Notification", null), ("Stop", null)],
+                    [("Notification", null), ("Stop", null)],
                     includeTimeout: false, useNamePrefix: false);
                 break;
             case AgentKind.FactoryDroid:
                 InstallMatcherHooksJson(PrimaryConfigPath(AgentKind.FactoryDroid), AgentKind.FactoryDroid,
-                    [("SessionStart", ""), ("UserPromptSubmit", ""), ("PreToolUse", "*"), ("Notification", ""), ("Stop", "")],
+                    [("Notification", ""), ("Stop", "")],
                     includeTimeout: false, useNamePrefix: false);
                 break;
             case AgentKind.Kiro:
@@ -471,14 +498,75 @@ internal sealed class AgentHookInstaller
     {
         var command = leaf["command"]?.ToString()?.Replace('\\', '/');
         return command != null && System.Text.RegularExpressions.Regex.IsMatch(command,
-            """^"[^"\r\n]*/tally-hook\.exe" --agent [a-z0-9-]+ --event [A-Za-z0-9_]+( --json-stdout)?$""");
+            """^"[^"\r\n]*/tally-hook\.exe" --agent [a-z0-9-]+ --event [A-Za-z0-9_.-]+( --json-stdout)?$""");
+    }
+
+    private static bool ContainsTallyCommandInEntries(JsonNode? node)
+    {
+        if (node is not JsonArray arr) return false;
+        foreach (var entry in arr.OfType<JsonObject>())
+        {
+            if (entry["hooks"] is JsonArray leaves)
+            {
+                if (leaves.OfType<JsonObject>().Any(IsTallyCommand)) return true;
+            }
+            else if (IsTallyCommand(entry))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasStaleTallyEvent(string text, AgentKind agent, HashSet<string> expected)
+    {
+        if (agent == AgentKind.OpenCode)
+            return text.Contains("\"session.status\"", StringComparison.Ordinal);
+        var pattern = "--agent " + System.Text.RegularExpressions.Regex.Escape(agent.CliIdentifier()) + " --event ([A-Za-z0-9_.-]+)";
+        foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(text, pattern))
+        {
+            var ev = match.Groups[1].Value;
+            if (!expected.Contains(ev)) return true;
+        }
+        return false;
     }
 
     private void InstallMatcherHooksJson(string path, AgentKind agent, (string Name, string? Matcher)[] events, bool includeTimeout, bool useNamePrefix)
     {
         var root = ReadJsonObject(path);
         var hooksMap = (root["hooks"] ??= new JsonObject()).AsObject();
+        var expectedSet = events.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
         var changed = false;
+
+        foreach (var key in hooksMap.Select(kv => kv.Key).Where(k => !expectedSet.Contains(k)).ToArray())
+        {
+            if (hooksMap[key] is not JsonArray arr) continue;
+            var keyModified = false;
+            foreach (var entry in arr.OfType<JsonObject>().ToArray())
+            {
+                if (entry["hooks"] is JsonArray leaves)
+                {
+                    var before = leaves.Count;
+                    foreach (var leaf in leaves.OfType<JsonObject>().Where(IsTallyCommand).ToArray()) leaves.Remove(leaf);
+                    if (leaves.Count != before)
+                    {
+                        keyModified = true;
+                        if (leaves.Count == 0) arr.Remove(entry);
+                    }
+                }
+                else if (IsTallyCommand(entry))
+                {
+                    arr.Remove(entry);
+                    keyModified = true;
+                }
+            }
+            if (keyModified)
+            {
+                changed = true;
+                if (arr.Count == 0) hooksMap.Remove(key);
+            }
+        }
+
         foreach (var (evName, matcher) in events)
         {
             var existing = (hooksMap[evName] ??= new JsonArray()).AsArray();
@@ -545,6 +633,14 @@ internal sealed class AgentHookInstaller
         var root = ReadJsonObject(path);
         root["version"] ??= 1;
         var hooksMap = root["hooks"] as JsonObject ?? new JsonObject();
+        var expected = ExpectedEventNames(AgentKind.Cursor).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in hooksMap.Select(kv => kv.Key).Where(k => !expected.Contains(k)).ToArray())
+        {
+            if (hooksMap[key] is not JsonArray arr) continue;
+            var keptLegacy = arr.Where(n => !ContainsMarker(n)).Select(n => n!.DeepClone()).ToArray();
+            if (keptLegacy.Length == 0) hooksMap.Remove(key);
+            else hooksMap[key] = new JsonArray(keptLegacy);
+        }
         foreach (var evName in ExpectedEventNames(AgentKind.Cursor))
         {
             var existing = hooksMap[evName] as JsonArray ?? new JsonArray();
@@ -560,7 +656,15 @@ internal sealed class AgentHookInstaller
     {
         var root = ReadJsonObject(path);
         var hooksMap = root["hooks"] as JsonObject ?? new JsonObject();
-        foreach (var evName in new[] { "post_response", "pre_run_command", "pre_prompt" })
+        var expected = ExpectedEventNames(AgentKind.Windsurf).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in hooksMap.Select(kv => kv.Key).Where(k => !expected.Contains(k)).ToArray())
+        {
+            if (hooksMap[key] is not JsonArray arr) continue;
+            var keptLegacy = arr.Where(n => !ContainsMarker(n)).Select(n => n!.DeepClone()).ToArray();
+            if (keptLegacy.Length == 0) hooksMap.Remove(key);
+            else hooksMap[key] = new JsonArray(keptLegacy);
+        }
+        foreach (var evName in ExpectedEventNames(AgentKind.Windsurf))
         {
             var existing = hooksMap[evName] as JsonArray ?? new JsonArray();
             var kept = new JsonArray(existing.Where(n => !ContainsMarker(n)).Select(n => n!.DeepClone()).ToArray());
@@ -614,7 +718,7 @@ internal sealed class AgentHookInstaller
             $"// Auto-managed by Tally (tally-hook). Safe to remove cleanly from Tally Settings.\n" +
             $"import {{ spawnSync }} from \"node:child_process\";\n\n" +
             $"const HOOK_BIN = \"{escaped}\";\n" +
-            $"const TRACKED = new Set([\"permission.asked\", \"question.asked\", \"session.idle\", \"session.error\", \"session.status\"]);\n\n" +
+            $"const TRACKED = new Set([\"permission.asked\", \"question.asked\", \"session.idle\", \"session.error\"]);\n\n" +
             $"export const TallyHookPlugin = async () => ({{\n" +
             $"  event: async ({{ event }}) => {{\n" +
             $"    if (!event || !TRACKED.has(event.type)) return;\n" +
@@ -633,21 +737,9 @@ internal sealed class AgentHookInstaller
         var root = ReadJsonObject(path);
         root[Marker] = new JsonObject
         {
-            ["SessionStart"] = new JsonArray(new JsonObject
-            {
-                ["type"] = "command",
-                ["command"] = CommandString(AgentKind.Antigravity, "SessionStart", forceStdoutJson: true),
-                ["timeout"] = 5
-            }),
-            ["PreInvocation"] = new JsonArray(new JsonObject
-            {
-                ["type"] = "command",
-                ["command"] = CommandString(AgentKind.Antigravity, "PreInvocation", forceStdoutJson: true),
-                ["timeout"] = 5
-            }),
             ["PreToolUse"] = new JsonArray(new JsonObject
             {
-                ["matcher"] = "*",
+                ["matcher"] = "ask_question|request_user_input",
                 ["hooks"] = new JsonArray(new JsonObject
                 {
                     ["type"] = "command",
@@ -706,6 +798,12 @@ internal sealed class AgentHookInstaller
     private void InstallClineHookScripts(string dir)
     {
         Directory.CreateDirectory(dir);
+        foreach (var legacyEv in LegacyClineEventNames)
+        {
+            var legacyPath = Path.Combine(dir, legacyEv + ".ps1");
+            if (File.Exists(legacyPath) && File.ReadAllText(legacyPath).Contains(Marker, StringComparison.Ordinal))
+                File.Delete(legacyPath);
+        }
         foreach (var ev in ExpectedEventNames(AgentKind.Cline))
         {
             var path = Path.Combine(dir, ev + ".ps1");
@@ -726,7 +824,7 @@ internal sealed class AgentHookInstaller
     private static void RemoveClineHookScripts(string dir)
     {
         if (!Directory.Exists(dir)) return;
-        foreach (var ev in ExpectedEventNames(AgentKind.Cline))
+        foreach (var ev in ExpectedEventNames(AgentKind.Cline).Concat(LegacyClineEventNames))
         {
             var path = Path.Combine(dir, ev + ".ps1");
             if (File.Exists(path) && File.ReadAllText(path).Contains(Marker, StringComparison.Ordinal))

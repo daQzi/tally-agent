@@ -269,40 +269,62 @@ struct CapsuleDockGeometryTests {
         let cozy = CapsuleDockGeometry.capsuleSize(edge: .top, sizePreset: .cozy, state: .resting, unreadCount: 0)
         #expect(mini.width < compact.width && compact.width < cozy.width)
         #expect(mini.height < compact.height && compact.height < cozy.height)
-        #expect(compact.width == 60 && compact.height == 26)
+        #expect(compact.width == 52 && compact.height == 22)
 
         let tuckedSide = CapsuleDockGeometry.capsuleSize(edge: .right, sizePreset: .compact, state: .tucked, unreadCount: 0)
-        #expect(tuckedSide.width == 8)
+        #expect(tuckedSide.width == 11 && tuckedSide.height == 44)
 
         #expect(CapsuleDockGeometry.defaultSideRatioAvoidingOverlap(occupiedRightMidBand: true) <
                 CapsuleDockGeometry.defaultSideRatioAvoidingOverlap(occupiedRightMidBand: false))
     }
 
-    @Test("Mini preset matches the compact companion capsule design sizes")
+    @Test("Mini preset matches the slim Precision Utility capsule design sizes")
     func miniPresetDesignSizes() {
         let topResting = CapsuleDockGeometry.capsuleSize(edge: .top, sizePreset: .mini, state: .resting, unreadCount: 0)
-        #expect(topResting == CGSize(width: 52, height: 22))
+        #expect(topResting == CGSize(width: 44, height: 18))
 
         let topActive = CapsuleDockGeometry.capsuleSize(edge: .top, sizePreset: .mini, state: .active, unreadCount: 1)
-        #expect(topActive == CGSize(width: 64, height: 22))
+        #expect(topActive == CGSize(width: 56, height: 18))
 
         let topUnread = CapsuleDockGeometry.capsuleSize(edge: .top, sizePreset: .mini, state: .unread, unreadCount: 1)
-        #expect(topUnread == CGSize(width: 74, height: 24))
+        #expect(topUnread == CGSize(width: 64, height: 20))
 
         let topTucked = CapsuleDockGeometry.capsuleSize(edge: .top, sizePreset: .mini, state: .tucked, unreadCount: 0)
         #expect(topTucked == CGSize(width: 40, height: 8))
 
         let sideResting = CapsuleDockGeometry.capsuleSize(edge: .left, sizePreset: .mini, state: .resting, unreadCount: 0)
-        #expect(sideResting == CGSize(width: 22, height: 46))
+        #expect(sideResting == CGSize(width: 18, height: 40))
 
         let sideActive = CapsuleDockGeometry.capsuleSize(edge: .left, sizePreset: .mini, state: .active, unreadCount: 1)
-        #expect(sideActive == CGSize(width: 22, height: 52))
+        #expect(sideActive == CGSize(width: 18, height: 46))
 
         let sideUnread = CapsuleDockGeometry.capsuleSize(edge: .right, sizePreset: .mini, state: .unread, unreadCount: 1)
-        #expect(sideUnread == CGSize(width: 24, height: 56))
+        #expect(sideUnread == CGSize(width: 20, height: 50))
 
         let sideTucked = CapsuleDockGeometry.capsuleSize(edge: .right, sizePreset: .mini, state: .tucked, unreadCount: 0)
-        #expect(sideTucked == CGSize(width: 6, height: 32))
+        #expect(sideTucked == CGSize(width: 10, height: 40))
+    }
+
+    @Test("Side-edge drag right up to bezel keeps tucked and resting handles visible and flush")
+    func sideBezelDragAndTuckVisibility() {
+        let rightBezelFrame = CGRect(x: mainVisible.maxX - 44, y: mainVisible.midY, width: 44, height: 18)
+        let anchor = CapsuleDockGeometry.resolveSnap(
+            dragFrame: rightBezelFrame,
+            pointer: CGPoint(x: mainVisible.maxX, y: mainVisible.midY),
+            visibleFrame: mainVisible,
+            displayID: 1,
+            allowFreeFloat: true
+        )
+        #expect(anchor.edge == .right)
+
+        for state in [CapsulePresentationState.resting, .tucked] {
+            let size = CapsuleDockGeometry.capsuleSize(edge: .right, sizePreset: .mini, state: state, unreadCount: 0)
+            #expect(size.width >= 10 && size.height >= 40)
+            let capFrame = CapsuleDockGeometry.computeCapsuleFrame(anchor: anchor, capsuleSize: size, visibleFrame: mainVisible)
+            let layout = CapsuleDockGeometry.computeContainerLayout(capsuleFrame: capFrame, edge: .right, accessorySize: nil, visibleFrame: mainVisible)
+            #expect(mainVisible.contains(layout.panelFrame))
+            #expect(abs(capFrame.maxX - mainVisible.maxX) <= 1)
+        }
     }
 
     @Test("Compact capsule count badges cap at 99+ and hide zero or negative values")

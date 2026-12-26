@@ -40,7 +40,7 @@ public struct LaunchIntroOverlayView: View {
                 }
 
                 LaunchCameraScene(progress: staticScene ? 1 : cameraProgress,
-                                  tagline: L10n.tr("app.tagline", default: "给重要窗口，装一盏哨灯。"))
+                                  tagline: L10n.tr("app.tagline", default: "代码等你，手机接手。"))
                     .padding(.top, geometry.safeAreaInsets.top)
                     .padding(.bottom, max(geometry.safeAreaInsets.bottom, 24) + BrushedReelTokens.touchSize)
 

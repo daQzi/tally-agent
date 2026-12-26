@@ -5,8 +5,8 @@
         xmlns:sharedctrl="clr-namespace:DingPin.Windows.UI.Controls;assembly=Tally.Shared"
         xmlns:svc="clr-namespace:DingPin.Windows.Services;assembly=Tally.Shared"
         Title="Tally Agent" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI"
-        Width="400" Height="560"
-        MinWidth="360" MinHeight="460"
+        Width="420" Height="560"
+        MinWidth="390" MinHeight="480"
         Background="{DynamicResource DpCanvasBrush}"
         TextElement.Foreground="{DynamicResource DpInkBrush}"
         PreviewKeyDown="OnWindowPreviewKeyDown"
@@ -19,20 +19,22 @@
 
         <Border x:Name="TopNavigationBar" Grid.Row="0" Background="{DynamicResource DpTopbarBrush}"
                 BorderBrush="{DynamicResource DpBorderBrush}" BorderThickness="0,0,0,1">
-            <DockPanel Margin="12,8" LastChildFill="True">
+            <DockPanel Margin="12,7" LastChildFill="True">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                    <sharedctrl:PrismBrandMark Height="22" Width="22" />
-                    <TextBlock Text="Tally" FontSize="15" FontWeight="SemiBold" Margin="6,0,0,0" VerticalAlignment="Center" />
+                    <sharedctrl:PrismBrandMark Height="20" Width="20" />
+                    <TextBlock Text="Tally" FontSize="14.5" FontWeight="SemiBold" Margin="6,0,0,0" VerticalAlignment="Center" />
                 </StackPanel>
-                <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <Button x:Name="TopNavAgentBtn" Click="OnNavClicked" Tag="agent" Content="Agent"
-                            Style="{StaticResource FluidGhostButtonStyle}" Padding="9,4" Margin="0,0,4,0" />
-                    <Button x:Name="TopNavRemoteBtn" Click="OnNavClicked" Tag="remote"
-                            Content="{Binding [agent.compact.phone_remote], Source={x:Static svc:L10nService.Instance}}"
-                            Style="{StaticResource FluidGhostButtonStyle}" Padding="9,4" Margin="0,0,4,0" />
+                <Button x:Name="HeaderCapsuleToggleBtn" DockPanel.Dock="Right" Click="OnHeaderCapsuleToggleClicked"
+                        Content="胶囊开" Style="{StaticResource FluidGhostButtonStyle}"
+                        Padding="8,3" Margin="6,0,0,0" FontSize="11" VerticalAlignment="Center" />
+                <WrapPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Button x:Name="TopNavAgentBtn" Click="OnNavClicked" Tag="agent" Content="会话"
+                            Style="{StaticResource FluidGhostButtonStyle}" Padding="10,4" Margin="0,0,4,0" />
+                    <Button x:Name="TopNavRemoteBtn" Click="OnNavClicked" Tag="remote" Content="远控"
+                            Style="{StaticResource FluidGhostButtonStyle}" Padding="10,4" Margin="0,0,4,0" />
                     <Button x:Name="TopNavSettingsBtn" Click="OnNavClicked" Tag="settings"
                             Content="{Binding [settings.compact.title], Source={x:Static svc:L10nService.Instance}}"
-                            Style="{StaticResource FluidGhostButtonStyle}" Padding="9,4" />
+                            Style="{StaticResource FluidGhostButtonStyle}" Padding="10,4" />
                 </WrapPanel>
             </DockPanel>
         </Border>
@@ -40,124 +42,123 @@
         <Rectangle Grid.Row="1" Fill="{DynamicResource DpSkyBrush}" IsHitTestVisible="False" />
 
         <!-- Main Workspace Content -->
-        <Grid x:Name="MainContent" Grid.Row="1" Margin="14">
+        <Grid x:Name="MainContent" Grid.Row="1" Margin="12">
             <!-- 1. Agent Companion Page -->
             <ScrollViewer x:Name="AgentPanel" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
-                    <DockPanel Margin="0,0,0,12">
-                        <Button DockPanel.Dock="Right" Content="自动扫描接入" Click="OnAutoInstallAgentsClicked"
-                                Style="{StaticResource FluidPrimaryButtonStyle}" Padding="12,6" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding [nav.agent_companion], Source={x:Static svc:L10nService.Instance}}"
-                                   Style="{StaticResource ReelPageTitleStyle}" VerticalAlignment="Center" />
+                    <DockPanel Margin="0,0,0,10">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="MuteAlertsBtn" Content="静音 30m" Click="OnMuteAlertsClicked"
+                                    Style="{StaticResource FluidGhostButtonStyle}" Padding="8,4" Margin="0,0,6,0" FontSize="11.5" />
+                            <Button x:Name="MarkAllHandledBtn" Content="全部已读" Click="OnMarkAllHandledClicked"
+                                    Style="{StaticResource FluidGhostButtonStyle}" Padding="8,4" Margin="0,0,6,0" FontSize="11.5" Visibility="Collapsed" />
+                            <Button Content="重检工具" Click="OnAutoInstallAgentsClicked"
+                                    Style="{StaticResource FluidGhostButtonStyle}" Padding="8,4" FontSize="11.5" />
+                        </StackPanel>
+                        <TextBlock x:Name="AgentSummaryBadgeText" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource DpInkBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                     </DockPanel>
 
                     <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
-                            BorderThickness="1" CornerRadius="14" Padding="14" Margin="0,0,0,12">
+                            BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,0,10">
                         <StackPanel>
-                            <DockPanel Margin="0,0,0,8">
-                                <TextBlock x:Name="AgentSummaryBadgeText" DockPanel.Dock="Right" FontSize="12"
-                                           Foreground="{DynamicResource DpMutedBrush}" VerticalAlignment="Center" />
-                                <TextBlock Text="实时 Coding Agent 动态" FontSize="14.5" FontWeight="Medium" />
-                            </DockPanel>
                             <TextBlock x:Name="AgentEmptyHint"
-                                       Text="已自动监听本机 19+ Coding Agent（Claude Code / Codex / Cursor / Gemini CLI / Antigravity 等）。任务需要确认、完成或异常时会立刻弹出提醒并支持一键跳回原窗口。"
+                                       Text="已自动监听本机 19+ Coding Agent（Claude Code / Codex / Cursor / Gemini CLI 等）。需要确认或异常时弹出单行轻提示，切回原窗口自动消退。"
                                        Foreground="{DynamicResource DpMutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,4" />
                             <StackPanel x:Name="AgentSessionsPanel" />
-                        </StackPanel>
-                    </Border>
-
-                    <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
-                            BorderThickness="1" CornerRadius="14" Padding="14">
-                        <StackPanel>
-                            <TextBlock Text="快捷入口" FontSize="13.5" FontWeight="Medium" Margin="0,0,0,6" />
-                            <TextBlock Text="离开电脑时可通过手机版 Tally Agent 接收实时通知、查看电脑桌面或直接发送语音回复草稿。"
-                                       Foreground="{DynamicResource DpMutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10" />
-                            <WrapPanel>
-                                <Button Content="打开手机远控配对" Click="OnJumpToRemoteClicked"
-                                        Style="{StaticResource FluidGhostButtonStyle}" Margin="0,0,8,6" Padding="12,6" />
-                                <Button Content="管理 Agent 集成与推送" Click="OnJumpToAgentSettingsClicked"
-                                        Style="{StaticResource FluidGhostButtonStyle}" Margin="0,0,0,6" Padding="12,6" />
-                            </WrapPanel>
                         </StackPanel>
                     </Border>
                 </StackPanel>
             </ScrollViewer>
 
-            <!-- 2. Mobile Remote Page (compact vertical layout for 400px companion width) -->
+            <!-- 2. Mobile Remote Page (compact vertical layout for 420px companion width) -->
             <ScrollViewer x:Name="RemotePanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
-                    <TextBlock Text="{Binding [settings.remote.panel_title], Source={x:Static svc:L10nService.Instance}}"
-                               Style="{StaticResource ReelPageTitleStyle}" Margin="0,0,0,12" />
+                    <DockPanel Margin="0,0,0,10">
+                        <Button x:Name="RemoteHostPowerBtn" DockPanel.Dock="Right" Content="暂停远控"
+                                Click="OnToggleRemoteHostPowerClicked"
+                                Style="{StaticResource FluidGhostButtonStyle}" Padding="10,4" FontSize="11.5" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding [settings.remote.panel_title], Source={x:Static svc:L10nService.Instance}}"
+                                   Style="{StaticResource ReelPageTitleStyle}" VerticalAlignment="Center" />
+                    </DockPanel>
 
-                    <DockPanel x:Name="AccessPausedPanel" Visibility="Collapsed" Margin="0,0,0,12">
+                    <DockPanel x:Name="AccessPausedPanel" Visibility="Collapsed" Margin="0,0,0,10">
                         <Button DockPanel.Dock="Right" Content="{Binding [remote.access.resume], Source={x:Static svc:L10nService.Instance}}"
-                                Click="OnResumeRemoteAccess" Padding="12,6" Margin="10,0,0,0" />
+                                Click="OnResumeRemoteAccess" Style="{StaticResource FluidPrimaryButtonStyle}" Padding="10,4" Margin="10,0,0,0" />
                         <TextBlock Text="{Binding [remote.access.paused], Source={x:Static svc:L10nService.Instance}}"
-                                   TextWrapping="Wrap" VerticalAlignment="Center" />
+                                   FontSize="12" Foreground="{DynamicResource DpMutedBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
                     </DockPanel>
 
                     <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
-                            BorderThickness="1" CornerRadius="14" Padding="16" Margin="0,0,0,12">
+                            BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,0,10">
                         <StackPanel>
-                            <Rectangle Height="6" Margin="-6,-16,-6,14" IsHitTestVisible="False">
-                                <Rectangle.Fill>
-                                    <DrawingBrush Viewport="0,0,56,6" ViewportUnits="Absolute" Viewbox="0,0,56,6" ViewboxUnits="Absolute" TileMode="Tile">
-                                        <DrawingBrush.Drawing>
-                                            <DrawingGroup>
-                                                <GeometryDrawing Brush="{DynamicResource DpAccentBrush}" Geometry="M0,6 L6,0 H20 L14,6 Z" />
-                                                <GeometryDrawing Brush="{DynamicResource DpLiveVermilionBrush}" Geometry="M28,6 L34,0 H48 L42,6 Z" />
-                                            </DrawingGroup>
-                                        </DrawingBrush.Drawing>
-                                    </DrawingBrush>
-                                </Rectangle.Fill>
-                            </Rectangle>
-
-                            <StackPanel HorizontalAlignment="Center" Margin="0,0,0,12">
-                                <Border x:Name="PairingQrFrame" Background="White" CornerRadius="10" Padding="8" Width="152" Height="152">
+                            <StackPanel HorizontalAlignment="Center" Margin="0,0,0,10">
+                                <Border x:Name="PairingQrFrame" Background="White" CornerRadius="8" Padding="6" Width="136" Height="136">
                                     <Image x:Name="PairingQrImage" Stretch="Uniform" />
                                 </Border>
                                 <TextBlock x:Name="QrHintLabel" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}"
-                                           TextAlignment="Center" TextWrapping="Wrap" MaxWidth="310" Margin="0,8,0,0" />
+                                           TextAlignment="Center" TextWrapping="Wrap" MaxWidth="320" Margin="0,6,0,0" />
                             </StackPanel>
 
-                            <Border Height="1" Background="{DynamicResource DpBorderBrush}" Margin="0,0,0,12" />
+                            <Border Height="1" Background="{DynamicResource DpBorderBrush}" Margin="0,0,0,10" />
 
                             <TextBlock Text="{Binding [settings.remote.device_code], Source={x:Static svc:L10nService.Instance}}"
-                                       FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}" />
-                            <DockPanel Margin="0,2,0,10">
+                                       FontSize="11" Foreground="{DynamicResource DpMutedBrush}" />
+                            <DockPanel Margin="0,2,0,8">
                                 <Button DockPanel.Dock="Right"
                                         Content="{Binding [settings.remote.copy_pair_code], Source={x:Static svc:L10nService.Instance}}"
                                         Style="{StaticResource FluidGhostButtonStyle}"
                                         Click="OnCopyDeviceCodeClicked" Padding="10,4" />
-                                <TextBlock x:Name="DeviceCodeText" Text="—" FontSize="18" FontFamily="Consolas"
-                                           FontWeight="Medium" Foreground="{DynamicResource DpInkBrush}" VerticalAlignment="Center" />
+                                <TextBlock x:Name="DeviceCodeText" Text="—" FontSize="16.5" FontFamily="Consolas"
+                                           FontWeight="SemiBold" Foreground="{DynamicResource DpInkBrush}" VerticalAlignment="Center" />
                             </DockPanel>
 
                             <TextBlock Text="{Binding [settings.remote.access_pin], Source={x:Static svc:L10nService.Instance}}"
-                                       FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}" />
-                            <DockPanel Margin="0,2,0,12">
+                                       FontSize="11" Foreground="{DynamicResource DpMutedBrush}" />
+                            <DockPanel Margin="0,2,0,10">
                                 <Button DockPanel.Dock="Right"
                                         Content="{Binding [settings.remote.rotate_pin], Source={x:Static svc:L10nService.Instance}}"
                                         Style="{StaticResource FluidGhostButtonStyle}"
                                         Click="OnRotatePinClicked" Padding="10,4" />
-                                <TextBlock x:Name="AccessPinText" Text="------" FontSize="20" FontFamily="Consolas"
-                                           FontWeight="Medium" Foreground="{DynamicResource DpAccentBrush}" VerticalAlignment="Center" />
+                                <TextBlock x:Name="AccessPinText" Text="------" FontSize="18" FontFamily="Consolas"
+                                           FontWeight="SemiBold" Foreground="{DynamicResource DpAccentBrush}" VerticalAlignment="Center" />
                             </DockPanel>
 
                             <TextBlock x:Name="RemoteHostStatusText" FontSize="11.5" Foreground="{DynamicResource DpMutedBrush}"
-                                       TextWrapping="Wrap" Margin="0,0,0,12" />
+                                       TextWrapping="Wrap" Margin="0,0,0,10" />
 
                             <WrapPanel>
                                 <Button x:Name="PrivacyCurtainBtn"
                                         Content="{Binding [settings.remote.privacy_btn], Source={x:Static svc:L10nService.Instance}}"
                                         Style="{StaticResource FluidGhostButtonStyle}"
                                         Click="OnTogglePrivacyClicked"
-                                        Padding="12,6" Margin="0,0,8,6" />
+                                        Padding="10,5" Margin="0,0,8,4" />
                                 <Button Content="{Binding [settings.compact.network_permissions_diag], Source={x:Static svc:L10nService.Instance}}"
                                         Style="{StaticResource FluidGhostButtonStyle}"
                                         Click="OnJumpToNetworkSettingsClicked"
-                                        Padding="12,6" Margin="0,0,0,6" />
+                                        Padding="10,5" Margin="0,0,0,4" />
                             </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Host Remote Capabilities -->
+                    <Border Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
+                            BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,0,10">
+                        <StackPanel>
+                            <CheckBox x:Name="AllowRemoteTerminalCheck"
+                                      Style="{StaticResource FluidToggleSwitchStyle}"
+                                      Content="允许手机远程终端 (ConPTY)"
+                                      Margin="0,0,0,8"
+                                      Checked="OnRemoteToolsPolicyChanged" Unchecked="OnRemoteToolsPolicyChanged" />
+                            <CheckBox x:Name="AllowRemoteFilesCheck"
+                                      Style="{StaticResource FluidToggleSwitchStyle}"
+                                      Content="允许手机远程文件管理"
+                                      Margin="0,0,0,8"
+                                      Checked="OnRemoteToolsPolicyChanged" Unchecked="OnRemoteToolsPolicyChanged" />
+                            <CheckBox x:Name="AllowUnlimitedDirectQualityCheck"
+                                      Style="{StaticResource FluidToggleSwitchStyle}"
+                                      Content="直连原画不限码率 (LAN / P2P)"
+                                      Checked="OnRemoteToolsPolicyChanged" Unchecked="OnRemoteToolsPolicyChanged" />
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -297,6 +298,18 @@
                                       Content="{Binding [settings.compact.show_capsule], Source={x:Static svc:L10nService.Instance}}"
                                       Margin="0,0,0,10"
                                       Checked="OnCapsuleVisibleChanged" Unchecked="OnCapsuleVisibleChanged" />
+
+                            <CheckBox x:Name="CapsuleAlertPeekCheck"
+                                      Style="{StaticResource FluidToggleSwitchStyle}"
+                                      Content="待确认/异常时弹出单行轻提示"
+                                      Margin="0,0,0,10"
+                                      Checked="OnCapsuleBehaviorChanged" Unchecked="OnCapsuleBehaviorChanged" />
+
+                            <CheckBox x:Name="AutoDismissOnFocusCheck"
+                                      Style="{StaticResource FluidToggleSwitchStyle}"
+                                      Content="切回原窗口自动消退提醒"
+                                      Margin="0,0,0,10"
+                                      Checked="OnCapsuleBehaviorChanged" Unchecked="OnCapsuleBehaviorChanged" />
 
                             <CheckBox x:Name="HideInScreenShareCheck"
                                       Style="{StaticResource FluidToggleSwitchStyle}"
@@ -628,34 +641,87 @@
             </Border>
         </Grid>
 
-        <!-- Native Full-Window Login-First Gate -->
+        <!-- Native Full-Window Flight Deck Login-First Gate -->
         <Grid x:Name="CloudLoginGate" Grid.RowSpan="2" Background="{DynamicResource DpCanvasBrush}"
               Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
-            <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="340"
-                    Background="{DynamicResource DpElevatedBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
-                    BorderThickness="1" CornerRadius="14" Padding="24">
+            <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="388" Margin="18"
+                    Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
+                    BorderThickness="1" CornerRadius="18">
                 <StackPanel>
-                    <TextBlock Text="Tally Cloud · 账号登录" FontSize="20" FontWeight="Medium" />
-                    <TextBlock x:Name="CloudLoginSubtitleText" Text="四端共享账号 · 登录以同步设备与 Pro 权益" FontSize="12"
-                               Foreground="{DynamicResource DpMutedBrush}" Margin="0,4,0,14" TextWrapping="Wrap" />
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
-                        <RadioButton x:Name="CloudLoginSignInRadio" Content="登录账号" IsChecked="True" Margin="0,0,14,0"
-                                     Checked="OnCloudLoginModeChanged" />
-                        <RadioButton x:Name="CloudLoginRegisterRadio" Content="注册新账号"
-                                     Checked="OnCloudLoginModeChanged" />
+                    <!-- Flight Deck Dark Cockpit Stage Header -->
+                    <Border CornerRadius="17,17,0,0" Padding="20,18">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                <GradientStop Color="#262436" Offset="0.0" />
+                                <GradientStop Color="#1C1C1E" Offset="0.6" />
+                                <GradientStop Color="#1C1C1E" Offset="1.0" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <Border DockPanel.Dock="Right" Background="#2A2A2E" BorderBrush="#3A3A3F" BorderThickness="1"
+                                        CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Ellipse Width="6" Height="6" Fill="#1DB954" Stroke="#FFFFFF" StrokeThickness="1" Margin="0,0,5,0" />
+                                        <TextBlock Text="Online" FontSize="10.5" FontWeight="SemiBold" Foreground="#FFFFFF" />
+                                    </StackPanel>
+                                </Border>
+                                <TextBlock Text="CODING AGENT COMPANION" FontSize="10" FontWeight="Medium" Foreground="#77768A" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <TextBlock Text="Tally Agent" FontSize="24" FontWeight="Bold" Foreground="#FFFFFF" />
+                            <TextBlock x:Name="CloudLoginSubtitleText" Text="代码等你，手机接手。" FontSize="12"
+                                       Foreground="#B5B4C2" Margin="0,3,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+                    <!-- Capsule Mode Switcher -->
+                    <Border Background="{DynamicResource DpElevatedBrush}" CornerRadius="12" Margin="20,16,20,0" Padding="3">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <RadioButton x:Name="CloudLoginSignInRadio" Grid.Column="0" Content="登录账号" IsChecked="True"
+                                         Checked="OnCloudLoginModeChanged" HorizontalContentAlignment="Center" Padding="0,7" FontWeight="SemiBold" />
+                            <RadioButton x:Name="CloudLoginRegisterRadio" Grid.Column="1" Content="注册新账号"
+                                         Checked="OnCloudLoginModeChanged" HorizontalContentAlignment="Center" Padding="0,7" FontWeight="SemiBold" />
+                        </Grid>
+                    </Border>
+                    <StackPanel Margin="20,14,20,20">
+                        <TextBlock Text="用户名（4-32 位字母/数字/下划线）" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,5" />
+                        <TextBox x:Name="CloudIdentifierBox" Padding="10,8" Margin="0,0,0,12" BorderBrush="{DynamicResource DpBorderBrush}" BorderThickness="1" Background="{DynamicResource DpCanvasBrush}" Foreground="{DynamicResource DpInkBrush}" />
+                        <TextBlock Text="密码（6-18 位字符）" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,5" />
+                        <PasswordBox x:Name="CloudPasswordBox" Padding="10,8" Margin="0,0,0,12" BorderBrush="{DynamicResource DpBorderBrush}" BorderThickness="1" Background="{DynamicResource DpCanvasBrush}" Foreground="{DynamicResource DpInkBrush}" />
+                        <StackPanel x:Name="CloudConfirmPasswordRow" Visibility="Collapsed" Margin="0,0,0,12">
+                            <TextBlock Text="确认密码" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,5" />
+                            <PasswordBox x:Name="CloudConfirmPasswordBox" Padding="10,8" BorderBrush="{DynamicResource DpBorderBrush}" BorderThickness="1" Background="{DynamicResource DpCanvasBrush}" Foreground="{DynamicResource DpInkBrush}" />
+                        </StackPanel>
+                        <TextBlock x:Name="CloudLoginStatusText" FontSize="12" FontWeight="Medium" Foreground="#E5383B"
+                                   Margin="0,0,0,12" TextWrapping="Wrap" />
+                        <Button x:Name="CloudLoginSubmitBtn" Content="登录并进入工作台" Click="OnSubmitCloudLoginClicked"
+                                Style="{StaticResource FluidPrimaryButtonStyle}" Padding="14,10" />
                     </StackPanel>
-                    <TextBlock Text="用户名（4-32 位字母/数字/下划线）" FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,4" />
-                    <TextBox x:Name="CloudIdentifierBox" Padding="8,6" Margin="0,0,0,10" />
-                    <TextBlock Text="密码（6-18 位字符）" FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,4" />
-                    <PasswordBox x:Name="CloudPasswordBox" Padding="8,6" Margin="0,0,0,10" />
-                    <StackPanel x:Name="CloudConfirmPasswordRow" Visibility="Collapsed" Margin="0,0,0,10">
-                        <TextBlock Text="确认密码" FontSize="12" Foreground="{DynamicResource DpMutedBrush}" Margin="0,0,0,4" />
-                        <PasswordBox x:Name="CloudConfirmPasswordBox" Padding="8,6" />
-                    </StackPanel>
-                    <TextBlock x:Name="CloudLoginStatusText" FontSize="12" Foreground="{DynamicResource DpMutedBrush}"
-                               Margin="0,0,0,10" TextWrapping="Wrap" />
-                    <Button x:Name="CloudLoginSubmitBtn" Content="登录并进入工作台" Click="OnSubmitCloudLoginClicked"
-                            Style="{StaticResource FluidPrimaryButtonStyle}" Padding="14,8" />
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Inline Host Quota Replacement Modal Overlay -->
+        <Grid x:Name="HostQuotaOverlay" Grid.RowSpan="2" Background="#88000000" Visibility="Collapsed">
+            <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="360"
+                    Background="{DynamicResource DpSurfaceBrush}" BorderBrush="{DynamicResource DpBorderBrush}"
+                    BorderThickness="1" CornerRadius="12" Padding="18">
+                <StackPanel>
+                    <TextBlock Text="已达账号绑定电脑上限" FontSize="15" FontWeight="SemiBold" />
+                    <TextBlock x:Name="HostQuotaBodyText" FontSize="12" Foreground="{DynamicResource DpMutedBrush}"
+                               TextWrapping="Wrap" Margin="0,4,0,10" />
+                    <StackPanel x:Name="HostQuotaChoicesPanel" Margin="0,0,0,10" />
+                    <Button x:Name="HostQuotaReplaceBtn" Content="替换选中的电脑" Click="OnHostQuotaReplaceClicked"
+                            Style="{StaticResource FluidPrimaryButtonStyle}" Margin="0,0,0,8" />
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" x:Name="HostQuotaUpgradeBtn" Content="前往升级 Pro"
+                                Click="OnHostQuotaUpgradeClicked" Style="{StaticResource FluidGhostButtonStyle}" Padding="10,4" />
+                        <Button Content="暂不绑定" Click="OnHostQuotaDismissClicked"
+                                Style="{StaticResource FluidGhostButtonStyle}" Padding="10,4" HorizontalAlignment="Left" />
+                    </DockPanel>
                 </StackPanel>
             </Border>
         </Grid>

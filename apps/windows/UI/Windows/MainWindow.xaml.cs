@@ -213,12 +213,18 @@ public partial class MainWindow : Window
             OpenHomeOnLaunchCheck.IsChecked = _settings.Current.OpenHomeOnLaunch;
             AutoStartRemoteHostCheck.IsChecked = _settings.Current.AutoStartRemoteHost;
             CapsuleVisibleCheck.IsChecked = _settings.Current.CapsuleVisible;
+            CapsuleAlertPeekCheck.IsChecked = _settings.Current.CapsuleAlertPeekEnabled;
+            AutoDismissOnFocusCheck.IsChecked = _settings.Current.AutoDismissAlertsOnFocus;
             CapsuleAutoTuckCheck.IsChecked = _settings.Current.CapsuleAutoTuck;
             HideInScreenShareCheck.IsChecked = _settings.Current.HideInScreenShare;
             AllowRemoteControlCheck.IsChecked = _settings.Current.AllowRemoteControl;
+            AllowRemoteTerminalCheck.IsChecked = _settings.Current.AllowRemoteTerminal;
+            AllowRemoteFilesCheck.IsChecked = _settings.Current.AllowRemoteFiles;
+            AllowUnlimitedDirectQualityCheck.IsChecked = _settings.Current.AllowUnlimitedDirectQuality;
             DingPinNetworkCheck.IsChecked = _settings.Current.AllowDingPinNetwork;
             TailscaleCheck.IsChecked = _settings.Current.AllowTailscale;
             KeepAwakeCheck.IsChecked = _settings.Current.KeepAwake;
+            HeaderCapsuleToggleBtn.Content = _settings.Current.CapsuleVisible ? "胶囊开" : "胶囊关";
         }
         finally
         {
@@ -252,91 +258,105 @@ public partial class MainWindow : Window
         if (AgentSessionsPanel == null) return;
         var sessions = _agentHooks.GetSessionsSnapshot();
         var pending = sessions.Count(s => s.Phase is AgentHookPhase.NeedsAttention or AgentHookPhase.Failed);
-        AgentSummaryBadgeText.Text = sessions.Count == 0
-            ? "等待接入事件"
-            : pending > 0 ? $"{pending} 条待处理 · 共 {sessions.Count} 个活跃会话" : $"{sessions.Count} 个活跃会话";
+        var running = sessions.Count(s => s.Phase == AgentHookPhase.Working);
+        var muted = _settings.Current.IsAlertsMutedNow;
+
+        AgentSummaryBadgeText.Text = muted
+            ? "提醒已静音"
+            : pending > 0 ? $"{pending} 条待处理 · 共 {sessions.Count} 个会话"
+            : running > 0 ? $"{running} 个运行中 · 共 {sessions.Count} 个会话"
+            : sessions.Count == 0 ? "等待 Agent 会话" : $"{sessions.Count} 个活跃会话";
+        MuteAlertsBtn.Content = muted ? "恢复提醒" : "静音 30m";
+        MarkAllHandledBtn.Visibility = pending > 0 ? Visibility.Visible : Visibility.Collapsed;
         AgentEmptyHint.Visibility = sessions.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         AgentSessionsPanel.Children.Clear();
         foreach (var session in sessions.Take(20))
         {
+            var isUrgent = session.Phase is AgentHookPhase.NeedsAttention or AgentHookPhase.Failed;
             var border = new Border
             {
                 Background = (Brush)FindResource("DpElevatedBrush"),
-                BorderBrush = (Brush)FindResource(session.Phase is AgentHookPhase.NeedsAttention or AgentHookPhase.Failed
-                    ? "DpLiveVermilionBrush"
-                    : "DpBorderBrush"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(12, 10, 12, 10),
+                BorderBrush = (Brush)FindResource(isUrgent ? "DpLiveVermilionBrush" : "DpBorderBrush"),
+                BorderThickness = isUrgent ? new Thickness(3, 1, 1, 1) : new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(11, 9, 11, 9),
                 Margin = new Thickness(0, 4, 0, 4)
             };
 
-            var dock = new DockPanel();
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            DockPanel.SetDock(actions, Dock.Right);
-
-            var jumpBtn = new Button
+            var stack = new StackPanel();
+            var phaseTag = session.Phase switch
             {
-                Content = "跳回原窗口",
-                Style = (Style)FindResource("FluidPrimaryButtonStyle"),
-                Padding = new Thickness(10, 4, 10, 4),
-                Margin = new Thickness(8, 0, 0, 0)
+                AgentHookPhase.NeedsAttention => "待确认",
+                AgentHookPhase.Failed => "异常",
+                AgentHookPhase.Completed => "已完成",
+                AgentHookPhase.Working => "运行中",
+                _ => "空闲"
+            };
+            stack.Children.Add(new TextBlock
+            {
+                Text = $"{session.Agent.DisplayName()}  ·  {session.ProjectName}  ·  {phaseTag}  ·  {session.UpdatedAtUtc.ToLocalTime():HH:mm:ss}",
+                FontSize = 11,
+                Foreground = (Brush)FindResource(isUrgent ? "DpLiveVermilionBrush" : "DpMutedBrush"),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            stack.Children.Add(new TextBlock
+            {
+                Text = session.Headline,
+                FontSize = 13.5,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 3, 0, 2),
+                TextWrapping = TextWrapping.Wrap
+            });
+            if (!string.IsNullOrWhiteSpace(session.Detail))
+            {
+                stack.Children.Add(new TextBlock
+                {
+                    Text = session.Detail,
+                    FontSize = 11.5,
+                    Foreground = (Brush)FindResource("DpMutedBrush"),
+                    TextWrapping = TextWrapping.Wrap,
+                    MaxHeight = 56,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+            }
+
+            var actions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0, 7, 0, 0)
             };
             var captured = session;
-            jumpBtn.Click += (_, _) => _agentHooks.ActivateSessionWindow(captured);
+            var jumpBtn = new Button
+            {
+                Content = "定位会话",
+                Style = (Style)FindResource(isUrgent ? "FluidPrimaryButtonStyle" : "FluidGhostButtonStyle"),
+                Padding = new Thickness(10, 4, 10, 4),
+                Margin = new Thickness(0, 0, 6, 0),
+                FontSize = 11.5
+            };
+            jumpBtn.Click += (_, _) =>
+            {
+                _agentHooks.ActivateSessionWindow(captured);
+                _agentHooks.MarkSessionHandled(captured.SessionId);
+            };
             actions.Children.Add(jumpBtn);
 
-            if (session.Phase != AgentHookPhase.Idle)
+            if (isUrgent)
             {
                 var doneBtn = new Button
                 {
                     Content = "已处理",
                     Style = (Style)FindResource("FluidGhostButtonStyle"),
                     Padding = new Thickness(10, 4, 10, 4),
-                    Margin = new Thickness(6, 0, 0, 0)
+                    FontSize = 11.5
                 };
                 doneBtn.Click += (_, _) => _agentHooks.MarkSessionHandled(captured.SessionId);
                 actions.Children.Add(doneBtn);
             }
 
-            dock.Children.Add(actions);
-
-            var info = new StackPanel();
-            var phaseTag = session.Phase switch
-            {
-                AgentHookPhase.NeedsAttention => "需确认",
-                AgentHookPhase.Failed => "异常",
-                AgentHookPhase.Completed => "已完成",
-                AgentHookPhase.Working => "执行中",
-                _ => "空闲"
-            };
-            info.Children.Add(new TextBlock
-            {
-                Text = $"[{session.Agent.DisplayName()}]  {session.ProjectName}  ·  {phaseTag}  ·  {session.UpdatedAtUtc.ToLocalTime():HH:mm:ss}",
-                FontSize = 12,
-                Foreground = (Brush)FindResource("DpMutedBrush")
-            });
-            info.Children.Add(new TextBlock
-            {
-                Text = session.Headline,
-                FontSize = 14,
-                FontWeight = FontWeights.Medium,
-                Margin = new Thickness(0, 2, 0, 2),
-                TextWrapping = TextWrapping.Wrap
-            });
-            if (!string.IsNullOrWhiteSpace(session.Detail))
-            {
-                info.Children.Add(new TextBlock
-                {
-                    Text = session.Detail,
-                    FontSize = 12,
-                    Foreground = (Brush)FindResource("DpMutedBrush"),
-                    TextWrapping = TextWrapping.Wrap
-                });
-            }
-            dock.Children.Add(info);
-            border.Child = dock;
+            stack.Children.Add(actions);
+            border.Child = stack;
             AgentSessionsPanel.Children.Add(border);
         }
     }
@@ -512,6 +532,8 @@ public partial class MainWindow : Window
         PrivacyCurtainBtn.Content = _remoteHost.IsPrivacyCurtainActive
             ? l10n["settings.remote.privacy_exit"]
             : l10n["settings.remote.privacy_btn"];
+        var hostRunning = _servicePairing is not null || _remoteHost.IsRunning;
+        RemoteHostPowerBtn.Content = hostRunning ? "暂停远控" : "开启远控";
 
         if (!_bindingCodeRequestInFlight &&
             _cloudAccount.IsAuthenticated &&
@@ -607,19 +629,7 @@ public partial class MainWindow : Window
         if (section == "remote")
         {
             SyncPairingRefresh();
-            if (!_remoteHost.IsRunning && _cachedServiceStatus != DingPinServiceStatus.Running)
-            {
-                _ = Task.Run(WindowsServiceManager.QueryStatus).ContinueWith(t =>
-                {
-                    if (t.IsFaulted || t.IsCanceled) return;
-                    Dispatcher.BeginInvoke(() =>
-                    {
-                        _cachedServiceStatus = t.Result;
-                        if (t.Result != DingPinServiceStatus.Running && !_remoteHost.IsRunning)
-                            _remoteHost.StartHost();
-                    });
-                });
-            }
+            RefreshRemoteView();
         }
 
         var btns = new[] { TopNavAgentBtn, TopNavRemoteBtn, TopNavSettingsBtn };
@@ -643,13 +653,53 @@ public partial class MainWindow : Window
         if (Application.Current is App app) _ = app.ConfigureDetectedAgentsAsync();
     }
 
-    private void OnJumpToRemoteClicked(object sender, RoutedEventArgs e) => SwitchSection("remote");
-
-    private void OnJumpToAgentSettingsClicked(object sender, RoutedEventArgs e)
+    private void OnMuteAlertsClicked(object sender, RoutedEventArgs e)
     {
-        SwitchSection("settings");
-        AgentHooksExpander.IsExpanded = true;
-        AgentHooksExpander.BringIntoView();
+        if (_settings.Current.IsAlertsMutedNow)
+            _settings.Current.AlertsMutedUntilUtc = null;
+        else
+            _settings.Current.AlertsMutedUntilUtc = DateTimeOffset.UtcNow.AddMinutes(30);
+        _settings.Save();
+        RefreshAgentSessionsView();
+    }
+
+    private void OnMarkAllHandledClicked(object sender, RoutedEventArgs e)
+    {
+        _agentHooks.MarkAllSessionsHandled();
+        RefreshAgentSessionsView();
+    }
+
+    private void OnHeaderCapsuleToggleClicked(object sender, RoutedEventArgs e)
+    {
+        var next = !_settings.Current.CapsuleVisible;
+        _settings.Current.CapsuleVisible = next;
+        _settings.Save();
+        SyncCapsuleVisible(next);
+        CapsuleVisibilityChanged?.Invoke(next);
+    }
+
+    private async void OnToggleRemoteHostPowerClicked(object sender, RoutedEventArgs e)
+    {
+        var running = _servicePairing is not null || _remoteHost.IsRunning;
+        await SetRemoteAccessAsync(!running);
+    }
+
+    private void OnCapsuleBehaviorChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingControls) return;
+        _settings.Current.CapsuleAlertPeekEnabled = CapsuleAlertPeekCheck.IsChecked == true;
+        _settings.Current.AutoDismissAlertsOnFocus = AutoDismissOnFocusCheck.IsChecked == true;
+        _settings.Save();
+    }
+
+    private void OnRemoteToolsPolicyChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingControls) return;
+        _settings.Current.AllowRemoteTerminal = AllowRemoteTerminalCheck.IsChecked == true;
+        _settings.Current.AllowRemoteFiles = AllowRemoteFilesCheck.IsChecked == true;
+        _settings.Current.AllowUnlimitedDirectQuality = AllowUnlimitedDirectQualityCheck.IsChecked == true;
+        _settings.Save();
+        _remoteHost.OnRemoteControlChanged();
     }
 
     private void OnJumpToNetworkSettingsClicked(object sender, RoutedEventArgs e)
@@ -817,7 +867,11 @@ public partial class MainWindow : Window
     public void SyncCapsuleVisible(bool visible)
     {
         _initializingControls = true;
-        try { CapsuleVisibleCheck.IsChecked = visible; }
+        try
+        {
+            CapsuleVisibleCheck.IsChecked = visible;
+            HeaderCapsuleToggleBtn.Content = visible ? "胶囊开" : "胶囊关";
+        }
         finally { _initializingControls = false; }
     }
 
@@ -1073,19 +1127,23 @@ public partial class MainWindow : Window
                 if (scanVersion != _hookRowsScanVersion || AgentHookRowsPanel == null) return;
                 AgentHookRowsPanel.Children.Clear();
                 var installer = new AgentHookInstaller(hookBinaryPath: binaryPath);
-                foreach (var (kind, status) in t.Result)
+                var detected = t.Result.Where(x => x.Status != AgentInstallStatus.NotDetected).ToList();
+                var undetected = t.Result.Where(x => x.Status == AgentInstallStatus.NotDetected).ToList();
+
+                UIElement BuildRow(AgentKind kind, AgentInstallStatus status)
                 {
                     var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
                     var label = status.Label();
                     if (status == AgentInstallStatus.Installed && _agentHooks.LastAgentSession(kind) is { } last)
                     {
-                        label += $" · 最近收到事件：{last.UpdatedAtUtc.ToLocalTime():HH:mm:ss}";
+                        label += $" · {last.UpdatedAtUtc.ToLocalTime():HH:mm:ss}";
                     }
                     var btn = new Button
                     {
-                        Content = status == AgentInstallStatus.Installed ? "卸载" : (status == AgentInstallStatus.NeedsUpdate ? "更新" : "一键启用"),
+                        Content = status == AgentInstallStatus.Installed ? "停用" : (status == AgentInstallStatus.NeedsUpdate ? "更新" : "启用"),
                         Style = (Style)FindResource("FluidGhostButtonStyle"),
-                        Padding = new Thickness(10, 3, 10, 3)
+                        Padding = new Thickness(9, 2, 9, 2),
+                        FontSize = 11
                     };
                     DockPanel.SetDock(btn, Dock.Right);
                     btn.Click += (_, _) =>
@@ -1120,13 +1178,30 @@ public partial class MainWindow : Window
                     if (status is not (AgentInstallStatus.Disabled or AgentInstallStatus.Unreadable)) row.Children.Add(btn);
                     row.Children.Add(new TextBlock
                     {
-                        Text = $"{kind.DisplayName()}  [{label}]  ·  {kind.ConfigSummary()}",
+                        Text = $"{kind.DisplayName()} · {label}",
                         FontSize = 12,
                         Foreground = (System.Windows.Media.Brush)FindResource("DpInkBrush"),
                         VerticalAlignment = VerticalAlignment.Center,
                         TextTrimming = TextTrimming.CharacterEllipsis
                     });
-                    AgentHookRowsPanel.Children.Add(row);
+                    return row;
+                }
+
+                foreach (var (kind, status) in detected)
+                    AgentHookRowsPanel.Children.Add(BuildRow(kind, status));
+
+                if (undetected.Count > 0)
+                {
+                    var undetectedStack = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
+                    foreach (var (kind, status) in undetected)
+                        undetectedStack.Children.Add(BuildRow(kind, status));
+                    AgentHookRowsPanel.Children.Add(new Expander
+                    {
+                        Header = $"未检测到（{undetected.Count}）",
+                        IsExpanded = false,
+                        Margin = new Thickness(0, 6, 0, 0),
+                        Content = undetectedStack
+                    });
                 }
             });
         });

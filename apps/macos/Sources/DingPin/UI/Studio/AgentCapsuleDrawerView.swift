@@ -144,7 +144,7 @@ struct AgentCapsuleDrawerView: View {
                     .font(.system(size: 12.5, weight: .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(active ? paper.surface : paper.ink)
+            .foregroundStyle(active ? paper.onInk : paper.ink)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .background(active ? paper.ink : paper.surface, in: Capsule())
@@ -246,7 +246,7 @@ struct AgentCapsuleDrawerView: View {
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(paper.surface)
+                .foregroundStyle(paper.onInk)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 7)
                 .background(paper.ink, in: Capsule())
@@ -262,30 +262,6 @@ struct AgentCapsuleDrawerView: View {
     }
 
     private func markSessionHandled(_ session: AgentSessionSnapshot) {
-        let matchingAlertIDs = Set(
-            appState.agentHooks.unpinnedAlerts
-                .filter { $0.source == session.agent.displayName }
-                .map(\.id)
-        )
-        appState.agentHooks.markUnpinnedAlertsRead(matchingAlertIDs)
-        appState.agentHooks.sessions[session.sessionID] = AgentSessionSnapshot(
-            id: session.sessionID,
-            agent: session.agent,
-            sessionID: session.sessionID,
-            cwd: session.cwd,
-            projectName: session.projectName,
-            sessionTitle: session.sessionTitle,
-            phase: .completed,
-            headline: session.headline,
-            detail: session.detail,
-            markdownBody: session.markdownBody,
-            matchedPinID: session.matchedPinID,
-            matchedWindowID: session.matchedWindowID,
-            matchedPID: session.matchedPID,
-            ancestorPIDs: session.ancestorPIDs,
-            updatedAt: Date(),
-            lastAlertAt: session.lastAlertAt
-        )
-        appState.agentHooks.onSessionsChanged?()
+        appState.agentHooks.markSessionHandled(session.sessionID)
     }
 }

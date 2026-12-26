@@ -69,10 +69,23 @@ impl fmt::Display for UdpRelayBindError {
 
 /// Extracts the primary relay hostname/IP from a configured (possibly comma-separated) `relay_url`.
 pub fn extract_relay_host(relay_url: &str) -> Option<String> {
-    let urls = parse_custom_relay_urls(relay_url);
-    let first = urls.first()?;
-    let parsed = reqwest::Url::parse(first.as_str()).ok()?;
-    parsed.host_str().map(|h| h.trim_matches(['[', ']']).to_string())
+    extract_all_relay_hosts(relay_url).into_iter().next()
+}
+
+/// Extracts all authorized relay hostnames/IPs from a configured (possibly comma-separated) `relay_url`.
+pub fn extract_all_relay_hosts(relay_url: &str) -> Vec<String> {
+    let mut hosts = Vec::new();
+    for url in parse_custom_relay_urls(relay_url) {
+        if let Ok(parsed) = reqwest::Url::parse(url.as_str()) {
+            if let Some(h) = parsed.host_str() {
+                let cleaned = h.trim_matches(['[', ']']).to_string();
+                if !cleaned.is_empty() && !hosts.iter().any(|e: &String| e.eq_ignore_ascii_case(&cleaned)) {
+                    hosts.push(cleaned);
+                }
+            }
+        }
+    }
+    hosts
 }
 
 /// Resolves `(host, port)` to a UDP `SocketAddr`, strongly preferring IPv4 to match `tally-relay`.

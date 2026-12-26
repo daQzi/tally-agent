@@ -23,6 +23,101 @@ public enum CloudAccountError: Error, LocalizedError, Sendable {
     }
 }
 
+public struct DesktopCloudOfferItem: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { offerID }
+    public let offerID: String
+    public let planID: String
+    public let title: String
+    public let subtitle: String
+    public let badge: String
+    public let recommended: Bool
+    public let currency: String
+    public let amountMinor: Int
+    public let originalAmountMinor: Int?
+    public let durationDays: Int
+    public let channel: String
+    public let paymentMethods: [String]
+    public let purchasable: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case offerID = "offer_id"
+        case planID = "plan_id"
+        case title, subtitle, badge, recommended, currency, channel, purchasable
+        case amountMinor = "amount_minor"
+        case originalAmountMinor = "original_amount_minor"
+        case durationDays = "duration_days"
+        case paymentMethods = "payment_methods"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        offerID = try c.decodeIfPresent(String.self, forKey: .offerID) ?? ""
+        planID = try c.decodeIfPresent(String.self, forKey: .planID) ?? "pro"
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+        badge = try c.decodeIfPresent(String.self, forKey: .badge) ?? ""
+        recommended = try c.decodeIfPresent(Bool.self, forKey: .recommended) ?? false
+        currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "CNY"
+        amountMinor = try c.decodeIfPresent(Int.self, forKey: .amountMinor) ?? 0
+        originalAmountMinor = try c.decodeIfPresent(Int.self, forKey: .originalAmountMinor)
+        durationDays = try c.decodeIfPresent(Int.self, forKey: .durationDays) ?? 30
+        channel = try c.decodeIfPresent(String.self, forKey: .channel) ?? ""
+        paymentMethods = try c.decodeIfPresent([String].self, forKey: .paymentMethods) ?? []
+        purchasable = try c.decodeIfPresent(Bool.self, forKey: .purchasable) ?? true
+    }
+
+    public var isEpay: Bool { channel.lowercased() == "epay" && amountMinor > 0 && purchasable }
+    public var displayPriceYuan: String {
+        let yuan = amountMinor / 100
+        let fen = amountMinor % 100
+        return fen == 0 ? "¥\(yuan)" : String(format: "¥%d.%02d", yuan, fen)
+    }
+    public var displayOriginalYuan: String? {
+        guard let orig = originalAmountMinor, orig > amountMinor else { return nil }
+        let yuan = orig / 100
+        let fen = orig % 100
+        return fen == 0 ? "¥\(yuan)" : String(format: "¥%d.%02d", yuan, fen)
+    }
+}
+
+public struct DesktopCloudOrderResponse: Codable, Sendable, Equatable {
+    public let orderID: String
+    public let offerID: String
+    public let planID: String
+    public let channel: String
+    public let paymentMethod: String
+    public let currency: String
+    public let amountMinor: Int
+    public let durationDays: Int
+    public let status: String
+    public let checkoutURL: String
+
+    enum CodingKeys: String, CodingKey {
+        case orderID = "order_id"
+        case offerID = "offer_id"
+        case planID = "plan_id"
+        case channel, currency, status
+        case paymentMethod = "payment_method"
+        case amountMinor = "amount_minor"
+        case durationDays = "duration_days"
+        case checkoutURL = "checkout_url"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        orderID = try c.decodeIfPresent(String.self, forKey: .orderID) ?? ""
+        offerID = try c.decodeIfPresent(String.self, forKey: .offerID) ?? ""
+        planID = try c.decodeIfPresent(String.self, forKey: .planID) ?? "pro"
+        channel = try c.decodeIfPresent(String.self, forKey: .channel) ?? ""
+        paymentMethod = try c.decodeIfPresent(String.self, forKey: .paymentMethod) ?? ""
+        currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "CNY"
+        amountMinor = try c.decodeIfPresent(Int.self, forKey: .amountMinor) ?? 0
+        durationDays = try c.decodeIfPresent(Int.self, forKey: .durationDays) ?? 30
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "pending_payment"
+        checkoutURL = try c.decodeIfPresent(String.self, forKey: .checkoutURL) ?? ""
+    }
+}
+
 /// Manages native Tally Cloud authentication (`tally-cloud` password API),
 /// live Free/Pro entitlements, dynamic coordinator/direct-domain routing, V1 Pro redemption codes,
 /// device/host sync, and 55s Pro relay leases.
@@ -38,6 +133,9 @@ public final class CloudAccountManager {
     public private(set) var evaluation: EntitlementEvaluation?
     public private(set) var relayToken: RelayTokenResponse?
     public private(set) var syncedDevices: [CloudDeviceItem] = []
+    public private(set) var offers: [DesktopCloudOfferItem] = []
+    public private(set) var activeCheckoutOrder: DesktopCloudOrderResponse?
+    public var epayOffers: [DesktopCloudOfferItem] { offers.filter(\.isEpay) }
     public private(set) var maxBoundHosts: Int = 1
     public private(set) var activeHostCount: Int = 0
     public private(set) var currentHostQuotaState: String = "active"
@@ -47,6 +145,7 @@ public final class CloudAccountManager {
     public private(set) var boundHostID: String = ""
     public private(set) var latestBindingCode: String = ""
     public private(set) var planExpiresAtText: String = ""
+    public private(set) var trialAvailable: Bool = false
 
     public var isBusy: Bool = false
     public var isActivelyStreamingVideo: Bool = false
@@ -347,11 +446,76 @@ public final class CloudAccountManager {
         onCloudAuthContextUpdated?(config.cloudURL, accessToken)
         await fetchMeSilently()
         await fetchLiveEntitlementsSilently()
+        await fetchOffersSilently()
         guard enableHostSync else { return }
         await ensureHostSelfRegistered()
         await refreshDevicesAndHostsSilently()
         await sendBoundHostHeartbeatIfBound()
         ensureHostRelayLeaseLoopIfEligible()
+    }
+
+    public func fetchOffersSilently() async {
+        guard isFeatureEnabled else { return }
+        struct OffersResp: Decodable { let offers: [DesktopCloudOfferItem] }
+        if let resp: OffersResp = try? await requestJSON(
+            method: "GET",
+            path: "/v1/products/tally/offers?platform=macos",
+            authenticated: false
+        ) {
+            offers = resp.offers
+        }
+    }
+
+    public func createEpayOrder(offerID: String, paymentMethod: String) async throws -> DesktopCloudOrderResponse {
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        struct OrderReq: Encodable {
+            let offer_id: String
+            let channel: String
+            let payment_method: String
+        }
+        let order: DesktopCloudOrderResponse = try await requestJSON(
+            method: "POST",
+            path: "/v1/products/tally/orders",
+            body: OrderReq(offer_id: offerID, channel: "epay", payment_method: paymentMethod),
+            extraHeaders: ["Idempotency-Key": UUID().uuidString],
+            authenticated: true
+        )
+        activeCheckoutOrder = order
+        return order
+    }
+
+    public func verifyOrderPayment(orderID: String) async throws -> Bool {
+        guard !orderID.isEmpty,
+              let encoded = orderID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            return false
+        }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        struct EmptyReq: Encodable {}
+        struct VerifyResp: Decodable {
+            let order: DesktopCloudOrderResponse
+            let synced: Bool?
+        }
+        let resp: VerifyResp = try await requestJSON(
+            method: "POST",
+            path: "/v1/products/tally/orders/\(encoded)/verify",
+            body: EmptyReq(),
+            authenticated: true
+        )
+        if resp.order.status.lowercased() == "paid" {
+            activeCheckoutOrder = nil
+            statusMessage = "支付核验通过，Tally Pro 会员已生效！"
+            await syncAccountStateSilently()
+            return true
+        }
+        return false
+    }
+
+    public func clearActiveCheckoutOrder() {
+        activeCheckoutOrder = nil
     }
 
     /// Automatically registers/updates this desktop host under the logged-in Tally Cloud account
@@ -741,12 +905,30 @@ public final class CloudAccountManager {
 
     public func notifyHostRunningStateChanged() {
         ensureHostRelayLeaseLoopIfEligible()
-        guard enableHostSync, isAuthenticated, !boundHostID.isEmpty,
-              (isHostRunningProvider?() ?? true)
-        else { return }
-        Task { [weak self] in
-            await self?.sendBoundHostHeartbeatIfBound()
+        guard enableHostSync, isAuthenticated, !boundHostID.isEmpty else { return }
+        if isHostRunningProvider?() ?? true {
+            Task { [weak self] in
+                await self?.sendBoundHostHeartbeatIfBound()
+            }
+        } else {
+            Task { [weak self] in
+                await self?.notifyHostOfflineNow()
+            }
         }
+    }
+
+    /// Best-effort synchronous-friendly notification to Tally Cloud that this host is going offline
+    /// (app quit, system sleep, or remote service stopped) so Cloud clears online status & relay leases immediately.
+    public func notifyHostOfflineNow() async {
+        guard enableHostSync, isAuthenticated, !boundHostID.isEmpty else { return }
+        struct EmptyResp: Decodable {}
+        struct EmptyBody: Encodable {}
+        let _: EmptyResp? = try? await requestJSON(
+            method: "POST",
+            path: "/v1/products/tally/hosts/\(boundHostID)/offline",
+            body: EmptyBody(),
+            authenticated: true
+        )
     }
 
     public func ensureHostRelayLeaseLoopIfEligible() {
@@ -791,6 +973,7 @@ public final class CloudAccountManager {
             let ticket: String
             let ttl_seconds: Int
             let relay_url: String
+            let relay_urls: [String]?
             let udp_relay_enabled: Bool?
             let udp_relay_port: Int?
         }
@@ -814,10 +997,19 @@ public final class CloudAccountManager {
         guard let lease = resp else { return }
         let leasedRelay = lease.relay_url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !leasedRelay.isEmpty else { return }
+        let leasedPool: [String] = {
+            var out: [String] = [leasedRelay]
+            for item in (lease.relay_urls ?? []) {
+                let c = item.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !c.isEmpty && !out.contains(c) { out.append(c) }
+            }
+            return out
+        }()
         let udpEnabled = lease.udp_relay_enabled ?? true
         let udpPort = udpEnabled ? max(0, min(65535, lease.udp_relay_port ?? 7842)) : 0
         let changed = (lease.ticket != currentRelayTicket)
             || (relayToken?.relayURL != leasedRelay)
+            || (relayToken?.relayURLs != leasedPool)
             || (relayToken?.udpRelayEnabled != udpEnabled)
             || (relayToken?.udpRelayPort != udpPort)
         currentRelayTicket = lease.ticket
@@ -825,7 +1017,7 @@ public final class CloudAccountManager {
         let token = RelayTokenResponse(
             coordURL: "",
             relayURL: leasedRelay,
-            relayURLs: [leasedRelay],
+            relayURLs: leasedPool,
             relayAuthToken: lease.ticket,
             relayProfile: .pro,
             pushQuotaToken: "",
@@ -837,6 +1029,67 @@ public final class CloudAccountManager {
         if changed {
             onRelayTokenUpdated?(token)
         }
+    }
+
+    public func claimFreeTrial() async throws -> Bool {
+        guard isFeatureEnabled, isAuthenticated else { return false }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        struct TrialReq: Encodable { let offer_id: String }
+        struct TrialResp: Decodable { let trial_id: String? }
+        let _: TrialResp = try await requestJSON(
+            method: "POST",
+            path: "/v1/products/tally/trials",
+            body: TrialReq(offer_id: "trial"),
+            authenticated: true
+        )
+        trialAvailable = false
+        await syncAccountStateSilently()
+        return isPro
+    }
+
+    public func submitOfflineInboxAlert(
+        eventRef: String,
+        sessionID: String,
+        hostName: String,
+        agentName: String,
+        projectName: String,
+        phase: String,
+        title: String,
+        body: String,
+        occurredAtMs: Int64
+    ) async {
+        guard isFeatureEnabled, isAuthenticated, enableHostSync else { return }
+        struct InboxAlertReq: Encodable {
+            let event_ref: String
+            let session_id: String
+            let host_name: String
+            let agent_name: String
+            let project_name: String
+            let phase: String
+            let title: String
+            let body: String
+            let occurred_at_ms: Int64
+        }
+        struct InboxAlertResp: Decodable { let deduplicated: Bool? }
+        let cleanPhase = ["needs_attention", "failed", "completed"].contains(phase) ? phase : "completed"
+        let _: InboxAlertResp? = try? await requestJSON(
+            method: "POST",
+            path: "/v1/tally/inbox-alerts",
+            body: InboxAlertReq(
+                event_ref: String(eventRef.prefix(96)),
+                session_id: String(sessionID.prefix(128)),
+                host_name: String(hostName.prefix(96)),
+                agent_name: String(agentName.prefix(64)),
+                project_name: String(projectName.prefix(96)),
+                phase: cleanPhase,
+                title: String(title.prefix(160)),
+                body: String(body.prefix(400)),
+                occurred_at_ms: occurredAtMs
+            ),
+            authenticated: true
+        )
     }
 
     public func removeDevice(deviceID: String) async {
@@ -868,15 +1121,19 @@ public final class CloudAccountManager {
         let revision: Int?
         let server_time: String?
         let expires_at: String?
+        let trial_available: Bool?
         let capabilities: [String: Bool]?
         let quotas: [String: Int]?
         let network: CloudNetworkConfig?
     }
 
     private func applyLiveEntitlementSnapshot(_ snap: LiveTallyEntitlementSnapshot) {
-        let isProPlan = snap.plan_id.lowercased() == "pro" && snap.status.lowercased() == "active"
+        let isProPlan = snap.plan_id.lowercased() == "pro" && ["active", "trialing"].contains(snap.status.lowercased())
+        trialAvailable = snap.trial_available ?? false
         let hostedRelay = snap.capabilities?["hosted_relay"] ?? isProPlan
         let hostedAlerts = snap.capabilities?["hosted_alerts"] ?? isProPlan
+        let highFPS = snap.capabilities?["high_fps"] ?? true
+        let highFPSLimitedFree = snap.capabilities?["high_fps_limited_free"] ?? false
         let maxHosts = snap.quotas?["max_bound_hosts"] ?? (isProPlan ? 4 : 1)
         maxBoundHosts = max(1, maxHosts)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
@@ -898,7 +1155,9 @@ public final class CloudAccountManager {
                 proRelay: hostedRelay,
                 accountDeviceSync: true,
                 cloudBlindPush: hostedAlerts,
-                mobileTeleprompter: true
+                mobileTeleprompter: true,
+                highFPS: highFPS,
+                highFPSLimitedFree: highFPSLimitedFree
             ),
             limits: EntitlementLimits(
                 maxSyncedHosts: maxHosts,

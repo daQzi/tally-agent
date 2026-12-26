@@ -489,7 +489,7 @@ public enum SnugViewportGeometry {
     }
 
     public static func clampedAspectRatio(spec: MobileViewportRequestSpec) -> Double {
-        min(max(Double(spec.canvasHeightPt / max(spec.canvasWidthPt, 1)), 0.36), 2.25)
+        min(max(Double(spec.canvasHeightPt / max(spec.canvasWidthPt, 1)), 0.36), 2.50)
     }
 
     public static func computePlacedRect(

@@ -66,39 +66,59 @@ public partial class MainWindow
         PromptHostQuotaExceededIfNeeded();
     }
 
-    private bool _showingHostQuotaPrompt;
+    private string _selectedReplaceHostId = string.Empty;
 
     private void PromptHostQuotaExceededIfNeeded()
     {
         var info = _cloudAccount.PendingHostQuotaExceeded;
-        if (info is null || _showingHostQuotaPrompt) return;
-        _showingHostQuotaPrompt = true;
-        try
+        if (info is null)
         {
-            var candidate = info.ActiveHosts.FirstOrDefault(h => !h.Online) ?? info.ActiveHosts.FirstOrDefault();
-            var listSummary = string.Join("\n", info.ActiveHosts.Select(h => $"• {h.DisplayName} ({h.Platform.ToUpperInvariant()} · {(h.Online ? "在线" : "离线")})"));
-            var message = candidate is not null
-                ? $"当前账号已达电脑绑定上限（{info.MaxBoundHosts} 台）：\n{listSummary}\n\n点击「是」将替换「{candidate.DisplayName}」并绑定本机；点击「否」可暂不绑定或前往账号页兑换 Pro 解锁 4 台。"
-                : $"当前账号已达电脑绑定上限（{info.MaxBoundHosts} 台）。请前往账号页解绑旧电脑或升级 Pro 解锁 4 台。";
-            var result = MessageBox.Show(
-                this,
-                message,
-                "已达账号绑定电脑上限",
-                candidate is not null ? MessageBoxButton.YesNo : MessageBoxButton.OK,
-                MessageBoxImage.Information);
-            if (result == MessageBoxResult.Yes && candidate is not null)
-            {
-                _ = _cloudAccount.ReplaceAndBindCurrentHostAsync(candidate.HostId);
-            }
-            else
-            {
-                _cloudAccount.DismissHostQuotaExceededPrompt();
-            }
+            HostQuotaOverlay.Visibility = Visibility.Collapsed;
+            return;
         }
-        finally
+        HostQuotaBodyText.Text = $"当前套餐最多绑定 {info.MaxBoundHosts} 台电脑。请选择一台要替换的旧电脑，或升级 Pro 解锁最多 4 台。";
+        HostQuotaChoicesPanel.Children.Clear();
+        _selectedReplaceHostId = info.ActiveHosts.FirstOrDefault(h => !h.Online)?.HostId
+            ?? info.ActiveHosts.FirstOrDefault()?.HostId
+            ?? string.Empty;
+
+        foreach (var host in info.ActiveHosts)
         {
-            _showingHostQuotaPrompt = false;
+            var rb = new System.Windows.Controls.RadioButton
+            {
+                GroupName = "HostQuotaReplaceGroup",
+                Content = $"{host.DisplayName} ({host.Platform.ToUpperInvariant()} · {(host.Online ? "在线" : "离线")})",
+                IsChecked = host.HostId == _selectedReplaceHostId,
+                Margin = new Thickness(0, 3, 0, 3),
+                Tag = host.HostId
+            };
+            rb.Checked += (_, _) => _selectedReplaceHostId = host.HostId;
+            HostQuotaChoicesPanel.Children.Add(rb);
         }
+        HostQuotaReplaceBtn.IsEnabled = !string.IsNullOrEmpty(_selectedReplaceHostId);
+        HostQuotaUpgradeBtn.Visibility = _cloudAccount.IsPro ? Visibility.Collapsed : Visibility.Visible;
+        HostQuotaOverlay.Visibility = Visibility.Visible;
+    }
+
+    private void OnHostQuotaReplaceClicked(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_selectedReplaceHostId)) return;
+        HostQuotaOverlay.Visibility = Visibility.Collapsed;
+        _ = _cloudAccount.ReplaceAndBindCurrentHostAsync(_selectedReplaceHostId);
+    }
+
+    private void OnHostQuotaUpgradeClicked(object sender, RoutedEventArgs e)
+    {
+        HostQuotaOverlay.Visibility = Visibility.Collapsed;
+        _cloudAccount.DismissHostQuotaExceededPrompt();
+        SwitchSection("settings");
+        AccountDetailsExpander.IsExpanded = true;
+    }
+
+    private void OnHostQuotaDismissClicked(object sender, RoutedEventArgs e)
+    {
+        HostQuotaOverlay.Visibility = Visibility.Collapsed;
+        _cloudAccount.DismissHostQuotaExceededPrompt();
     }
 
     private void OnCloudLoginModeChanged(object sender, RoutedEventArgs e)

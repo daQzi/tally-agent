@@ -175,6 +175,7 @@ public struct AgentHookRawPayload: Codable, Sendable, Equatable {
     public var cwd: String?
     public var pid: Int32
     public var ancestorPIDs: [Int32]
+    public var envContext: [String: String]?
     public var timestampMs: UInt64
 
     public init(
@@ -187,6 +188,7 @@ public struct AgentHookRawPayload: Codable, Sendable, Equatable {
         cwd: String? = nil,
         pid: Int32 = 0,
         ancestorPIDs: [Int32] = [],
+        envContext: [String: String]? = nil,
         timestampMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000)
     ) {
         self.agent = agent
@@ -198,6 +200,7 @@ public struct AgentHookRawPayload: Codable, Sendable, Equatable {
         self.cwd = cwd
         self.pid = pid
         self.ancestorPIDs = ancestorPIDs
+        self.envContext = envContext
         self.timestampMs = timestampMs
     }
 }
@@ -218,6 +221,7 @@ public struct AgentHookEvent: Identifiable, Codable, Sendable, Equatable {
     public let command: String?
     public let pid: Int32
     public let ancestorPIDs: [Int32]
+    public let envContext: [String: String]?
     public let timestampMs: UInt64
 
     public init(
@@ -235,6 +239,7 @@ public struct AgentHookEvent: Identifiable, Codable, Sendable, Equatable {
         command: String? = nil,
         pid: Int32,
         ancestorPIDs: [Int32],
+        envContext: [String: String]? = nil,
         timestampMs: UInt64
     ) {
         self.id = id
@@ -251,6 +256,7 @@ public struct AgentHookEvent: Identifiable, Codable, Sendable, Equatable {
         self.command = command
         self.pid = pid
         self.ancestorPIDs = ancestorPIDs
+        self.envContext = envContext
         self.timestampMs = timestampMs
     }
 
@@ -287,7 +293,9 @@ public struct AgentSessionSnapshot: Identifiable, Sendable, Equatable {
     public var matchedPinID: UUID?
     public var matchedWindowID: UInt32?
     public var matchedPID: Int32?
+    public var matchedBundleID: String?
     public var ancestorPIDs: [Int32]
+    public var envContext: [String: String]?
     public var updatedAt: Date
     public var lastAlertAt: Date?
 
@@ -310,7 +318,9 @@ public struct AgentSessionSnapshot: Identifiable, Sendable, Equatable {
         matchedPinID: UUID? = nil,
         matchedWindowID: UInt32? = nil,
         matchedPID: Int32? = nil,
+        matchedBundleID: String? = nil,
         ancestorPIDs: [Int32] = [],
+        envContext: [String: String]? = nil,
         updatedAt: Date = Date(),
         lastAlertAt: Date? = nil
     ) {
@@ -327,7 +337,9 @@ public struct AgentSessionSnapshot: Identifiable, Sendable, Equatable {
         self.matchedPinID = matchedPinID
         self.matchedWindowID = matchedWindowID
         self.matchedPID = matchedPID
+        self.matchedBundleID = matchedBundleID
         self.ancestorPIDs = ancestorPIDs
+        self.envContext = envContext
         self.updatedAt = updatedAt
         self.lastAlertAt = lastAlertAt
     }
@@ -664,11 +676,90 @@ public struct AgentHookConfig: Codable, Sendable, Equatable {
     }
 }
 
+/// Pure focus-matching logic used to auto-dismiss unread agent alerts when the user switches back
+/// to the originating application, window, or project session.
+public enum AgentFocusMatcher {
+    public static func matchesFocusedWindow(
+        frontPID: Int32,
+        frontBundleID: String,
+        frontAppName: String,
+        focusedWindowID: UInt32?,
+        focusedWindowTitle: String?,
+        frontAppWindowCount: Int,
+        alertAgent: AgentKind,
+        alertPID: Int32?,
+        alertAncestorPIDs: [Int32],
+        alertWindowID: UInt32?,
+        alertProjectName: String,
+        alertCwd: String,
+        unreadCountForSamePID: Int
+    ) -> Bool {
+        guard frontPID > 0 else { return false }
+
+        // 1. Exact window ID match is always authoritative.
+        if let alertWindowID, alertWindowID != 0,
+           let focusedWindowID, focusedWindowID != 0 {
+            if alertWindowID == focusedWindowID {
+                return true
+            }
+            // Same PID with multiple windows: don't blindly clear a different window unless title matches.
+            if let pid = alertPID, pid == frontPID {
+                return titleMatchesProject(focusedWindowTitle, projectName: alertProjectName, cwd: alertCwd)
+            }
+        }
+
+        let pidMatched = (alertPID == frontPID) || alertAncestorPIDs.contains(frontPID)
+        let directAgentApp = AgentWindowTargetResolver.isDirectAgentApp(
+            bundleID: frontBundleID,
+            appName: frontAppName,
+            agent: alertAgent
+        )
+
+        guard pidMatched || directAgentApp else {
+            return false
+        }
+
+        // 2. Title match distinguishes multi-window IDEs & terminals.
+        if titleMatchesProject(focusedWindowTitle, projectName: alertProjectName, cwd: alertCwd) {
+            return true
+        }
+
+        // 3. Single window app (or only one unread alert for this app when AX title unavailable) clears cleanly.
+        if frontAppWindowCount <= 1 || (focusedWindowTitle?.isEmpty != false && unreadCountForSamePID <= 1) {
+            return true
+        }
+
+        return false
+    }
+
+    public static func titleMatchesProject(_ title: String?, projectName: String, cwd: String) -> Bool {
+        let trimmedTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty else { return false }
+        let p = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if p.count >= 2 && trimmedTitle.localizedCaseInsensitiveContains(p) {
+            return true
+        }
+        let c = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !c.isEmpty {
+            let base = URL(fileURLWithPath: c).lastPathComponent
+            if base.count >= 2 && trimmedTitle.localizedCaseInsensitiveContains(base) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
 // MARK: - Capsule Observation Event & Native Hook Coverage
 
 public struct ObservationEvent: Codable, Sendable, Identifiable {
     public let id: UUID, at: Date, source: String, text: String, image: String?
     public var pinID: UUID?
+    public var sessionID: String?
+    public var matchedPID: Int32?
+    public var matchedWindowID: UInt32?
+    public var projectName: String?
+    public var cwd: String?
     public var isWindowText: Bool?
     public var title: String?
     public var markdown: String?
@@ -683,6 +774,11 @@ public struct ObservationEvent: Codable, Sendable, Identifiable {
         image: String? = nil,
         at: Date = Date(),
         pinID: UUID? = nil,
+        sessionID: String? = nil,
+        matchedPID: Int32? = nil,
+        matchedWindowID: UInt32? = nil,
+        projectName: String? = nil,
+        cwd: String? = nil,
         handled: Bool? = nil,
         isWindowText: Bool? = nil,
         title: String? = nil,
@@ -690,6 +786,11 @@ public struct ObservationEvent: Codable, Sendable, Identifiable {
         severity: String? = nil
     ) {
         self.pinID = pinID
+        self.sessionID = sessionID
+        self.matchedPID = matchedPID
+        self.matchedWindowID = matchedWindowID
+        self.projectName = projectName
+        self.cwd = cwd
         self.handled = handled
         self.isWindowText = isWindowText
         self.title = title

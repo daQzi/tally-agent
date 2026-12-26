@@ -153,19 +153,25 @@ std::string EscapeJson(const std::string& src) {
     return out;
 }
 
-uint64_t ComputeFnv1aSampled(const uint8_t* bgra, int width, int height) {
-    uint64_t hash = 14695981039346656037ULL;
-    const size_t totalBytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
-    const size_t step = (std::max)(static_cast<size_t>(4), totalBytes / 4096);
-    for (size_t i = 0; i + 3 < totalBytes; i += step) {
-        hash ^= bgra[i];
-        hash *= 1099511628211ULL;
-        hash ^= bgra[i + 1];
-        hash *= 1099511628211ULL;
-        hash ^= bgra[i + 2];
-        hash *= 1099511628211ULL;
+std::atomic<uint64_t> g_exactFrameSeq{1};
+
+inline uint64_t NextExactFrameSeq() {
+    uint64_t v = g_exactFrameSeq.fetch_add(1, std::memory_order_relaxed);
+    return v == 0 ? g_exactFrameSeq.fetch_add(1, std::memory_order_relaxed) : v;
+}
+
+// Exact full-frame BGRA RGB comparison (OpenUU 22cd55e0): compares every pixel's RGB bytes while
+// ignoring the alpha byte so even a single blinking terminal cursor pixel triggers an immediate update.
+bool FramesEqualRgb(const uint8_t* a, const uint8_t* b, int width, int height) {
+    const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+    const uint32_t* pa = reinterpret_cast<const uint32_t*>(a);
+    const uint32_t* pb = reinterpret_cast<const uint32_t*>(b);
+    for (size_t i = 0; i < pixelCount; ++i) {
+        if (((pa[i] ^ pb[i]) & 0x00FFFFFFu) != 0) {
+            return false;
+        }
     }
-    return hash;
+    return true;
 }
 
 struct GdiScratchSlot {
@@ -177,6 +183,9 @@ struct GdiScratchSlot {
     int height = 0;
     uint64_t lastUsedSeq = 0;
     ULONGLONG lastUseMs = 0;
+    std::vector<uint8_t> prevBgra;
+    uint64_t prevHash = 0;
+    bool hasPrevFrame = false;
 
     void ReleaseUnlocked() {
         if (memDc && oldObj) {
@@ -195,6 +204,9 @@ struct GdiScratchSlot {
         width = 0;
         height = 0;
         lastUsedSeq = 0;
+        prevBgra.clear();
+        prevHash = 0;
+        hasPrevFrame = false;
     }
 
     ~GdiScratchSlot() {
@@ -502,6 +514,7 @@ struct DxgiDesktopDuplicator {
     int height = 0;
     ULONGLONG lastUseMs = 0;
     std::vector<uint8_t> cachedBgra;
+    std::vector<uint8_t> scratchBgra;
     uint64_t cachedHash = 0;
     bool hasCachedFrame = false;
     ULONGLONG lastInitFailureTickMs = 0;
@@ -532,6 +545,7 @@ struct DxgiDesktopDuplicator {
         hasCachedFrame = false;
         cachedHash = 0;
         cachedBgra.clear();
+        scratchBgra.clear();
     }
 
     bool EnsureStagingTextureUnlocked(UINT w, UINT h, DXGI_FORMAT fmt) {
@@ -711,6 +725,7 @@ struct DxgiDesktopDuplicator {
         width = w;
         height = h;
         cachedBgra.resize(static_cast<size_t>(needed));
+        scratchBgra.resize(static_cast<size_t>(needed));
         hasCachedFrame = false;
         cachedHash = 0;
         lastInitFailureTickMs = 0;
@@ -810,6 +825,9 @@ struct DxgiDesktopDuplicator {
             return -15;
         }
 
+        if (scratchBgra.size() != static_cast<size_t>(needed)) {
+            scratchBgra.resize(static_cast<size_t>(needed));
+        }
         ConvertMappedFrameToBgra(
             static_cast<const uint8_t*>(mapped.pData),
             mapped.RowPitch,
@@ -818,11 +836,26 @@ struct DxgiDesktopDuplicator {
             stagingFormat,
             isPqHdr10,
             sdrWhiteNits,
-            cachedBgra.data()
+            scratchBgra.data()
         );
         context->Unmap(stagingTex, 0);
 
-        cachedHash = ComputeFnv1aSampled(cachedBgra.data(), width, height);
+        const bool unchanged = hasCachedFrame
+            && cachedBgra.size() == scratchBgra.size()
+            && FramesEqualRgb(scratchBgra.data(), cachedBgra.data(), width, height);
+        if (unchanged) {
+            *outW = width;
+            *outH = height;
+            if (outHash && *outHash == cachedHash && cachedHash != 0) {
+                return DP_CAPTURE_UNCHANGED;
+            }
+            std::memcpy(outBgra, cachedBgra.data(), static_cast<size_t>(needed));
+            if (outHash) *outHash = cachedHash;
+            return 0;
+        }
+
+        cachedBgra.swap(scratchBgra);
+        cachedHash = NextExactFrameSeq();
         hasCachedFrame = true;
         std::memcpy(outBgra, cachedBgra.data(), static_cast<size_t>(needed));
         *outW = width;
@@ -871,6 +904,7 @@ struct WgcWindowCaptureCache {
     ID3D11Texture2D* stagingTex = nullptr;
     ULONGLONG lastUseMs = 0;
     std::vector<uint8_t> cachedBgra;
+    std::vector<uint8_t> scratchBgra;
     uint64_t cachedHash = 0;
     bool hasCachedFrame = false;
     ULONGLONG lastFailureTickMs = 0;
@@ -1183,12 +1217,15 @@ struct WgcWindowCaptureCache {
             return -19;
         }
 
+        if (scratchBgra.size() != static_cast<size_t>(needed)) {
+            scratchBgra.resize(static_cast<size_t>(needed));
+        }
         const size_t rowBytes = static_cast<size_t>(targetW) * 4;
         if (mapped.RowPitch == rowBytes) {
-            std::memcpy(cachedBgra.data(), mapped.pData, static_cast<size_t>(needed));
+            std::memcpy(scratchBgra.data(), mapped.pData, static_cast<size_t>(needed));
         } else {
             const uint8_t* srcRow = static_cast<const uint8_t*>(mapped.pData);
-            uint8_t* dstRow = cachedBgra.data();
+            uint8_t* dstRow = scratchBgra.data();
             for (int y = 0; y < targetH; ++y) {
                 std::memcpy(dstRow, srcRow, rowBytes);
                 srcRow += mapped.RowPitch;
@@ -1197,11 +1234,21 @@ struct WgcWindowCaptureCache {
         }
         d3dContext->Unmap(stagingTex, 0);
 
-        cachedHash = ComputeFnv1aSampled(cachedBgra.data(), targetW, targetH);
-        hasCachedFrame = true;
-        if (outHash && *outHash == cachedHash && cachedHash != 0) {
-            return DP_CAPTURE_UNCHANGED;
+        const bool unchanged = hasCachedFrame
+            && cachedBgra.size() == scratchBgra.size()
+            && FramesEqualRgb(scratchBgra.data(), cachedBgra.data(), targetW, targetH);
+        if (unchanged) {
+            if (outHash && *outHash == cachedHash && cachedHash != 0) {
+                return DP_CAPTURE_UNCHANGED;
+            }
+            std::memcpy(outBgra, cachedBgra.data(), static_cast<size_t>(needed));
+            if (outHash) *outHash = cachedHash;
+            return 0;
         }
+
+        cachedBgra.swap(scratchBgra);
+        cachedHash = NextExactFrameSeq();
+        hasCachedFrame = true;
         std::memcpy(outBgra, cachedBgra.data(), static_cast<size_t>(needed));
         if (outHash) *outHash = cachedHash;
         return 0;
@@ -1242,15 +1289,30 @@ int CaptureHdcToBgra(HDC srcDc, int width, int height, uint8_t* outBgra, int max
         return -5;
     }
 
-    const uint64_t hash = ComputeFnv1aSampled(static_cast<const uint8_t*>(slot->dibBits), width, height);
-    if (outHash) {
-        if (*outHash == hash && hash != 0) {
+    const auto* curBits = static_cast<const uint8_t*>(slot->dibBits);
+    const bool unchanged = slot->hasPrevFrame
+        && slot->prevBgra.size() == static_cast<size_t>(needed)
+        && FramesEqualRgb(curBits, slot->prevBgra.data(), width, height);
+    if (unchanged) {
+        if (outHash && *outHash == slot->prevHash && slot->prevHash != 0) {
             return DP_CAPTURE_UNCHANGED;
         }
-        *outHash = hash;
+        std::memcpy(outBgra, slot->prevBgra.data(), static_cast<size_t>(needed));
+        if (outHash) *outHash = slot->prevHash;
+        return 0;
     }
 
-    std::memcpy(outBgra, slot->dibBits, static_cast<size_t>(needed));
+    if (slot->prevBgra.size() != static_cast<size_t>(needed)) {
+        slot->prevBgra.resize(static_cast<size_t>(needed));
+    }
+    std::memcpy(slot->prevBgra.data(), curBits, static_cast<size_t>(needed));
+    slot->prevHash = NextExactFrameSeq();
+    slot->hasPrevFrame = true;
+    if (outHash) {
+        *outHash = slot->prevHash;
+    }
+
+    std::memcpy(outBgra, curBits, static_cast<size_t>(needed));
     return 0;
 }
 
@@ -2632,6 +2694,17 @@ DP_WIN_API int32_t dp_win_set_keep_awake(int32_t enabled) {
     return 0;
 }
 
+DP_WIN_API int32_t dp_win_wake_display(void) {
+    SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    INPUT inp{};
+    inp.type = INPUT_MOUSE;
+    inp.mi.dwFlags = MOUSEEVENTF_MOVE;
+    inp.mi.dx = 0;
+    inp.mi.dy = 0;
+    SendInput(1, &inp, sizeof(INPUT));
+    return 0;
+}
+
 DP_WIN_API int32_t dp_win_lock_workstation(void) {
     return LockWorkStation() ? 0 : -1;
 }
@@ -2761,15 +2834,64 @@ DP_WIN_API int32_t dp_win_inject_text(uint64_t hwnd_val, const char* utf8_text) 
     HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_val));
     if (hwnd) {
         if (!IsWindow(hwnd)) return -1;
-        SetForegroundWindow(hwnd);
+        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+        if (!SetForegroundWindow(hwnd)) {
+            HWND fg = GetForegroundWindow();
+            DWORD fgThread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+            DWORD myThread = GetCurrentThreadId();
+            bool attached = (fgThread != 0 && fgThread != myThread)
+                ? (AttachThreadInput(myThread, fgThread, TRUE) != FALSE)
+                : false;
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            if (attached) AttachThreadInput(myThread, fgThread, FALSE);
+        }
     }
 
     std::wstring wide = Utf8ToWide(utf8_text);
     if (wide.empty()) return 0;
 
+    auto flushBatch = [](std::vector<INPUT>& batch) {
+        if (batch.empty()) return;
+        SendInput(static_cast<UINT>(batch.size()), batch.data(), sizeof(INPUT));
+        batch.clear();
+    };
+
+    auto pushVkTap = [&](WORD vk) {
+        INPUT down{};
+        down.type = INPUT_KEYBOARD;
+        down.ki.wVk = vk;
+        INPUT up{};
+        up.type = INPUT_KEYBOARD;
+        up.ki.wVk = vk;
+        up.ki.dwFlags = KEYEVENTF_KEYUP;
+        std::vector<INPUT> tap = { down, up };
+        SendInput(2, tap.data(), sizeof(INPUT));
+    };
+
     std::vector<INPUT> inputs;
-    inputs.reserve(wide.size() * 2);
-    for (wchar_t ch : wide) {
+    inputs.reserve(48);
+    constexpr size_t kMaxBatchChars = 24;
+    size_t batchChars = 0;
+
+    for (size_t i = 0; i < wide.size(); ++i) {
+        wchar_t ch = wide[i];
+        if (ch == L'\r' || ch == L'\n') {
+            if (ch == L'\r' && i + 1 < wide.size() && wide[i + 1] == L'\n') ++i;
+            flushBatch(inputs);
+            batchChars = 0;
+            pushVkTap(VK_RETURN);
+            Sleep(4);
+            continue;
+        }
+        if (ch == L'\t') {
+            flushBatch(inputs);
+            batchChars = 0;
+            pushVkTap(VK_TAB);
+            Sleep(2);
+            continue;
+        }
+
         INPUT down{};
         down.type = INPUT_KEYBOARD;
         down.ki.wScan = ch;
@@ -2781,8 +2903,17 @@ DP_WIN_API int32_t dp_win_inject_text(uint64_t hwnd_val, const char* utf8_text) 
         up.ki.wScan = ch;
         up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
         inputs.push_back(up);
+        ++batchChars;
+
+        // Avoid splitting a UTF-16 surrogate pair across SendInput batches.
+        bool isHighSurrogate = (ch >= 0xD800 && ch <= 0xDBFF);
+        if (batchChars >= kMaxBatchChars && !isHighSurrogate) {
+            flushBatch(inputs);
+            batchChars = 0;
+            Sleep(2);
+        }
     }
-    SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+    flushBatch(inputs);
     return 0;
 }
 

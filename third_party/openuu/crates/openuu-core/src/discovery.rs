@@ -263,9 +263,13 @@ impl DiscoveryService {
 impl Drop for DiscoveryService {
     fn drop(&mut self) {
         if let Some(fullname) = self.registered_fullname.lock().ok().and_then(|mut g| g.take()) {
-            let _ = self.daemon.unregister(&fullname);
+            if let Ok(rx) = self.daemon.unregister(&fullname) {
+                let _ = rx.recv_timeout(std::time::Duration::from_millis(180));
+            }
         }
-        let _ = self.daemon.shutdown();
+        if let Ok(rx) = self.daemon.shutdown() {
+            let _ = rx.recv_timeout(std::time::Duration::from_millis(150));
+        }
     }
 }
 

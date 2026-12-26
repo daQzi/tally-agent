@@ -1,5 +1,10 @@
 package app.dingpin.remote.ui.components
 
+import android.Manifest
+import android.app.Activity
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,30 +25,49 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.dingpin.remote.core.voice.AndroidVoiceInputEngine
+import app.dingpin.remote.core.voice.VoiceEngineCapability
 import app.dingpin.remote.ui.theme.LocalDingPinColors
+import ren.onekb.openuu.L10n
 import ren.onekb.openuu.MacKeyCodes
 import ren.onekb.openuu.MacModifiers
 import ren.onekb.openuu.tr
 
 /**
- * Single slim 36dp quick-key & modifier strip docked right above the Android soft IME.
+ * Slim keyboard + built-in Voice Dictation strip docked right above the Android soft IME.
  */
 @Composable
 fun RemoteKeyboardStrip(
@@ -56,12 +80,66 @@ fun RemoteKeyboardStrip(
     onKeyTap: (Int) -> Unit,
     onKeyCombo: (Int, Int) -> Unit = { _, _ -> },
     onQuickCommand: (String) -> Unit = {},
+    onCommitText: (String) -> Unit = {},
     onPasteClipboard: () -> Unit,
     onDismissKeyboard: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalDingPinColors.current
+    val context = LocalContext.current
     var showMoreShortcuts by rememberSaveable { mutableStateOf(false) }
+    var showVoiceBar by rememberSaveable { mutableStateOf(false) }
+    var voiceDraft by rememberSaveable { mutableStateOf("") }
+    val draftFocusRequester = remember { FocusRequester() }
+
+    val voiceEngine = remember(context) { AndroidVoiceInputEngine(context) }
+    val voiceState by voiceEngine.state.collectAsState()
+    var voiceBaseDraft by remember { mutableStateOf("") }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    DisposableEffect(voiceEngine) {
+        onDispose { voiceEngine.release() }
+    }
+
+    fun focusVoiceBarForIme(message: String? = null) {
+        showVoiceBar = true
+        voiceEngine.showFallbackGuidance(message ?: "请直接点击键盘上的麦克风键语音输入")
+        runCatching { draftFocusRequester.requestFocus() }
+        keyboardController?.show()
+    }
+
+    fun startVoiceFlow() {
+        showVoiceBar = true
+        voiceEngine.clearError()
+        when (voiceEngine.detectCapability()) {
+            VoiceEngineCapability.IN_APP_STREAMING -> {
+                voiceBaseDraft = voiceDraft
+                voiceEngine.startStreaming(
+                    onPartial = { partial ->
+                        val prefix = voiceBaseDraft.trim()
+                        voiceDraft = if (prefix.isEmpty()) partial else "$prefix $partial"
+                    },
+                    onFinal = { finalText ->
+                        val prefix = voiceBaseDraft.trim()
+                        voiceDraft = if (prefix.isEmpty()) finalText else "$prefix $finalText"
+                    },
+                    onFallbackToIntent = { focusVoiceBarForIme() }
+                )
+            }
+            else -> focusVoiceBarForIme()
+        }
+    }
+
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startVoiceFlow()
+        } else {
+            voiceEngine.showPermissionDenied(L10n.t("mobile.agent.voice_perm_denied"))
+        }
+    }
+
     AnimatedVisibility(
         visible = visible,
         enter = slideInVertically { it } + fadeIn(),
@@ -76,6 +154,139 @@ fun RemoteKeyboardStrip(
                 .fillMaxWidth()
                 .background(colors.surface)
         ) {
+            if (voiceState.errorMessage != null || voiceState.suggestKeyboardMicFallback) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (voiceState.needsSystemSettings) colors.vermilionSoft else colors.recessed)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = voiceState.errorMessage ?: tr("mobile.agent.voice_use_ime_fallback"),
+                        color = if (voiceState.needsSystemSettings) colors.vermilion else colors.ink,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (voiceState.needsSystemSettings) {
+                        Surface(
+                            onClick = { AndroidVoiceInputEngine.openAppSettings(context) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.ctaStart
+                        ) {
+                            Text(
+                                text = "去设置",
+                                color = colors.ctaInk,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showVoiceBar) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            if (voiceState.isListening) {
+                                voiceEngine.finishListening()
+                            } else if (voiceEngine.hasAudioPermission()) {
+                                startVoiceFlow()
+                            } else {
+                                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (voiceState.isListening) colors.vermilion else colors.recessed
+                    ) {
+                        Box(
+                            modifier = Modifier.size(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (voiceState.isListening) Icons.Rounded.Close else Icons.Rounded.Mic,
+                                contentDescription = tr("mobile.remote.voice"),
+                                tint = if (voiceState.isListening) Color.White else colors.ink,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp)
+                            .background(colors.recessed, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (voiceDraft.isEmpty()) {
+                            Text(
+                                text = if (voiceState.isListening) tr("mobile.agent.voice_listening")
+                                else tr("ws.ime_placeholder"),
+                                color = colors.muted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = voiceDraft,
+                            onValueChange = { voiceDraft = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = colors.ink, fontSize = 12.5.sp),
+                            cursorBrush = SolidColor(colors.azure),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = {
+                                if (voiceState.isListening) voiceEngine.finishListening()
+                                if (voiceDraft.isNotEmpty()) {
+                                    onCommitText(voiceDraft)
+                                    voiceDraft = ""
+                                } else {
+                                    onKeyTap(MacKeyCodes.RETURN)
+                                }
+                            }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(draftFocusRequester)
+                        )
+                    }
+
+                    Surface(
+                        onClick = {
+                            if (voiceState.isListening) voiceEngine.finishListening()
+                            if (voiceDraft.isNotEmpty()) {
+                                onCommitText(voiceDraft)
+                                voiceDraft = ""
+                            } else {
+                                onKeyTap(MacKeyCodes.RETURN)
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.ctaStart
+                    ) {
+                        Text(
+                            text = if (voiceDraft.isEmpty()) "↩" else tr("btn.send"),
+                            color = colors.ctaInk,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+
             if (composingPreview.isNotBlank()) {
                 Text(
                     text = composingPreview,
@@ -104,6 +315,39 @@ fun RemoteKeyboardStrip(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    Surface(
+                        onClick = {
+                            if (!showVoiceBar) {
+                                showVoiceBar = true
+                                if (voiceEngine.hasAudioPermission()) {
+                                    startVoiceFlow()
+                                } else {
+                                    audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            } else if (voiceState.isListening) {
+                                voiceEngine.finishListening()
+                            } else {
+                                showVoiceBar = false
+                                voiceEngine.clearError()
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (voiceState.isListening) colors.vermilion else if (showVoiceBar) colors.azureSoft else colors.recessed,
+                        border = if (showVoiceBar || voiceState.isListening) null else BorderStroke(0.75.dp, colors.border)
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (voiceState.isListening) Icons.Rounded.Close else Icons.Rounded.Mic,
+                                contentDescription = tr("mobile.remote.voice"),
+                                tint = if (voiceState.isListening) Color.White else if (showVoiceBar) colors.azure else colors.ink,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+
                     if (showRefocusInput) {
                         Surface(
                             onClick = onRefocusInput,
@@ -185,7 +429,11 @@ fun RemoteKeyboardStrip(
                     }
                 }
                 Surface(
-                    onClick = onDismissKeyboard,
+                    onClick = {
+                        voiceEngine.cancel()
+                        showVoiceBar = false
+                        onDismissKeyboard()
+                    },
                     shape = RoundedCornerShape(8.dp),
                     color = colors.recessed
                 ) {

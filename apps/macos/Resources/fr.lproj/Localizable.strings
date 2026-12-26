@@ -122,8 +122,8 @@
 "power.benchmark.copy" = "Copier le benchmark";
 "app.name" = "Tally Agent";
 "app.promise" = "Garde un œil dessus et préviens-moi. Note ce qui compte.";
-"app.story" = "En studio, le voyant tally rouge signale la caméra à l’antenne. Sur votre bureau, Tally indique la fenêtre qui réclame votre attention.";
-"app.tagline" = "Vos fenêtres surveillées. Un signal quand ça compte.";
+"app.story" = "En studio, le voyant tally rouge signale l'action en direct. Quand Claude Code, Codex ou Cursor a besoin de vous, Tally vous alerte aussitôt pour reprendre la main sur mobile.";
+"app.tagline" = "Votre agent appelle. Votre mobile prend le relais.";
 "bot.finish" = "Terminer";
 "bot.home" = "Espace de travail";
 "bot.library" = "Modèles";

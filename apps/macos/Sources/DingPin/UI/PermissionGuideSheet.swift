@@ -14,18 +14,18 @@ public enum PermissionGuideScenario: String, Identifiable, Equatable, Sendable {
         switch self {
         case .startupCore: return "开启 Tally 核心权限"
         case .pin: return "允许屏幕录制以支持手机远控画面传输"
-        case .accessibility: return "开启辅助功能以使用后台操控与透传"
+        case .accessibility: return "开启辅助功能以支持远控操控与会话定位"
         }
     }
 
     public var subtitle: String {
         switch self {
         case .startupCore:
-            return "手机远控画面流与 Agent 一键跳回原窗口会用到以下两项权限。"
+            return "手机远控画面流与 Agent 一键定位原窗口会用到以下两项权限。"
         case .pin:
             return "允许「屏幕录制」后，手机远控可流畅显示电脑画面。"
         case .accessibility:
-            return "在预览中滚动、点击或恢复已最小化的原窗口，需要「辅助功能」权限。授权后可能需要重启 Tally。"
+            return "手机远控输入、语音回复写入与一键激活目标会话窗口需要「辅助功能」权限。授权后可能需要重启 Tally。"
         }
     }
 
@@ -199,16 +199,9 @@ public struct PermissionGuideModalView: View {
 
     private var leftColumn: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("PERMISSIONS · 权限引导")
-                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(palette.homeMuted)
-                Spacer()
-            }
-
             VStack(alignment: .leading, spacing: 6) {
                 Text(scenario.headline)
-                    .font(.system(size: 18.5, weight: .bold))
+                    .font(.system(size: 17.5, weight: .semibold))
                     .foregroundStyle(palette.homeInk)
 
                 Text(scenario.subtitle)
@@ -222,9 +215,9 @@ public struct PermissionGuideModalView: View {
                 switch scenario {
                 case .startupCore:
                     permissionRow(
-                        title: "屏幕录制权限（手机远控与看屏解惑必需）",
+                        title: "屏幕录制权限（手机远控画面传输必需）",
                         detail: screenGranted
-                            ? "已授权，手机远控与看屏解惑已就绪"
+                            ? "已授权，手机远控画面传输已就绪"
                             : (waitingScreenToggle ? "请在系统弹窗点击「打开系统设置」勾选；再次点击本行也可打开设置" : "点击弹出系统授权框，再点「打开系统设置」勾选 Tally"),
                         symbol: "macwindow",
                         granted: screenGranted,
@@ -241,9 +234,9 @@ public struct PermissionGuideModalView: View {
                     }
 
                     permissionRow(
-                        title: "辅助功能与后台操控（远控 / 透传必需）",
+                        title: "辅助功能权限（远控操控与会话定位必需）",
                         detail: axStatus.isFullyVerified
-                            ? "已授权，手机伴侣与滚轮透传已就绪"
+                            ? "已授权，远控操控与一键定位会话已就绪"
                             : (axStatus.needsRelaunchForPostEventCache
                                 ? "系统已勾选，需要重启 Tally 让事件通道生效"
                                 : (waitingAXToggle ? "请在系统弹窗点击「打开系统设置」勾选；再次点击本行也可打开设置" : "点击弹出系统授权框，在「辅助功能」中勾选 Tally")),
@@ -265,7 +258,7 @@ public struct PermissionGuideModalView: View {
                     permissionRow(
                         title: "屏幕录制与画面读取",
                         detail: screenGranted
-                            ? "已授权，手机远控与看屏解惑已就绪"
+                            ? "已授权，手机远控画面传输已就绪"
                             : (isWaitingSettingsToggle ? "请在系统弹窗点击「打开系统设置」勾选；再次点击本行也可打开设置" : "点击弹出系统授权框，再点「打开系统设置」勾选 Tally"),
                         symbol: "macwindow",
                         granted: screenGranted,
@@ -281,9 +274,9 @@ public struct PermissionGuideModalView: View {
 
                 case .accessibility:
                     permissionRow(
-                        title: "辅助功能与后台控制",
+                        title: "辅助功能与操控",
                         detail: axStatus.isFullyVerified
-                            ? "已就绪，支持滚轮透传与静默点击"
+                            ? "已就绪，支持远控输入与窗口定位"
                             : (axStatus.needsRelaunchForPostEventCache
                                 ? "系统已勾选，需要重启 Tally 让事件通道生效"
                                 : (isWaitingSettingsToggle ? "请在系统弹窗点击「打开系统设置」勾选；再次点击本行也可打开设置" : "点击弹出系统授权框，在「辅助功能」中勾选 Tally")),
@@ -311,11 +304,11 @@ public struct PermissionGuideModalView: View {
                         Text(primaryCTALabel)
                             .font(.system(size: 13, weight: .semibold))
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(palette.homeAccentInk)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
                     .background(palette.homeCTAGradient, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    .shadow(color: palette.homeCTAGradientEnd.opacity(0.28), radius: 8, x: 0, y: 4)
+                    .shadow(color: Color.black.opacity(palette.isDark ? 0.32 : 0.14), radius: 8, x: 0, y: 4)
                 }
                 .buttonStyle(TactilePressButtonStyle(pressedScale: 0.98))
 
@@ -460,7 +453,7 @@ public struct PermissionGuideModalView: View {
 
                         Text("打开系统设置")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(palette.homeAccentInk)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 5)
                             .background(palette.homeCTAGradient, in: RoundedRectangle(cornerRadius: 6, style: .continuous))

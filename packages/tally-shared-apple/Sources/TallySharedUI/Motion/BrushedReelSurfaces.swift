@@ -34,7 +34,7 @@ public struct ReelPlate: View {
         let shape = RoundedRectangle(cornerRadius: Reel.plateRadius, style: .continuous)
         shape.fill(p.surface)
             .overlay(shape.strokeBorder(p.engraveDark, lineWidth: 0.5))
-            .shadow(color: Color.black.opacity(scheme == .dark ? 0 : 0.04), radius: 14, y: 5)
+            .shadow(color: Color.black.opacity(scheme == .dark ? 0 : 0.03), radius: 6, y: 2)
             .allowsHitTesting(false)
     }
 }

@@ -349,6 +349,7 @@ public final class DingPinTransportBridge: @unchecked Sendable {
         #if canImport(CDingPinTransport)
         struct WirePayload: Encodable {
             let relay_url: String?
+            let relay_urls: [String]?
             let relay_auth_token: String?
             let relay_profile: String?
             let udp_relay_enabled: Bool?
@@ -358,6 +359,7 @@ public final class DingPinTransportBridge: @unchecked Sendable {
         }
         let wire = WirePayload(
             relay_url: token?.relayURL,
+            relay_urls: (token?.relayURLs.isEmpty == false) ? token?.relayURLs : nil,
             relay_auth_token: token?.relayAuthToken,
             relay_profile: token?.relayProfile.rawValue,
             udp_relay_enabled: token?.udpRelayEnabled,
@@ -458,16 +460,22 @@ public final class DingPinTransportBridge: @unchecked Sendable {
         preset: StreamQualityPreset,
         link: LinkQualityState,
         disableHEVC: Bool = false,
-        highRefreshEnabled: Bool = false
+        highRefreshEnabled: Bool = false,
+        allowUnlimitedDirect: Bool = false,
+        highFPSAllowed: Bool = true
     ) {
         #if canImport(CDingPinTransport)
-        let resolved = preset.resolve(for: link, highRefreshEnabled: highRefreshEnabled)
+        let resolved = preset.resolve(for: link, highRefreshEnabled: highRefreshEnabled, highFPSAllowed: highFPSAllowed)
+        let useUnlimited = allowUnlimitedDirect && highFPSAllowed && !link.isRelay && preset != .smooth && preset != .low
+        let modeCode: UInt32 = useUnlimited ? 99 : preset.modeCode
+        let maxLongEdge: UInt32 = useUnlimited ? 0 : resolved.maxLongEdge
+        let maxBitrateKbps: UInt32 = useUnlimited ? 0 : resolved.maxBitrateKbps
         _ = openuu_send_stream_quality(
             runtime,
-            preset.modeCode,
-            resolved.maxLongEdge,
+            modeCode,
+            maxLongEdge,
             resolved.maxFPS,
-            resolved.maxBitrateKbps,
+            maxBitrateKbps,
             resolved.preferHEVC,
             disableHEVC || !VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
         )
@@ -663,6 +671,24 @@ public final class DingPinTransportBridge: @unchecked Sendable {
             }
         }
         return rc == 0
+        #else
+        return false
+        #endif
+    }
+
+    @discardableResult
+    public func sendFsRequestJSON(_ json: String) -> Bool {
+        #if canImport(CDingPinTransport)
+        return json.withCString { openuu_send_fs_request_json(runtime, $0) == 0 }
+        #else
+        return false
+        #endif
+    }
+
+    @discardableResult
+    public func sendTermCommandJSON(_ json: String) -> Bool {
+        #if canImport(CDingPinTransport)
+        return json.withCString { openuu_send_term_command_json(runtime, $0) == 0 }
         #else
         return false
         #endif

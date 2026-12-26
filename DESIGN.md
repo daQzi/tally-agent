@@ -1,186 +1,180 @@
 ---
 version: alpha
-name: Porcelain Deck
-description: "A calm, decision-first iOS style: warm porcelain canvas, a bookish serif that asks the questions, neutral SF Pro that explains them, a soft grey assistant bubble, and a physical deck of white hairline cards stacked two or three deep. Every pending choice resolves with the same pair of pills — outlined 'Not now', solid black 'Yes'. One small terracotta dot is the only warm accent."
+name: Flight Deck
+description: "A precise instrument over a dark stage: a near-black, violet-shadowed canvas holds one hairline hero visual and a huge tabular countdown, while a white sheet with 28pt corners rises over it carrying dense two-line rows. Colour means state only: a filled green, amber or red capsule glued to the time that matters; one soft violet marks the selected tab."
 colors:
-  primary: "#111111"
-  accent: "#D9714E"
+  primary: "#FFFFFF"
+  accent: "#8E7CF8"
   light:
-    canvas: "#F7F5F0"
-    surface: "#FFFFFF"
-    bubble: "#ECEAE5"
-    well: "#EFEDE8"
-    hairline: "#DAD7D0"
-    hairline-soft: "#E6E3DD"
-    ink: "#111111"
-    text: "#2B2A27"
-    secondary: "#6E6C67"
-    tertiary: "#A3A09A"
-    chip-butter: "#F6E1A8"
-    chip-butter-ink: "#7A5A12"
-    chip-sage: "#DCE5D4"
-    chip-sage-ink: "#3F5A38"
-    chip-mist: "#E1E2EC"
-    chip-mist-ink: "#454A6B"
+    canvas: "#F5F5F7"
+    sheet: "#FFFFFF"
+    hairline: "#E6E6EA"
+    ink: "#111114"
+    secondary: "#6B6B73"
+    tertiary: "#A3A3AB"
+    tab-well: "#ECECF0"
+    state-ok: "#1DB954"
+    state-caution: "#F5A623"
+    state-alert: "#E5383B"
+    state-info: "#2F7BF6"
+    selected: "#8E7CF8"
   dark:
-    canvas: "#161513"
-    surface: "#211F1C"
-    bubble: "#2B2926"
-    well: "#2E2C29"
-    hairline: "#3A3733"
-    hairline-soft: "#302D2A"
-    ink: "#F4F2ED"
-    text: "#E2DFD8"
-    secondary: "#9D9992"
-    tertiary: "#6C6964"
-    chip-butter: "#4A3E1E"
-    chip-butter-ink: "#F1D58A"
-    chip-sage: "#2F3A2B"
-    chip-sage-ink: "#BFD3B5"
-    chip-mist: "#2E3040"
-    chip-mist-ink: "#C5C8E0"
+    canvas: "#1C1C1E"
+    stage-shadow: "#262436"
+    panel: "#2A2A2E"
+    hairline: "#3A3A3F"
+    ink: "#FFFFFF"
+    secondary: "#B5B4C2"
+    tertiary: "#77768A"
+    tab-well: "#3A3A3F"
+    state-ok: "#1DB954"
+    state-caution: "#F5A623"
+    state-alert: "#E5383B"
+    state-info: "#2F7BF6"
+    selected: "#8E7CF8"
 typography:
-  display: { fontFamily: New York, fontSize: 36px, fontWeight: 500, lineHeight: 1.08, letterSpacing: -0.9px }
-  figure: { fontFamily: New York, fontSize: 52px, fontWeight: 400, lineHeight: 1.0, letterSpacing: -1.2px }
-  question: { fontFamily: New York, fontSize: 25px, fontWeight: 500, lineHeight: 1.15, letterSpacing: -0.4px }
-  row-title: { fontFamily: New York, fontSize: 17.5px, fontWeight: 500, lineHeight: 1.25, letterSpacing: -0.1px }
-  section: { fontFamily: SF Pro, fontSize: 13px, fontWeight: 600, lineHeight: 1.2, letterSpacing: 0.2px }
-  bubble: { fontFamily: SF Pro, fontSize: 16.5px, fontWeight: 400, lineHeight: 1.4 }
-  rationale: { fontFamily: SF Pro, fontSize: 17px, fontWeight: 400, lineHeight: 1.35 }
-  pill: { fontFamily: SF Pro, fontSize: 17px, fontWeight: 500, lineHeight: 1.0 }
-  body: { fontFamily: SF Pro, fontSize: 15px, fontWeight: 400, lineHeight: 1.4 }
-  meta: { fontFamily: SF Pro, fontSize: 14px, fontWeight: 400, lineHeight: 1.3 }
-  tag: { fontFamily: SF Pro, fontSize: 12px, fontWeight: 500, lineHeight: 1.0 }
-  tab: { fontFamily: SF Pro, fontSize: 11.5px, fontWeight: 500, lineHeight: 1.0 }
+  countdown: { fontFamily: SF Pro, fontSize: 52px, fontWeight: 700, lineHeight: 1.0, letterSpacing: -1.2px }
+  figure: { fontFamily: SF Pro, fontSize: 48px, fontWeight: 700, lineHeight: 1.0, letterSpacing: -1.0px }
+  title: { fontFamily: SF Pro, fontSize: 24px, fontWeight: 700, lineHeight: 1.15, letterSpacing: -0.4px }
+  sheet-title: { fontFamily: SF Pro, fontSize: 18px, fontWeight: 700, lineHeight: 1.2, letterSpacing: -0.2px }
+  row-value: { fontFamily: SF Pro, fontSize: 15px, fontWeight: 600, lineHeight: 1.2, letterSpacing: 0px }
+  body: { fontFamily: SF Pro, fontSize: 14px, fontWeight: 400, lineHeight: 1.4, letterSpacing: 0px }
+  meta: { fontFamily: SF Pro, fontSize: 12px, fontWeight: 500, lineHeight: 1.3, letterSpacing: 0px }
+  eyebrow: { fontFamily: SF Pro, fontSize: 10px, fontWeight: 500, lineHeight: 1.2, letterSpacing: 0.6px }
+  pill: { fontFamily: SF Pro, fontSize: 12px, fontWeight: 600, lineHeight: 1.0, letterSpacing: 0px }
+  axis: { fontFamily: SF Pro, fontSize: 9px, fontWeight: 500, lineHeight: 1.0, letterSpacing: 0.3px }
+  tab: { fontFamily: SF Pro, fontSize: 10px, fontWeight: 600, lineHeight: 1.0, letterSpacing: 0px }
 rounded:
-  chip: 5px
-  bubble: 22px
-  card: 26px
-  tab-capsule: 9999px
+  block: 2px
+  panel: 16px
+  stat-panel: 18px
+  sheet: 28px
+  tab-bar: 9999px
+  tab-well: 9999px
   pill: 9999px
-  glyph: 9999px
+  icon-button: 9999px
 spacing:
-  margin: 20px
-  card-padding: 22px
-  card-gap: 14px
-  deck-offset: 9px
-  deck-inset: 14px
-  section-gap: 30px
-  pill-height: 52px
+  margin: 16px
+  sheet-padding: 16px
+  row-height: 52px
+  panel-padding: 14px
+  section-gap: 24px
+  pill-height: 24px
+  icon-button: 36px
   tab-height: 64px
 ---
 
 ## Project overrides
 
-- **Product scope**: Tally spans two core lines (**Agent 伴侣** + **会议总结 / 实时解答**) plus low-latency **手机远控**, across iOS, Android, macOS, and Windows, supporting both **Light** (`#F7F5F0` warm porcelain) and **Dark** (`#161513` deep espresso) appearances.
-- **Desktop Capsule & Remote Teleprompter**: The desktop top-edge floating Capsule and mobile physical teleprompter / remote desktop bezel keep dark warm-espresso surfaces (`#161513` / `#100F0E`) for crisp legibility over arbitrary app windows and zero screen-share bleed; all desktop and mobile home/workbench/settings screens follow Porcelain Deck Light & Dark tokens verbatim.
-- **Navigation & Controls**: Connected mobile workbench uses 4 tabs (`Agent` / `远控` / `听助` / `我的`) in a floating white/espresso hairline tab capsule (lobby uses 2 tabs: `设备` / `我的`); forms, QR binding sheets, login gates, and link diagnostics are dressed in Porcelain Deck surfaces, pill actions (`#111111` solid primary + hairline outlined secondary), and warm hairlines.
-- **CJK Typography**: Pair New York serif (for headlines, questions, and figures on Apple platforms; Georgia/serif fallback on Android/Windows) with PingFang SC / system sans in clear weight & size contrast; avoid all-caps eyebrows and orphan CJK characters.
-- **Signal Discipline**: Terracotta `#D9714E` is the primary warm accent dot/live marker; pastel `sage` (`#DCE5D4`/`#3F5A38`), `butter` (`#F6E1A8`/`#7A5A12`), and `mist` (`#E1E2EC`/`#454A6B`) chips carry semantic states (online/approved, pending/paused, auto/LAN) instead of saturated Tailwind blue/green/red fills.
+- **Scope**: Applied across Tally Agent (iOS, Android, macOS, Windows) while preserving 100% of existing product capabilities (full-bleed pure-black remote desktop video canvas, PTY/ConPTY remote terminal, remote file manager, Epay Pro checkout & redemption paywall, voice reply pipeline, Agent hook feed, and macOS/Windows floating capsule).
+- **Dark-led hybrid across platforms**: Mobile screens pair the Flight Deck dark cockpit stage (`#1C1C1E` → `#262436`) with a 28pt white reading sheet (`#FFFFFF`, or `#2A2A2E` panel in dark appearance) and a 64pt floating capsule tab bar whose selected tab well uses soft violet `#8E7CF8`. Desktop (macOS/Windows) inherits the same hairline surfaces, tabular typography, and state-only accents so windows integrate cleanly beside IDEs and terminals.
+- **60fps Motion pairings** (from `stringers.io/motion/`, implemented in pure SwiftUI / Compose Canvas + spring physics with Reduce Motion fallbacks):
+  - `hold-to-confirm-fill-button`: destructive / high-impact triggers (Disconnect Host, Logout, Privacy / Terminate actions).
+  - `send-paper-plane-micro-flight`: Agent reply send action.
+  - `edge-magnetic-quick-island`: remote desktop landscape floating quick rail & macOS side-docked capsule polish.
+  - `dynamic-pill-toast-notification`: mobile status toast pill & macOS capsule alert peek reveal.
+  - `listening-aurora-edge-glow` + `deep-sapphire-sonar-pulse`: mobile voice recording state.
+  - `swipe-to-action-spring-row`: Agent message feed quick triage (swipe right to resolve, swipe left to open terminal / reply).
 
-# Design System: Porcelain Deck (iOS)
+# Design System: Flight Deck (iOS)
 
-All dimensions are iOS points (front matter writes `px`; 1px = 1pt). Reference device: iPhone 17 Pro, 402pt wide.
+All dimensions are iOS points (front matter writes px; 1px = 1pt). Reference device: iPhone 17 Pro, 402pt wide.
 
 ## 1. Visual Theme & Atmosphere
 
-Porcelain Deck feels like a quiet desk with a short stack of index cards on it. The canvas is a warm porcelain off-white (`#F7F5F0`) from edge to edge — never pure white, never grey. On top of it sit only two kinds of object: the **soft grey assistant bubble** (`#ECEAE5`, no border) where the aide speaks in plain sans, and **white cards** (`#FFFFFF`) with a 0.5pt hairline (`#DAD7D0`) and a shadow so soft it reads as lift rather than depth.
+Flight Deck is a cockpit instrument at night. The **stage** is near-black `#1C1C1E` lifting to violet-leaning `#262436` at the top, never pure black. It holds one hero instrument: a hairline polar dial with a white arc, a stem timeline, or an elevation curve with a hatched no-go zone, all labelled in tiny uppercase grey.
 
-The signature move is **the deck**: pending decisions are a physical stack. The top card is full width; one or two cards peek beneath it, each inset 14pt per side and offset 9pt lower, showing only their hairline bottom edge. A `1 of 3` counter sits top-right in tertiary grey. You clear the deck one card at a time — it is the product's emotional promise: *only a few things need you.*
+A **white sheet** rises over it (28pt top corners, grabber) carrying dense two-line rows: an uppercase tertiary label, then `CODE time ···· ▸ CODE time` in tabular Semibold. Analysis screens stay fully dark and use `#2A2A2E` panels instead of a sheet.
 
-Voice is split by typeface. **Questions and headlines are serif** (New York, medium weight, tight negative tracking) — bookish, human, considered. **Explanations, data and chrome are SF Pro** in neutral greys. Black (`#111111`) is used as ink and as the one solid action pill; the rest of the palette is warm greys. A single **terracotta dot** (`#D9714E`) lives in the aide's line-glyph avatar and may mark exactly one "now" element per screen.
+Colour is state only: a filled capsule on a row, a glowing live dot, the last tick of a bar. Violet `#8E7CF8` marks the selected tab and nothing else. The only large type is a tabular countdown (`1m 55s`) or one count figure.
 
 **Key Characteristics:**
-- Warm porcelain canvas `#F7F5F0`; white `#FFFFFF` cards with 0.5pt `#DAD7D0` hairline + shadow `black 4% / r18 / y6`
-- Serif (New York 500) for every question, headline and big figure; SF Pro for everything that explains
-- Grey assistant bubble `#ECEAE5`, 22pt radius, no border, no tail
-- Stacked deck: 2–3 cards deep, each lower card inset 14pt/side and offset 9pt down, only its edge visible
-- Paired actions: outlined pill (white, hairline, ink label) + solid black pill (`#111111`, white label), equal widths, 52pt tall
-- Tiny pastel source chips (16pt rounded square, 5pt radius) with a line glyph — butter, sage, mist
-- Line-glyph avatar: 56pt white circle, hairline ring, wavy black stroke over a terracotta dot
-- Floating white tab capsule with hairline + soft shadow; selected tab sits in a porcelain well
-- Generous 20–24pt padding; nothing is dense; 1–2 accents per screen at most
+- Dark stage `#1C1C1E`→`#262436` + white sheet, 28pt top radius, shadow only on its edge
+- One hero instrument per screen in 1pt white / `#3A3A3F` hairlines
+- Live point: 12pt green dot, 2pt white ring, 24pt glow (30%→0%)
+- Filled green/amber/red state capsules, 24pt; blue is dot + text only
+- Two-line rows on 0.5pt hairlines, dotted leader, no per-row cards
+- Times, codes, durations, counts in `.monospacedDigit()`; codes uppercase
+- Floating capsule tab bar (white or `#2A2A2E`), violet selected item
 
 ## 2. Color Palette & Roles
 
-### Ink & action
-- **Ink** `#111111`: serif headlines, card questions, the solid primary pill fill, ring/line chart strokes, selected tab glyph.
-- **Text** `#2B2A27`: bubble copy, row values.
-- **Secondary** `#6E6C67`: rationale copy on cards, row details, units.
-- **Tertiary** `#A3A09A`: counters (`1 of 3`), timestamps, axis labels, unselected tab labels.
+### Ink
+- **Dark**: ink `#FFFFFF` (titles, countdown, arcs), secondary `#B5B4C2` (units, sub-lines), tertiary `#77768A` (eyebrows, axes, dial ticks).
+- **Light**: ink `#111114` (row values, sheet titles), secondary `#6B6B73` (meta), tertiary `#A3A3AB` (label lines, dates, counters).
 
 ### Surfaces
-- **Canvas** `#F7F5F0` — the only background.
-- **Surface** `#FFFFFF` — cards, outlined pills, tab capsule, avatar circle.
-- **Bubble** `#ECEAE5` — the assistant's voice; also the reasoning block on a detail screen.
-- **Well** `#EFEDE8` — selected tab, ring track, inactive bars.
-- **Hairline** `#DAD7D0` (0.5pt) — card borders, pill outlines, row separators (`#E6E3DD`).
+- **Stage** `#1C1C1E`, top glow `#262436` (linear to 45% height). **Panel** `#2A2A2E`, 0.5pt `#3A3A3F` border.
+- **Sheet** `#FFFFFF`; light-only canvas `#F5F5F7`; divider `#E6E6EA`. Dark hairline `#3A3A3F` for rings, grids, separators.
 
 ### Accent discipline
-- **Terracotta** `#D9714E`: the avatar dot, plus at most one "today/now" marker (current weekday bar dot, live point on a chart). Never a button fill, never body text.
-- **Pastel chips** (content colour only): butter `#F6E1A8`/`#7A5A12` for suppliers, sage `#DCE5D4`/`#3F5A38` for staffing, mist `#E1E2EC`/`#454A6B` for pricing. Used only as the 16–28pt category chip or a status tag background.
-- Status tags: Approved = sage, Snoozed = butter, Auto = mist. Never saturated green/red.
+- OK `#1DB954`, Caution `#F5A623`, Alert `#E5383B`, Info `#2F7BF6` (neutral transition, dot only). Violet `#8E7CF8`: selected tab only.
+- Mode: **dark-led hybrid**: dark stage, light reading sheet; `light` tokens cover sheet-only screens.
 
-Contrast: Ink on Canvas 17.9:1; Secondary on Surface 5.3:1; Tertiary is metadata only (never interactive labels).
+Contrast: white on `#1C1C1E` 16.8:1; `#6B6B73` on white 5.3:1. Amber pill label `#111114`.
 
 ## 3. Typography & Hierarchy
 
 | Role | Font | Size | Weight | Tracking | Use |
 |---|---|---|---|---|---|
-| Display | New York | 36pt | 500 | −0.9 | Screen greeting / title, 2 lines max |
-| Figure | New York | 52pt | 400 | −1.2 | Stat numerals; unit in SF Pro 17 secondary |
-| Question | New York | 25pt | 500 | −0.4 | The decision on a card |
-| Detail Question | New York | 32pt | 500 | −0.7 | Expanded card |
-| Row Title | New York | 17.5pt | 500 | −0.1 | Timeline one-liners, card titles |
-| Section | SF Pro | 13pt | 600 | +0.2 | Sentence-case group heads in secondary |
-| Bubble | SF Pro | 16.5pt | 400 | 0 | Assistant copy, line height 1.4 |
-| Rationale | SF Pro | 17pt | 400 | 0 | Two-line card explanation in secondary |
-| Pill | SF Pro | 17pt | 500 | 0 | Button labels |
-| Body / Meta | SF Pro | 15 / 14pt | 400 | 0 | Details, key-value labels |
-| Tag | SF Pro | 12pt | 500 | 0 | Status tags in pastel capsules |
-| Tab | SF Pro | 11.5pt | 500 | 0 | Tab capsule labels |
+| Countdown | SF Pro | 52 | 700 | -1.2 | Stage footer; units 22pt secondary |
+| Figure | SF Pro | 48 | 700 | -1.0 | Single total; unit 18pt secondary |
+| Title | SF Pro | 24 | 700 | -0.4 | Screen title |
+| Sheet Title | SF Pro | 18 | 700 | -0.2 | Group heads |
+| Row Value | SF Pro | 15 | 600 | 0 | `CODE time` lines, panel figures |
+| Body | SF Pro | 14 | 400 | 0 | Paragraphs, timeline events |
+| Meta | SF Pro | 12 | 500 | 0 | Counters, sub-lines |
+| Eyebrow | SF Pro | 10 | 500 | +0.6 | UPPERCASE label lines |
+| Pill | SF Pro | 12 | 600 | 0 | State capsules |
+| Axis | SF Pro | 9 | 500 | +0.3 | Chart ticks |
+| Tab | SF Pro | 10 | 600 | 0 | Tab labels |
 
-Principles: serif asks, sans answers. Sentence case everywhere; no all-caps eyebrows. Numbers use `.monospacedDigit()` in sans rows; serif figures stay proportional.
+Principles: hierarchy is weight and size, never colour. Eyebrows are the only all-caps text, always tertiary, fields joined by ` · `; use a true minus. Chinese: PingFang SC Semibold for titles, Regular for rows; keep codes, times and numbers in Latin tabular digits so the column rhythm survives; do not uppercase or track Chinese eyebrows.
 
 ## 4. Component & Surface Craft
 
-- **Decision card**: white, 26pt continuous radius, 0.5pt hairline, 22pt padding. Row 1: chip + source label (SF 15 secondary) ··· `1 of 3` (SF 15 tertiary). Row 2 (12pt gap): serif question. Row 3 (6pt): rationale, 2–3 lines. Row 4 (20pt): pill pair, 12pt gap.
-- **Deck edges**: up to two ghost cards behind, white, same radius and hairline, inset 14pt then 28pt, offset 9pt then 18pt.
-- **Pills**: full capsule, 52pt tall. Outlined = white + 0.5pt hairline (`#CFCBC3`), Ink label. Solid = `#111111`, white label. Pressed: scale 0.98.
-- **Assistant bubble**: `#ECEAE5`, 22pt radius, 18pt h / 16pt v padding, max width = content − 24pt, left aligned.
-- **Avatar**: 56pt white circle, hairline, soft shadow; wavy 2pt black stroke across a 20pt terracotta dot.
-- **Nav chrome**: no nav bar. A 44pt white circular icon button (hairline) top-left, avatar centred or a serif title left-aligned.
-- **Tab capsule**: floating, 20pt side margins, 64pt tall, white, hairline, shadow `black 6% / r24 / y8`; 3 items; selected = `#EFEDE8` inner capsule with Ink glyph + label; others Secondary.
-- **Hairline rows**: 0.5pt `#E6E3DD` separators that start at the text edge, never under the glyph.
+- **Header**: eyebrow 4pt above Title; top-right 36pt circle button, 0.5pt hairline ring, 18pt line glyph.
+- **Polar dial**: ~330pt, 0.5pt rings at 30/60°, 1pt outer ring ticked every 10°, labels every 30°, cardinals 11pt 700. Path: 2.5pt white arc, past segment dotted `#77768A`, 8pt hollow nodes with 13pt Semibold times.
+- **Stage footer**: eyebrow + state pill + 17pt time left; Countdown right.
+- **Sheet**: 28pt top radius, shadow `black 24% / r24 / y-6`, 36×4 grabber; Sheet Title left, Meta tertiary right.
+- **Row**: 52pt min; eyebrow line, then Row Value with a 1pt dotted leader (4pt pitch, `#A3A3AB`) to `▸ CODE time`; state trailing; 0.5pt `#E6E6EA` separator.
+- **State pill**: 24pt capsule, 10pt h padding, 14pt white dot-glyph + 6pt + label. Quiet variant: 14pt coloured dot + Meta secondary, no fill.
+- **Stat panel**: `#2A2A2E`, 18pt radius; 4-column strip, 0.5pt dividers, eyebrow over value.
+- **Timeline**: 44pt time column, 1.5pt rail; past nodes 8pt filled ink, current 14pt green ring, future hollow tertiary on a dotted rail with greyed text.
+- **Key-value rows**: 44pt, Body secondary left, Row Value right.
+- **Tab bar**: floating 64pt capsule, 16pt margins, shadow `black 10% / r20 / y6`; 4 items, 22pt filled glyph + label; selected in a 96×48 tab-well capsule, violet; others ink.
 
 ## 5. Layout, Spacing & Rhythm
 
-- Screen margin 20pt; card internal padding 22pt; card gap 14pt; section gap 30pt.
-- Display headline starts 20pt below the top chrome; bubble 22pt below; deck 18pt below the bubble.
-- Bottom content inset ≥ 110pt so nothing hides behind the tab capsule.
-- Vertical rhythm on multiples of 4; never pack more than one card stack per screen.
+- Margin 16pt; sheet/panel padding 14–16pt; groups 24pt apart.
+- Stage fills the top ~60% on hero screens; title block 8pt below status bar, chart 16pt below it.
+- Right-aligned meta shares the baseline of the left heading.
+- Bottom content inset ≥ 100pt for the floating tab bar; the last row may scroll under it.
+- 4pt grid; numbers right-aligned to one trailing edge.
 
 ## 6. Data, Media & Interactive States
 
-- **Ring**: 3pt Ink stroke on a 3pt Well track, round cap, serif percentage centred.
-- **Bars**: 0.5pt-outlined, hairline columns; filled bars `#111111` at 10pt width with 5pt radius; inactive `#E3E0DA`; today's bar gets a 5pt terracotta dot above.
-- **Line chart**: 1.5pt Ink stroke, soft porcelain-to-clear fill (Ink 6% → 0%), dashed hairline gridlines, terracotta point on the latest value.
-- **Deltas**: SF 13 medium, `+3` secondary with an up-right arrow glyph; never red/green.
-- **Status tags**: 22pt capsule in pastel chip colours, 12pt 500 label.
-- **Empty deck**: one white card with serif "All clear for today." and a secondary line; no ghosts beneath.
-- **Selected**: Well fill; never a colour tint.
+- **Stem timeline**: 1pt white stems, 7pt hollow ring + 12pt Semibold value; "now" stem gets the green glow dot. Excluded zones: 45° hatch, 1pt `#3A3A3F` at 6pt pitch.
+- **Curve**: 2pt white line, 16%→0% fill, green live dot, future dotted.
+- **Block bars**: 14×6pt blocks, 2pt radius, 2pt gap; inactive `#3A3A3F`, selected column white, count above.
+- **Tick bars**: 1.5pt ticks at 3.5pt pitch `#77768A`, last 1–2 in state colour; tabular count right.
+- **Scatter disc**: 64pt hairline circle, 3pt white dots. **Summary chip**: green capsule + glyph + percentage.
+- **Countdown**: white; on state change digits roll (`.numericText()`) and tint to the state colour.
+- **Pressed**: row fill `#F5F5F7` / `#3A3A3F`, buttons scale 0.97. **Selected**: tab well only.
+- **Empty**: Sheet Title + one secondary line over an empty hairline instrument; no illustration.
 
 ## 7. Do's & Don'ts
 
 **Do**
-- Keep the deck visible: always show at least one peeking card edge when more than one decision is pending.
-- Use serif for questions, sans for answers — every time.
-- Pair every decision with exactly two pills: outlined dismiss, solid black confirm.
-- Keep the shadow nearly invisible; the hairline does the work.
+- One hero instrument on the stage; every list on the sheet or a panel.
+- Glue one state pill to the time that matters in each row.
+- Tabular digits for every time, code, duration and count.
+- Draw instruments in white hairlines; only the live dot glows.
 
 **Don't**
-- Don't use pure white or grey backgrounds; canvas is always warm porcelain.
-- Don't add colour to buttons — black and white only.
-- Don't use more than one terracotta element per screen besides the avatar.
-- Don't use system `List`/`Form` grouped styles, big nav bars, or all-caps labels.
-- Don't put borders on the assistant bubble or give it a tail.
+- Never use purple-to-blue hero gradients; the stage is near-black with a faint violet lift.
+- Never colour text that has no state; no brand-tinted titles or links.
+- Never use proportional digits in time columns.
+- Never use grouped inset "Settings" tables for the main list.
+- Never put glass on every card; one translucent layer at most.
+- Don't use pure black or shadows beyond the sheet edge and tab bar.

@@ -616,6 +616,54 @@ class CoordTests(unittest.TestCase):
         finally:
             migrated.close()
 
+    def test_punch_poll_expiry_immediately_marks_resolve_and_batch_offline(self) -> None:
+        priv = Ed25519PrivateKey.generate()
+        pub_hex = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        code = "777888999"
+        proof = _pin_proof(code, "112233")
+        now_ms = int(time.time() * 1000)
+
+        st_reg, _, _ = _asgi_request(
+            "POST",
+            "/v1/register",
+            json_body=_sign_register(
+                priv,
+                code=code,
+                device_id="dev-poll-live",
+                device_name="Mac-Live",
+                ticket="openuu://ticket-poll",
+                pin_proof_hex=proof,
+                ts_ms=now_ms,
+            ),
+        )
+        self.assertEqual(st_reg, 200)
+
+        # Simulate host entering the continuous /v1/punch/poll loop
+        now_mono = time.monotonic()
+        self.punch_store._ever_polled[pub_hex] = now_mono
+        self.punch_store._host_last_poll[pub_hex] = now_mono
+
+        # While listening, both /resolve-endpoint and /resolve-batch report online=True
+        _, _, r_on = _asgi_request("GET", f"/v1/resolve-endpoint/{pub_hex}")
+        self.assertTrue(r_on["online"])
+        _, _, b_on = _asgi_request(
+            "POST",
+            "/v1/resolve-batch",
+            json_body={"queries": [{"id": "q1", "endpoint_id": pub_hex}]},
+        )
+        self.assertTrue(b_on["items"][0]["online"])
+
+        # Simulate host powering off without unregister (>25s since last poll, still within 90s register window)
+        self.punch_store._host_last_poll[pub_hex] = now_mono - (coord_app.PUNCH_HOST_RECENT_POLL_SEC + 5.0)
+        _, _, r_off = _asgi_request("GET", f"/v1/resolve-endpoint/{pub_hex}")
+        self.assertFalse(r_off["online"])
+        _, _, b_off = _asgi_request(
+            "POST",
+            "/v1/resolve-batch",
+            json_body={"queries": [{"id": "q1", "endpoint_id": pub_hex}]},
+        )
+        self.assertFalse(b_off["items"][0]["online"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,3 +3,5 @@
 "CFBundleName" = "Tally Agent";
 "NSCameraUsageDescription" = "Tally은 컴퓨터와 페어링할 QR 코드를 스캔할 때만 카메라를 사용합니다.";
 "NSLocalNetworkUsageDescription" = "Tally은 사용자가 직접 시작한 로컬 네트워크 검색 및 암호화 원격 연결에만 로컬 네트워크를 사용합니다.";
+"NSMicrophoneUsageDescription" = "Tally Agent는 음성 답장이나 원격 음성 입력을 사용할 때만 마이크에 접근합니다.";
+"NSSpeechRecognitionUsageDescription" = "Tally Agent는 음성 입력을 시작할 때만 음성을 텍스트 초안으로 변환하여 답장 및 원격 입력에 사용합니다.";
