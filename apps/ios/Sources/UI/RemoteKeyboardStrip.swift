@@ -331,17 +331,27 @@ public struct RemoteKeyboardStrip: View {
                         .background(palette.recessed, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
 
+                    let isEmptyDraft = imeDraft.isEmpty
+                    let isCompactReturn = isEmptyDraft && !isSecureField && voiceHoldMode
                     Button {
                         submitDraftOrReturn()
                     } label: {
-                        Text(imeDraft.isEmpty ? "↩" : l10n.t("btn.send"))
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(palette.ctaInk)
-                            .padding(.horizontal, 10)
-                            .frame(height: 32)
-                            .background(palette.ctaStart, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        Text(isEmptyDraft ? "↩" : l10n.t("btn.send"))
+                            .font(.system(size: isEmptyDraft ? 13 : 12, weight: .semibold))
+                            .foregroundStyle(isCompactReturn ? palette.ink : palette.ctaInk)
+                            .padding(.horizontal, isEmptyDraft ? 0 : 12)
+                            .frame(width: isEmptyDraft ? 32 : nil, height: 32)
+                            .background(
+                                isCompactReturn ? palette.recessed : palette.ctaStart,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(isCompactReturn ? palette.border : .clear, lineWidth: isCompactReturn ? 0.75 : 0)
+                            )
                     }
                     .buttonStyle(.plain)
+                    .animation(.spring(response: 0.25, dampingFraction: 0.8), value: isEmptyDraft)
                 }
                 .padding(.horizontal, 8)
             }

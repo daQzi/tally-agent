@@ -182,6 +182,8 @@ public struct SendPaperPlaneButton: View {
     public let title: String
     public var sentTitle: String
     public let enabled: Bool
+    public var height: CGFloat
+    public var compactWhenDisabled: Bool
     public let palette: DingPinMobilePalette
     public let onSend: () -> Void
 
@@ -193,18 +195,25 @@ public struct SendPaperPlaneButton: View {
         title: String,
         sentTitle: String = "已发送",
         enabled: Bool,
+        height: CGFloat = 44,
+        compactWhenDisabled: Bool = false,
         palette: DingPinMobilePalette,
         onSend: @escaping () -> Void
     ) {
         self.title = title
         self.sentTitle = sentTitle
         self.enabled = enabled
+        self.height = height
+        self.compactWhenDisabled = compactWhenDisabled
         self.palette = palette
         self.onSend = onSend
     }
 
     public var body: some View {
-        let bg: Color = stage == 2 ? palette.stateOk : (enabled ? palette.ctaStart : palette.recessed)
+        let isCompact = compactWhenDisabled && !enabled && stage == 0
+        let bg: Color = stage == 2
+            ? palette.stateOk
+            : (enabled ? palette.ctaStart : (isCompact ? palette.surface : palette.recessed))
         let fg: Color = stage == 2 ? .white : (enabled ? palette.ctaInk : palette.muted)
 
         Button {
@@ -234,13 +243,13 @@ public struct SendPaperPlaneButton: View {
                 flight = 0
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: isCompact ? 0 : 6) {
                 if stage == 2 {
                     Image(systemName: "checkmark")
                         .font(.system(size: 13.5, weight: .bold))
                 } else {
                     Image(systemName: "paperplane.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: isCompact ? 15 : 13, weight: .semibold))
                         .offset(
                             x: stage == 1 ? CGFloat(flight * 26) : 0,
                             y: stage == 1 ? CGFloat(-sin(flight * .pi) * 14 - flight * 8) : 0
@@ -249,17 +258,24 @@ public struct SendPaperPlaneButton: View {
                         .scaleEffect(stage == 1 ? CGFloat(1 - 0.3 * flight) : 1)
                         .opacity(stage == 1 ? (1 - flight * 0.85) : 1)
                 }
-                Text(stage == 2 ? sentTitle : title)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .lineLimit(1)
+                if !isCompact {
+                    Text(stage == 2 ? sentTitle : title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .lineLimit(1)
+                }
             }
             .foregroundStyle(fg)
-            .padding(.horizontal, 18)
-            .frame(height: 44)
+            .padding(.horizontal, isCompact ? 0 : 16)
+            .frame(width: isCompact ? height : nil, height: height)
             .background(bg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(isCompact ? palette.border : .clear, lineWidth: isCompact ? 0.75 : 0)
+            )
         }
         .buttonStyle(.plain)
         .disabled(!enabled || stage != 0)
+        .animation(.spring(response: 0.26, dampingFraction: 0.8), value: isCompact)
     }
 }
 
@@ -584,9 +600,13 @@ public struct WeChatHoldToTalkButton: View {
 
     public var body: some View {
         let active = isRecording || isHolding
-        let bg: Color = active ? (isCancelZone ? palette.vermilion : palette.stateInfo) : palette.recessed
+        let bg: Color = active
+            ? (isCancelZone ? palette.vermilion : palette.stateInfo)
+            : (palette.isDark ? palette.elevated : palette.surface)
         let fg: Color = active ? .white : palette.ink
-        let border: Color = active ? (isCancelZone ? palette.vermilion : palette.selectedViolet) : palette.border
+        let border: Color = active
+            ? (isCancelZone ? palette.vermilion : palette.selectedViolet)
+            : palette.borderStrong
 
         ZStack {
             RoundedRectangle(cornerRadius: 12, style: .continuous)

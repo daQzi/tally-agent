@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DesktopMac
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
@@ -233,7 +234,7 @@ fun AgentFeedTab(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            startVoiceCapture()
+            voiceEngine.clearError()
         } else {
             voiceEngine.showPermissionDenied(L10n.t("mobile.agent.voice_perm_denied"))
         }
@@ -1032,42 +1033,79 @@ fun AgentFeedTab(
                     partialText = voiceState.partialText
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // WeChat-style bottom dock: [Keyboard 44dp]  [   按住 说话 (centered)   ]  [Send edge-pinned]
+                Surface(
+                    color = colors.canvas,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(0.6.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    WeChatHoldToTalkButton(
-                        isListening = voiceState.isListening,
-                        isTranscribing = voiceState.isTranscribing,
-                        isCancelZone = voiceCancelZone,
-                        hasPermission = voiceEngine.hasAudioPermission(),
-                        modifier = Modifier.weight(1f),
-                        onCancelZoneChanged = { voiceCancelZone = it },
-                        onRequestPermission = {
-                            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        },
-                        onStartRecording = {
-                            startVoiceCapture()
-                        },
-                        onFinishRecording = {
-                            voiceEngine.finishListening()
-                        },
-                        onCancelRecording = {
-                            voiceEngine.cancel()
-                            draftText = voiceBaseDraft
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            onClick = {
+                                if (voiceState.isListening) {
+                                    voiceEngine.cancel()
+                                }
+                                runCatching { replyInputFocusRequester.requestFocus() }
+                                keyboardController?.show()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (colors.isDark) colors.surface else colors.recessed,
+                            border = BorderStroke(0.75.dp, colors.border),
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Keyboard,
+                                    contentDescription = tr("mobile.agent.reply_placeholder"),
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
-                    )
 
-                    SendPaperPlaneButton(
-                        text = tr("mobile.agent.send_btn"),
-                        enabled = draftText.isNotBlank() && !voiceState.isTranscribing,
-                        modifier = Modifier.weight(1f),
-                        onSend = {
-                            voiceEngine.cancel()
-                            viewModel.sendAgentVoiceReply(session.sessionId, session.agent, draftText, submitOnSend)
-                            activeReplySessionId = null
-                        }
-                    )
+                        WeChatHoldToTalkButton(
+                            isListening = voiceState.isListening,
+                            isTranscribing = voiceState.isTranscribing,
+                            isCancelZone = voiceCancelZone,
+                            hasPermission = voiceEngine.hasAudioPermission(),
+                            height = 44.dp,
+                            modifier = Modifier.weight(1f),
+                            onCancelZoneChanged = { voiceCancelZone = it },
+                            onRequestPermission = {
+                                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            },
+                            onStartRecording = {
+                                keyboardController?.hide()
+                                startVoiceCapture()
+                            },
+                            onFinishRecording = {
+                                voiceEngine.finishListening()
+                            },
+                            onCancelRecording = {
+                                voiceEngine.cancel()
+                                draftText = voiceBaseDraft
+                            }
+                        )
+
+                        SendPaperPlaneButton(
+                            text = tr("mobile.agent.send_btn"),
+                            enabled = draftText.isNotBlank() && !voiceState.isTranscribing,
+                            height = 44.dp,
+                            compactWhenDisabled = true,
+                            onSend = {
+                                voiceEngine.cancel()
+                                viewModel.sendAgentVoiceReply(session.sessionId, session.agent, draftText, submitOnSend)
+                                activeReplySessionId = null
+                            }
+                        )
+                    }
                 }
                 ListeningAuroraEdgeGlow(active = voiceState.isListening && !voiceCancelZone)
                 Spacer(Modifier.height(6.dp))

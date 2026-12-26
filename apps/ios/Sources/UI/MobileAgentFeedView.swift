@@ -31,6 +31,7 @@ public struct MobileAgentFeedView: View {
     @State private var isHoldingVoice: Bool = false
     @State private var cancelVoiceSwipe: Bool = false
     @State private var voiceEngine = MobileVoiceInputEngine()
+    @FocusState private var replyEditorFocused: Bool
 
     public init(
         viewModel: MobileSessionViewModel,
@@ -658,6 +659,7 @@ public struct MobileAgentFeedView: View {
 
                 // Draft editor
                 TextEditor(text: $draftText)
+                    .focused($replyEditorFocused)
                     .font(.system(size: 14.5))
                     .foregroundStyle(palette.ink)
                     .scrollContentBackground(.hidden)
@@ -719,12 +721,33 @@ public struct MobileAgentFeedView: View {
                     palette: palette
                 )
 
-                HStack(spacing: 10) {
+                // WeChat-style bottom dock: [Keyboard 44pt]  [   按住 说话 (centered)   ]  [Send edge-pinned]
+                HStack(spacing: 8) {
+                    Button {
+                        if voiceEngine.isRecording {
+                            voiceEngine.cancel()
+                        }
+                        replyEditorFocused = true
+                    } label: {
+                        Image(systemName: "keyboard")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(palette.ink)
+                            .frame(width: 44, height: 44)
+                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(palette.border, lineWidth: 0.75)
+                            )
+                    }
+                    .buttonStyle(.plain)
+
                     WeChatHoldToTalkButton(
                         isRecording: voiceEngine.isRecording,
                         isCancelZone: $cancelVoiceSwipe,
+                        height: 44,
                         palette: palette,
                         onStartRecording: {
+                            replyEditorFocused = false
                             beginVoiceRecording()
                         },
                         onFinishRecording: {
@@ -739,6 +762,8 @@ public struct MobileAgentFeedView: View {
                     SendPaperPlaneButton(
                         title: l10n.t("mobile.agent.send_btn"),
                         enabled: !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                        height: 44,
+                        compactWhenDisabled: true,
                         palette: palette
                     ) {
                         voiceEngine.stopGracefully()

@@ -273,18 +273,40 @@ public struct RemoteTerminalView: View {
                     .onSubmit { sendCurrentLine() }
             }
 
+            let compactSend = voiceHoldMode && commandText.isEmpty
             Button {
                 sendCurrentLine()
             } label: {
-                Text(l10n.t("mobile.term.send"))
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
-                    .background(viewModel.remoteTermConnected ? palette.azure : palette.muted.opacity(0.4), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                HStack(spacing: compactSend ? 0 : 4) {
+                    Image(systemName: "paperplane.fill")
+                        .font(.system(size: compactSend ? 14 : 12.5, weight: .semibold))
+                    if !compactSend {
+                        Text(l10n.t("mobile.term.send"))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(
+                    compactSend
+                        ? (viewModel.remoteTermConnected ? palette.ink : palette.muted)
+                        : .white
+                )
+                .padding(.horizontal, compactSend ? 0 : 14)
+                .frame(width: compactSend ? 36 : nil, height: 36)
+                .background(
+                    !viewModel.remoteTermConnected
+                        ? palette.muted.opacity(0.32)
+                        : (compactSend ? palette.canvas : palette.azure),
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(compactSend ? palette.border : .clear, lineWidth: compactSend ? 0.75 : 0)
+                )
             }
             .buttonStyle(.plain)
             .disabled(!viewModel.remoteTermConnected)
+            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: compactSend)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

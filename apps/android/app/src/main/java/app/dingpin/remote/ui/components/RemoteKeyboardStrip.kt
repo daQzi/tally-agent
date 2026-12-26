@@ -6,6 +6,8 @@ import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -344,6 +346,8 @@ fun RemoteKeyboardStrip(
                         }
                     }
 
+                    val isEmptyDraft = voiceDraft.isEmpty()
+                    val isCompactReturn = isEmptyDraft && voiceHoldMode
                     Surface(
                         onClick = {
                             if (voiceState.isListening) voiceEngine.finishListening()
@@ -355,15 +359,23 @@ fun RemoteKeyboardStrip(
                             }
                         },
                         shape = RoundedCornerShape(8.dp),
-                        color = colors.ctaStart
+                        color = if (isCompactReturn) colors.recessed else colors.ctaStart,
+                        border = if (isCompactReturn) BorderStroke(0.75.dp, colors.border) else null,
+                        modifier = Modifier
+                            .animateContentSize(animationSpec = spring(stiffness = 420f, dampingRatio = 0.78f))
+                            .then(if (isEmptyDraft) Modifier.size(34.dp) else Modifier.height(34.dp))
                     ) {
-                        Text(
-                            text = if (voiceDraft.isEmpty()) "↩" else tr("btn.send"),
-                            color = colors.ctaInk,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                        )
+                        Box(
+                            modifier = Modifier.padding(horizontal = if (isEmptyDraft) 0.dp else 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isEmptyDraft) "↩" else tr("btn.send"),
+                                color = if (isCompactReturn) colors.ink else colors.ctaInk,
+                                fontSize = if (isEmptyDraft) 13.sp else 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }

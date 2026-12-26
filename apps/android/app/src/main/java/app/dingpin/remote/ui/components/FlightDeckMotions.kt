@@ -1,6 +1,7 @@
 package app.dingpin.remote.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -272,6 +273,7 @@ fun SendPaperPlaneButton(
     enabled: Boolean,
     modifier: Modifier = Modifier,
     height: Dp = 44.dp,
+    compactWhenDisabled: Boolean = false,
     onSend: () -> Unit
 ) {
     val colors = LocalDingPinColors.current
@@ -280,10 +282,11 @@ fun SendPaperPlaneButton(
 
     var stage by remember { mutableStateOf(0) } // 0=idle, 1=launching, 2=sent
     val flightProgress = remember { Animatable(0f) }
+    val isCompact = compactWhenDisabled && !enabled && stage == 0
 
     val bg = when {
         stage == 2 -> colors.stateOk
-        !enabled -> colors.recessed
+        !enabled -> if (colors.isDark) colors.surface else colors.recessed
         else -> colors.ctaStart
     }
     val fg = when {
@@ -294,9 +297,17 @@ fun SendPaperPlaneButton(
 
     Box(
         modifier = modifier
-            .height(height)
+            .animateContentSize(animationSpec = spring(stiffness = 420f, dampingRatio = 0.78f))
+            .then(if (isCompact) Modifier.size(height) else Modifier.height(height))
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
+            .then(
+                if (isCompact) {
+                    Modifier.border(0.75.dp, colors.border, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier
+                }
+            )
             .clickable(enabled = enabled && stage == 0) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 scope.launch {
@@ -311,13 +322,13 @@ fun SendPaperPlaneButton(
                     flightProgress.snapTo(0f)
                 }
             }
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = if (isCompact) 0.dp else 14.dp),
         contentAlignment = Alignment.Center
     ) {
         val p = flightProgress.value
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 0.dp else 6.dp)
         ) {
             if (stage == 2) {
                 Icon(
@@ -329,10 +340,10 @@ fun SendPaperPlaneButton(
             } else {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Send,
-                    contentDescription = null,
+                    contentDescription = text,
                     tint = fg,
                     modifier = Modifier
-                        .size(15.dp)
+                        .size(if (isCompact) 17.dp else 15.dp)
                         .graphicsLayer {
                             translationX = if (stage == 1) p * 28.dp.toPx() else 0f
                             translationY = if (stage == 1) (-sin(p * PI) * 14f - p * 8f).toFloat() else 0f
@@ -343,14 +354,16 @@ fun SendPaperPlaneButton(
                         }
                 )
             }
-            Text(
-                text = if (stage == 2) sentText else text,
-                color = fg,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (!isCompact) {
+                Text(
+                    text = if (stage == 2) sentText else text,
+                    color = fg,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -572,7 +585,7 @@ fun WeChatHoldToTalkButton(
         isTranscribing -> colors.recessed
         active && isCancelZone -> colors.vermilion
         active -> colors.stateInfo
-        else -> colors.recessed
+        else -> if (colors.isDark) colors.elevated else colors.surface
     }
     val fgColor = when {
         isTranscribing -> colors.muted
@@ -582,7 +595,7 @@ fun WeChatHoldToTalkButton(
     val borderColor = when {
         active && isCancelZone -> colors.vermilion
         active -> colors.selectedViolet
-        else -> colors.border
+        else -> colors.borderStrong
     }
 
     Box(

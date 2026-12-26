@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -531,20 +533,36 @@ fun RemoteTerminalSheetContent(
                 }
             }
 
+            val compactSend = voiceHoldMode && commandText.isBlank()
             Surface(
                 onClick = { sendLine() },
                 enabled = connected,
                 shape = RoundedCornerShape(9.dp),
-                color = if (connected) colors.azure else colors.muted.copy(alpha = 0.35f),
-                modifier = Modifier.height(38.dp)
+                color = when {
+                    !connected -> colors.muted.copy(alpha = 0.28f)
+                    compactSend -> colors.canvas
+                    else -> colors.azure
+                },
+                border = if (compactSend) BorderStroke(0.75.dp, colors.border) else null,
+                modifier = Modifier
+                    .animateContentSize(animationSpec = spring(stiffness = 420f, dampingRatio = 0.78f))
+                    .then(if (compactSend) Modifier.size(38.dp) else Modifier.height(38.dp))
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
+                    modifier = Modifier.padding(horizontal = if (compactSend) 0.dp else 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.Center
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = tr("mobile.term.send"), tint = Color.White, modifier = Modifier.size(15.dp))
-                    Text(tr("mobile.term.send"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = tr("mobile.term.send"),
+                        tint = if (compactSend) (if (connected) colors.ink else colors.muted) else Color.White,
+                        modifier = Modifier.size(if (compactSend) 16.dp else 15.dp)
+                    )
+                    if (!compactSend) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(tr("mobile.term.send"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
