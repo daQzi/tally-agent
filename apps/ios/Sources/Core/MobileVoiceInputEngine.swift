@@ -244,7 +244,7 @@ public final class MobileVoiceInputEngine {
         }
     }
 
-    private static func requestMicrophonePermission() async -> Bool {
+    private nonisolated static func requestMicrophonePermission() async -> Bool {
         if #available(iOS 17.0, *) {
             switch AVAudioApplication.shared.recordPermission {
             case .granted:
@@ -269,7 +269,7 @@ public final class MobileVoiceInputEngine {
         }
     }
 
-    private static func requestSpeechPermission() async -> SFSpeechRecognizerAuthorizationStatus {
+    private nonisolated static func requestSpeechPermission() async -> SFSpeechRecognizerAuthorizationStatus {
         let current = SFSpeechRecognizer.authorizationStatus()
         if current != .notDetermined { return current }
         return await withCheckedContinuation { cont in

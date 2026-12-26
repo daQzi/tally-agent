@@ -2266,34 +2266,9 @@ public final class CompanionController {
                 _ = self.openuuBridge?.sendDingPinExt(kind: "agent_voice_transcribe_result", payloadJSON: json)
             }
 
-            let authStatus: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { cont in
-                let cur = SFSpeechRecognizer.authorizationStatus()
-                if cur == .notDetermined {
-                    SFSpeechRecognizer.requestAuthorization { status in
-                        cont.resume(returning: status)
-                    }
-                } else {
-                    cont.resume(returning: cur)
-                }
-            }
+            let authStatus = await Self.requestSpeechAuthorizationNonisolated()
             guard authStatus == .authorized else {
                 sendReply(false, "", "host_speech_permission_denied")
-                return
-            }
-
-            let candidates: [Locale] = [
-                localeID.isEmpty ? nil : Locale(identifier: localeID),
-                Locale(identifier: "zh-Hans"),
-                Locale(identifier: "zh-CN"),
-                Locale.current,
-                Locale(identifier: "en-US")
-            ].compactMap { $0 }
-            let recognizer = candidates
-                .compactMap { SFSpeechRecognizer(locale: $0) }
-                .first(where: { $0.isAvailable })
-                ?? SFSpeechRecognizer()
-            guard let recognizer, recognizer.isAvailable else {
-                sendReply(false, "", "host_speech_unavailable")
                 return
             }
 
@@ -2306,35 +2281,73 @@ public final class CompanionController {
                 return
             }
 
-            let result: (Bool, String, String) = await withCheckedContinuation { cont in
-                var resumed = false
-                let finish: (Bool, String, String) -> Void = { ok, text, err in
-                    guard !resumed else { return }
-                    resumed = true
-                    try? FileManager.default.removeItem(at: tempURL)
-                    cont.resume(returning: (ok, text, err))
+            let result = await Self.transcribeVoiceFileNonisolated(localeID: localeID, audioURL: tempURL)
+            sendReply(result.0, result.1, result.2)
+        }
+    }
+
+    private nonisolated static func requestSpeechAuthorizationNonisolated() async -> SFSpeechRecognizerAuthorizationStatus {
+        let cur = SFSpeechRecognizer.authorizationStatus()
+        guard cur == .notDetermined else { return cur }
+        return await withCheckedContinuation { cont in
+            SFSpeechRecognizer.requestAuthorization { status in
+                cont.resume(returning: status)
+            }
+        }
+    }
+
+    private nonisolated static func transcribeVoiceFileNonisolated(
+        localeID: String,
+        audioURL: URL
+    ) async -> (Bool, String, String) {
+        let candidates: [Locale] = [
+            localeID.isEmpty ? nil : Locale(identifier: localeID),
+            Locale(identifier: "zh-Hans"),
+            Locale(identifier: "zh-CN"),
+            Locale.current,
+            Locale(identifier: "en-US")
+        ].compactMap { $0 }
+        let recognizer = candidates
+            .compactMap { SFSpeechRecognizer(locale: $0) }
+            .first(where: { $0.isAvailable })
+            ?? SFSpeechRecognizer()
+        guard let recognizer, recognizer.isAvailable else {
+            try? FileManager.default.removeItem(at: audioURL)
+            return (false, "", "host_speech_unavailable")
+        }
+
+        return await withCheckedContinuation { cont in
+            let resumedLock = OSAllocatedUnfairLock(initialState: false)
+            let finish: @Sendable (Bool, String, String) -> Void = { ok, text, err in
+                let shouldResume = resumedLock.withLock { done -> Bool in
+                    if done { return false }
+                    done = true
+                    return true
                 }
-                let speechReq = SFSpeechURLRecognitionRequest(url: tempURL)
-                speechReq.shouldReportPartialResults = false
-                if recognizer.supportsOnDeviceRecognition {
-                    speechReq.requiresOnDeviceRecognition = true
-                }
-                let task = recognizer.recognitionTask(with: speechReq) { recResult, err in
-                    if let recResult, recResult.isFinal {
-                        let text = recResult.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-                        finish(!text.isEmpty, text, text.isEmpty ? "empty_transcript" : "")
-                    } else if let err {
-                        finish(false, "", err.localizedDescription)
-                    }
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) {
-                    if !resumed {
-                        task.cancel()
-                        finish(false, "", "transcribe_timeout")
-                    }
+                guard shouldResume else { return }
+                try? FileManager.default.removeItem(at: audioURL)
+                cont.resume(returning: (ok, text, err))
+            }
+            let speechReq = SFSpeechURLRecognitionRequest(url: audioURL)
+            speechReq.shouldReportPartialResults = false
+            if recognizer.supportsOnDeviceRecognition {
+                speechReq.requiresOnDeviceRecognition = true
+            }
+            let task = recognizer.recognitionTask(with: speechReq) { recResult, err in
+                if let recResult, recResult.isFinal {
+                    let text = recResult.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    finish(!text.isEmpty, text, text.isEmpty ? "empty_transcript" : "")
+                } else if let err {
+                    finish(false, "", err.localizedDescription)
                 }
             }
-            sendReply(result.0, result.1, result.2)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 12.0) {
+                let alreadyDone = resumedLock.withLock { $0 }
+                if !alreadyDone {
+                    task.cancel()
+                    finish(false, "", "transcribe_timeout")
+                }
+            }
         }
     }
 

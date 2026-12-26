@@ -75,7 +75,7 @@ public final class PermissionGuideWindowController: NSObject, NSWindowDelegate {
         )
 
         let preferredSize = scenario == .startupCore
-            ? NSSize(width: 716, height: 556)
+            ? NSSize(width: 724, height: 604)
             : NSSize(width: 656, height: 412)
 
         if let existing = window {
@@ -144,6 +144,7 @@ public struct PermissionGuideModalView: View {
     @State private var speechState: SimplePermissionState = .notDetermined
     @State private var localNetworkTriggered = false
     @State private var requestingPromptables = false
+    @State private var promptableNotice: String?
     @State private var isWaitingSettingsToggle = false
     @State private var waitingScreenToggle = false
     @State private var waitingAXToggle = false
@@ -173,9 +174,9 @@ public struct PermissionGuideModalView: View {
     public var body: some View {
         HStack(spacing: 0) {
             leftColumn
-                .frame(width: scenario == .startupCore ? 404 : 344)
+                .frame(width: scenario == .startupCore ? 412 : 344)
                 .padding(.horizontal, 24)
-                .padding(.vertical, 22)
+                .padding(.vertical, 20)
                 .background(palette.homeSurface)
 
             Rectangle()
@@ -186,7 +187,7 @@ public struct PermissionGuideModalView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(palette.homeSidebar.opacity(0.75))
         }
-        .frame(width: scenario == .startupCore ? 716 : 656, height: scenario == .startupCore ? 556 : 412)
+        .frame(width: scenario == .startupCore ? 724 : 656, height: scenario == .startupCore ? 604 : 412)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -228,7 +229,21 @@ public struct PermissionGuideModalView: View {
                 promptablePermissionsCard
             }
 
-            VStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
+                if scenario == .startupCore {
+                    HStack(spacing: 6) {
+                        Text("2. 系统核心权限（全部勾完统一重启 1 次）")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.homeInk)
+                        Spacer()
+                        if screenGranted && axStatus.isFullyVerified {
+                            Text("已就绪")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(Color.green)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
                 switch scenario {
                 case .startupCore:
                     permissionRow(
@@ -354,6 +369,10 @@ public struct PermissionGuideModalView: View {
         return notifOK && speechOK && localNetworkTriggered
     }
 
+    private var hasUndeterminedPromptable: Bool {
+        notifState == .notDetermined || speechState == .notDetermined || !localNetworkTriggered
+    }
+
     private var promptablePermissionsCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -368,14 +387,17 @@ public struct PermissionGuideModalView: View {
                     Button {
                         guard !requestingPromptables else { return }
                         requestingPromptables = true
+                        promptableNotice = nil
                         Task { @MainActor in
-                            await permissionManager.requestAllPromptablePermissions()
+                            let notice = await permissionManager.requestAllPromptablePermissions()
                             await refreshAsyncStatuses()
+                            speechState = permissionManager.speechRecognitionPermissionState()
                             localNetworkTriggered = permissionManager.hasTriggeredLocalNetworkProbe
+                            promptableNotice = notice
                             requestingPromptables = false
                         }
                     } label: {
-                        Text(requestingPromptables ? "请求中…" : "一键授权")
+                        Text(requestingPromptables ? "请求中…" : (hasUndeterminedPromptable ? "一键授权" : "前往系统开启"))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(palette.homeAccentInk)
                             .padding(.horizontal, 10)
@@ -393,33 +415,51 @@ public struct PermissionGuideModalView: View {
 
             HStack(spacing: 6) {
                 miniPermPill(
-                    title: "系统通知",
+                    title: notifState == .denied ? "系统通知 · 去开启" : "系统通知",
                     granted: notifState == .authorized,
                     denied: notifState == .denied
                 ) {
                     Task { @MainActor in
-                        _ = await permissionManager.requestNotificationAccess()
+                        let ok = await permissionManager.requestNotificationAccess()
                         await refreshAsyncStatuses()
+                        if !ok && notifState == .denied {
+                            promptableNotice = "请在系统设置 → 通知中开启「Tally Agent」允许通知"
+                        }
                     }
                 }
                 miniPermPill(
-                    title: "语音识别",
+                    title: speechState == .denied ? "语音识别 · 去开启" : "语音识别",
                     granted: speechState == .authorized,
                     denied: speechState == .denied
                 ) {
                     Task { @MainActor in
-                        _ = await permissionManager.requestSpeechRecognitionAccess()
-                        await refreshAsyncStatuses()
+                        let ok = await permissionManager.requestSpeechRecognitionAccess()
+                        speechState = permissionManager.speechRecognitionPermissionState()
+                        if !ok && speechState == .denied {
+                            promptableNotice = "请在系统设置 → 隐私与安全性 → 语音识别中勾选 Tally"
+                        }
                     }
                 }
                 miniPermPill(
-                    title: "本地网络",
+                    title: localNetworkTriggered ? "本地网络 · 已触发" : "本地网络",
                     granted: localNetworkTriggered,
                     denied: false
                 ) {
-                    permissionManager.triggerLocalNetworkPromptIfNeeded()
-                    localNetworkTriggered = true
+                    if localNetworkTriggered {
+                        permissionManager.openLocalNetworkPreferences()
+                        promptableNotice = "已打开「本地网络」设置，若局域网连不上请确认 Tally 已勾选"
+                    } else {
+                        permissionManager.triggerLocalNetworkPromptIfNeeded()
+                        localNetworkTriggered = true
+                    }
                 }
+            }
+
+            if let promptableNotice, !promptableNotice.isEmpty {
+                Text(promptableNotice)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 12)
@@ -518,6 +558,13 @@ public struct PermissionGuideModalView: View {
                 .controlSize(.mini)
                 .tint(palette.homeSwitchAccent)
                 .disabled(appState.unlockDaemonStatus == .notInApplications)
+            }
+
+            if let daemonErr = appState.unlockDaemonError, !daemonErr.isEmpty {
+                Text("启用失败：\(daemonErr)（请确认使用有效证书签名并放在「应用程序」目录）")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 12)

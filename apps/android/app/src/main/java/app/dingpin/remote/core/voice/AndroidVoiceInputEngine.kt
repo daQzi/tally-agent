@@ -160,7 +160,7 @@ class AndroidVoiceInputEngine(private val context: Context) {
 
         activeAudioRecord = recorder
         recordingHostAudio.set(true)
-        _state.value = VoiceInputUiState(isListening = true, partialText = "正在录音… 再次点击即可转写")
+        _state.value = VoiceInputUiState(isListening = true, partialText = "正在录音… 松开转写，上滑取消")
 
         recordingThread = thread(name = "tally-voice-rec", isDaemon = true) {
             val pcmOut = ByteArrayOutputStream(sampleRate * 2 * 6)
@@ -204,7 +204,7 @@ class AndroidVoiceInputEngine(private val context: Context) {
             val cb = onHostWavReadyCallback
             onHostWavReadyCallback = null
             val pcm = pcmOut.toByteArray()
-            if (cb != null && pcm.size >= 3200) {
+            if (cb != null && pcm.size >= 9600) {
                 val wav = wrapPcm16AsWav(pcm, sampleRate, 1)
                 mainHandler.post {
                     _state.value = VoiceInputUiState(
@@ -218,7 +218,7 @@ class AndroidVoiceInputEngine(private val context: Context) {
                 mainHandler.post {
                     _state.value = VoiceInputUiState(
                         isListening = false,
-                        errorMessage = "说话时间太短，请再试一次"
+                        errorMessage = "说话时间太短，请按住按钮说话"
                     )
                 }
             }

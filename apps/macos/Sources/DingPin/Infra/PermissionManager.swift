@@ -43,6 +43,25 @@ public final class PermissionManager {
         UserDefaults.standard.bool(forKey: Self.screenPromptedKey)
     }
 
+    /// Triggers ScreenCaptureKit off-MainActor so macOS 15+ reliably registers Tally in TCC
+    /// without inheriting `@MainActor` isolation on ScreenCaptureKit's background XPC callback.
+    private nonisolated static func preRegisterScreenCaptureKit() {
+        Task.detached(priority: .utility) {
+            _ = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        }
+    }
+
+    /// Requests Speech Recognition authorization outside `@MainActor` because Apple's `Speech`
+    /// framework invokes the completion handler on a background XPC queue (which traps in Swift 6
+    /// if the closure inherits `@MainActor` isolation).
+    private nonisolated static func requestSpeechAuthorizationOffActor() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { cont in
+            SFSpeechRecognizer.requestAuthorization { auth in
+                cont.resume(returning: auth)
+            }
+        }
+    }
+
     /// Smart Screen Recording request:
     /// - Touches `SCShareableContent` first so macOS 15+ reliably registers Tally in the TCC list.
     /// - First tap triggers the native system prompt; subsequent taps jump straight to System Settings.
@@ -51,7 +70,7 @@ public final class PermissionManager {
         if CGPreflightScreenCaptureAccess() {
             return true
         }
-        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { _, _ in }
+        Self.preRegisterScreenCaptureKit()
         if !hasPromptedScreenRecording {
             UserDefaults.standard.set(true, forKey: Self.screenPromptedKey)
             let granted = CGRequestScreenCaptureAccess()
@@ -212,11 +231,7 @@ public final class PermissionManager {
             openSpeechRecognitionPreferences()
             return false
         }
-        let status: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { cont in
-            SFSpeechRecognizer.requestAuthorization { auth in
-                cont.resume(returning: auth)
-            }
-        }
+        let status = await Self.requestSpeechAuthorizationOffActor()
         DiagnosticLogger.app.info("Speech recognition request returned status=\(status.rawValue)")
         return status == .authorized
     }
@@ -260,14 +275,38 @@ public final class PermissionManager {
     }
 
     /// One-tap sequence that requests all in-app promptable macOS permissions in order.
-    public func requestAllPromptablePermissions() async {
-        if await notificationPermissionState() == .notDetermined {
+    /// If any permission was previously denied in System Settings (so macOS will not show a dialog
+    /// again), opens the corresponding System Settings pane and returns an actionable hint.
+    @discardableResult
+    public func requestAllPromptablePermissions() async -> String? {
+        var openedSettingsFor: [String] = []
+
+        let notifBefore = await notificationPermissionState()
+        if notifBefore == .notDetermined {
             _ = await requestNotificationAccess()
         }
-        if speechRecognitionPermissionState() == .notDetermined {
+        let speechBefore = speechRecognitionPermissionState()
+        if speechBefore == .notDetermined {
             _ = await requestSpeechRecognitionAccess()
         }
-        triggerLocalNetworkPromptIfNeeded()
+        if !hasTriggeredLocalNetworkProbe {
+            triggerLocalNetworkPromptIfNeeded()
+        }
+
+        let notifAfter = await notificationPermissionState()
+        let speechAfter = speechRecognitionPermissionState()
+        if notifAfter == .denied {
+            openNotificationPreferences()
+            openedSettingsFor.append("系统通知")
+        } else if speechAfter == .denied {
+            openSpeechRecognitionPreferences()
+            openedSettingsFor.append("语音识别")
+        }
+
+        if !openedSettingsFor.isEmpty {
+            return "\(openedSettingsFor.joined(separator: "、"))曾被系统关闭，已打开系统设置，请在列表中允许「Tally Agent」"
+        }
+        return nil
     }
 
     // MARK: - App Reveal, TCC Reset & Relaunch

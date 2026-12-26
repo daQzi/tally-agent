@@ -35,6 +35,8 @@ internal sealed class AgentHookInstaller
     internal const string Marker = "tally-hook";
     private const string TomlBegin = "# >>> tally-hook >>>";
     private const string TomlEnd = "# <<< tally-hook <<<";
+    private const string LegacyDshBegin = "# >>> tally-agent-hook >>>";
+    private const string LegacyDshEnd = "# <<< tally-agent-hook <<<";
 
     private static readonly JsonSerializerOptions PrettyJsonOptions = new()
     {
@@ -67,7 +69,7 @@ internal sealed class AgentHookInstaller
         AgentKind.ClaudeCode => ["PermissionRequest", "Notification", "Stop", "StopFailure"],
         AgentKind.Codex => ["PermissionRequest", "Stop", "Interrupt"],
         AgentKind.WorkBuddy => ["PermissionRequest", "Notification", "Stop", "StopFailure"],
-        AgentKind.DeepSeekHarness => ["Stop"],
+        AgentKind.DeepSeekHarness => ["Notification", "Stop"],
         AgentKind.Antigravity => ["PreToolUse", "Stop"],
         AgentKind.GeminiCLI => ["Notification", "AfterAgent"],
         AgentKind.Cursor => ["stop"],
@@ -161,12 +163,39 @@ internal sealed class AgentHookInstaller
                 }
                 else if (kind == AgentKind.DeepSeekHarness)
                 {
-                    var patchText = File.Exists(DshCordisPatchPath) ? File.ReadAllText(DshCordisPatchPath) : "";
-                    var yamlPath = primary.Replace("\\", "/");
-                    if (!patchText.Contains("tally-agent-hooks", StringComparison.Ordinal) ||
-                        (!patchText.Contains(primary, StringComparison.Ordinal) && !patchText.Contains(yamlPath, StringComparison.Ordinal)))
+                    var dshProfiles = DshHookPluginProfilePatchPaths();
+                    if (dshProfiles.Count > 0)
                     {
-                        return AgentInstallStatus.NeedsUpdate;
+                        foreach (var patchPath in dshProfiles)
+                        {
+                            var patchText = File.Exists(patchPath) ? File.ReadAllText(patchPath) : "";
+                            if (!patchText.Contains("@will2zhaoyc/dsh-hooks", StringComparison.Ordinal) ||
+                                !patchText.Contains("--event Notification", StringComparison.Ordinal) ||
+                                !patchText.Contains("--event Stop", StringComparison.Ordinal) ||
+                                !patchText.Contains(_hookBinaryPath, StringComparison.Ordinal))
+                            {
+                                return AgentInstallStatus.NeedsUpdate;
+                            }
+                        }
+                        if (File.Exists(DshCordisPatchPath))
+                        {
+                            var globalText = File.ReadAllText(DshCordisPatchPath);
+                            if (globalText.Contains(LegacyDshBegin, StringComparison.Ordinal) ||
+                                globalText.Contains("tally-agent-hooks", StringComparison.Ordinal))
+                            {
+                                return AgentInstallStatus.NeedsUpdate;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var patchText = File.Exists(DshCordisPatchPath) ? File.ReadAllText(DshCordisPatchPath) : "";
+                        var yamlPath = primary.Replace("\\", "/");
+                        if (!patchText.Contains("tally-agent-hooks", StringComparison.Ordinal) ||
+                            (!patchText.Contains(primary, StringComparison.Ordinal) && !patchText.Contains(yamlPath, StringComparison.Ordinal)))
+                        {
+                            return AgentInstallStatus.NeedsUpdate;
+                        }
                     }
                 }
                 var escapedPath = _hookBinaryPath.Replace("\\", "\\\\");
@@ -274,9 +303,21 @@ internal sealed class AgentHookInstaller
             {
                 var hooksPath = PrimaryConfigPath(AgentKind.DeepSeekHarness);
                 InstallMatcherHooksJson(hooksPath, AgentKind.DeepSeekHarness,
-                    [("Stop", null)],
+                    [("Notification", "permission_prompt|question|error"), ("Stop", null)],
                     includeTimeout: false, useNamePrefix: false);
-                InstallDeepSeekCordisPatch(DshCordisPatchPath, hooksPath);
+                var dshProfiles = DshHookPluginProfilePatchPaths();
+                if (dshProfiles.Count > 0)
+                {
+                    foreach (var patchPath in dshProfiles)
+                    {
+                        InstallDeepSeekDshHooksPatch(patchPath);
+                    }
+                    RemoveManagedTomlBlock(DshCordisPatchPath);
+                }
+                else
+                {
+                    InstallDeepSeekCordisPatch(DshCordisPatchPath, hooksPath);
+                }
                 break;
             }
             case AgentKind.GeminiCLI:
@@ -359,6 +400,10 @@ internal sealed class AgentHookInstaller
                 break;
             case AgentKind.DeepSeekHarness:
                 RemoveManagedTomlBlock(DshCordisPatchPath);
+                foreach (var patchPath in AllDshProfilePatchPaths())
+                {
+                    RemoveManagedTomlBlock(patchPath);
+                }
                 var dshHooks = PrimaryConfigPath(AgentKind.DeepSeekHarness);
                 if (File.Exists(dshHooks)) File.Delete(dshHooks);
                 break;
@@ -832,6 +877,71 @@ internal sealed class AgentHookInstaller
         }
     }
 
+    private List<string> AllDshProfilePatchPaths()
+    {
+        var profilesRoot = Path.Combine(_homeDirectory, ".dsh", "profiles");
+        if (!Directory.Exists(profilesRoot)) return [];
+        var result = new List<string>();
+        foreach (var dir in Directory.GetDirectories(profilesRoot))
+        {
+            result.Add(Path.Combine(dir, "cordis.patch.yml"));
+        }
+        return result;
+    }
+
+    private List<string> DshHookPluginProfilePatchPaths()
+    {
+        var profilesRoot = Path.Combine(_homeDirectory, ".dsh", "profiles");
+        if (!Directory.Exists(profilesRoot)) return [];
+        var result = new List<string>();
+        foreach (var dir in Directory.GetDirectories(profilesRoot))
+        {
+            var pkgDir = Path.Combine(dir, "node_modules", "@will2zhaoyc", "dsh-hooks");
+            var pkgJson = Path.Combine(dir, "package.json");
+            var hasPlugin = Directory.Exists(pkgDir) ||
+                (File.Exists(pkgJson) && File.ReadAllText(pkgJson).Contains("@will2zhaoyc/dsh-hooks", StringComparison.Ordinal));
+            if (hasPlugin)
+            {
+                result.Add(Path.Combine(dir, "cordis.patch.yml"));
+            }
+        }
+        return result;
+    }
+
+    private void InstallDeepSeekDshHooksPatch(string path)
+    {
+        var existing = File.Exists(path) ? File.ReadAllText(path) : "";
+        BackupAndEnsureDir(path);
+        var cleaned = StripManagedBlock(existing);
+        var notifCmd = CommandString(AgentKind.DeepSeekHarness, "Notification").Replace("'", "''");
+        var stopCmd = CommandString(AgentKind.DeepSeekHarness, "Stop").Replace("'", "''");
+        var block = $"""
+            {TomlBegin}
+            - id: dsh-hooks
+              name: '@will2zhaoyc/dsh-hooks'
+              config:
+                hooks:
+                  Notification:
+                    - matcher: 'permission_prompt|question|error'
+                      hooks:
+                        - type: command
+                          command: '{notifCmd}'
+                          async: true
+                          timeout: 10
+                  Stop:
+                    - matcher: '*'
+                      hooks:
+                        - type: command
+                          command: '{stopCmd}'
+                          async: true
+                          timeout: 10
+            {TomlEnd}
+            """;
+        if (cleaned.Length > 0 && !cleaned.EndsWith('\n')) cleaned += "\n";
+        cleaned += block + "\n";
+        File.WriteAllText(path, cleaned);
+    }
+
     private static void InstallDeepSeekCordisPatch(string path, string hooksFilePath)
     {
         var existing = File.Exists(path) ? File.ReadAllText(path) : "";
@@ -929,8 +1039,8 @@ internal sealed class AgentHookInstaller
         foreach (var line in content.Split(["\r\n", "\n"], StringSplitOptions.None))
         {
             var t = line.Trim();
-            if (t == TomlBegin) { skipping = true; continue; }
-            if (t == TomlEnd) { skipping = false; continue; }
+            if (t == TomlBegin || t == LegacyDshBegin) { skipping = true; continue; }
+            if (t == TomlEnd || t == LegacyDshEnd) { skipping = false; continue; }
             if (!skipping) kept.Add(line);
         }
         return string.Join("\n", kept);

@@ -11,6 +11,9 @@ public struct RemoteTerminalView: View {
     private let l10n = L10nStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @State private var commandText: String = ""
+    @State private var voiceBaseText: String = ""
+    @State private var voiceHoldMode: Bool = false
+    @State private var voiceCancelZone: Bool = false
     @State private var voiceEngine = MobileVoiceInputEngine()
     @FocusState private var inputFocused: Bool
 
@@ -72,26 +75,17 @@ public struct RemoteTerminalView: View {
                     }
                 }
 
-                if voiceEngine.isRecording {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(palette.vermilion)
-                            .frame(width: 7, height: 7)
-                        Text(voiceEngine.latestTranscript.isEmpty ? l10n.t("mobile.agent.voice_listening") : voiceEngine.latestTranscript)
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.ink)
-                            .lineLimit(1)
-                        Spacer()
-                        Button("完成") {
-                            voiceEngine.stopGracefully()
-                        }
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.vermilion)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(palette.vermilionSoft)
-                } else if let voiceErr = voiceEngine.errorText, !voiceErr.isEmpty {
+                WeChatVoiceRecordingHud(
+                    isRecording: voiceEngine.isRecording,
+                    isCancelZone: voiceCancelZone,
+                    audioLevel: voiceEngine.audioLevel,
+                    partialText: voiceEngine.latestTranscript,
+                    palette: palette
+                )
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+
+                if !voiceEngine.isRecording, let voiceErr = voiceEngine.errorText, !voiceErr.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 12))
@@ -227,33 +221,57 @@ public struct RemoteTerminalView: View {
         HStack(spacing: 8) {
             Button {
                 if voiceEngine.isRecording {
-                    voiceEngine.stopGracefully()
-                } else {
-                    voiceEngine.start { recognized, _ in
-                        if !recognized.isEmpty {
-                            commandText = recognized
-                        }
-                    }
+                    voiceEngine.cancel()
                 }
+                voiceHoldMode.toggle()
+                inputFocused = !voiceHoldMode
             } label: {
-                Image(systemName: voiceEngine.isRecording ? "stop.circle.fill" : "mic.fill")
+                Image(systemName: voiceHoldMode ? "keyboard" : "mic.fill")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(voiceEngine.isRecording ? palette.vermilion : palette.ink)
+                    .foregroundStyle(voiceHoldMode ? palette.azure : palette.ink)
                     .frame(width: 36, height: 36)
-                    .background(voiceEngine.isRecording ? palette.vermilionSoft : palette.canvas, in: Circle())
+                    .background(voiceHoldMode ? palette.azureSoft : palette.canvas, in: Circle())
             }
             .buttonStyle(.plain)
 
-            TextField(l10n.t("mobile.term.input_placeholder"), text: $commandText)
-                .font(.system(size: 14, design: .monospaced))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.send)
-                .focused($inputFocused)
-                .padding(.horizontal, 12)
-                .frame(height: 36)
-                .background(palette.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .onSubmit { sendCurrentLine() }
+            if voiceHoldMode {
+                WeChatHoldToTalkButton(
+                    isRecording: voiceEngine.isRecording,
+                    isCancelZone: $voiceCancelZone,
+                    height: 36,
+                    palette: palette,
+                    onStartRecording: {
+                        voiceBaseText = commandText
+                        voiceEngine.start { recognized, isFinal in
+                            let prefix = voiceBaseText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !recognized.isEmpty {
+                                commandText = prefix.isEmpty ? recognized : "\(prefix) \(recognized)"
+                            }
+                            if isFinal && !recognized.isEmpty {
+                                voiceHoldMode = false
+                            }
+                        }
+                    },
+                    onFinishRecording: {
+                        voiceEngine.stopGracefully()
+                    },
+                    onCancelRecording: {
+                        voiceEngine.cancel()
+                        commandText = voiceBaseText
+                    }
+                )
+            } else {
+                TextField(l10n.t("mobile.term.input_placeholder"), text: $commandText)
+                    .font(.system(size: 14, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.send)
+                    .focused($inputFocused)
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .background(palette.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .onSubmit { sendCurrentLine() }
+            }
 
             Button {
                 sendCurrentLine()

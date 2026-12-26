@@ -175,6 +175,8 @@ public struct RemoteKeyboardStrip: View {
     @State private var showImeBox: Bool = true
     @State private var showMoreShortcuts: Bool = false
     @State private var isImeFieldFocused: Bool = false
+    @State private var voiceHoldMode: Bool = false
+    @State private var voiceCancelZone: Bool = false
     @State private var voiceEngine = MobileVoiceInputEngine()
     @State private var voiceBaseDraft: String = ""
     private let l10n = L10nStore.shared
@@ -236,6 +238,16 @@ public struct RemoteKeyboardStrip: View {
             }
 
             if showImeBox {
+                if !isSecureField {
+                    WeChatVoiceRecordingHud(
+                        isRecording: voiceEngine.isRecording,
+                        isCancelZone: voiceCancelZone,
+                        audioLevel: voiceEngine.audioLevel,
+                        partialText: voiceEngine.latestTranscript,
+                        palette: palette
+                    )
+                    .padding(.horizontal, 8)
+                }
                 if isSecureField {
                     HStack(spacing: 5) {
                         Image(systemName: "lock.fill")
@@ -250,54 +262,74 @@ public struct RemoteKeyboardStrip: View {
                 }
                 HStack(spacing: 6) {
                     if !isSecureField {
-                        // Direct in-app Speech-to-Text microphone button
+                        // WeChat-style toggle between Keyboard Input & Hold-to-Talk Bar
                         Button {
-                            toggleVoiceCapture()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: voiceEngine.isRecording ? "stop.circle.fill" : "mic.fill")
-                                    .font(.system(size: 13, weight: .semibold))
-                                if voiceEngine.isRecording {
-                                    Circle()
-                                        .fill(Color.white)
-                                        .frame(width: 5, height: 5)
-                                        .scaleEffect(0.8 + CGFloat(voiceEngine.audioLevel) * 0.7)
-                                }
+                            if voiceEngine.isRecording {
+                                voiceEngine.cancel()
                             }
-                            .foregroundStyle(voiceEngine.isRecording ? Color.white : palette.ink)
-                            .frame(width: voiceEngine.isRecording ? 44 : 32, height: 30)
-                            .background(
-                                voiceEngine.isRecording ? palette.vermilion : palette.recessed,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
+                            voiceHoldMode.toggle()
+                            isImeFieldFocused = !voiceHoldMode
+                        } label: {
+                            Image(systemName: voiceHoldMode ? "keyboard" : "mic.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(voiceHoldMode ? palette.azure : palette.ink)
+                                .frame(width: 32, height: 32)
+                                .background(
+                                    voiceHoldMode ? palette.azureSoft : palette.recessed,
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
                         }
                         .buttonStyle(.plain)
                     }
 
-                    DirectDictationTextField(
-                        placeholder: isSecureField
-                            ? "输入密码后点击发送…"
-                            : (voiceEngine.isRecording
-                                ? l10n.t("mobile.agent.voice_listening")
-                                : l10n.t("ws.ime_placeholder")),
-                        text: $imeDraft,
-                        isFocused: isImeFieldFocused,
-                        isSecure: isSecureField,
-                        textColor: UIColor(palette.ink),
-                        placeholderColor: UIColor(palette.muted),
-                        onCommitDirect: { chunk in
-                            viewModel.commitImeText(chunk)
-                        },
-                        onSubmit: {
-                            submitDraftOrReturn()
-                        },
-                        onFocusChanged: { focused in
-                            isImeFieldFocused = focused
-                        }
-                    )
-                    .frame(height: 30)
-                    .padding(.horizontal, 8)
-                    .background(palette.recessed, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    if !isSecureField && voiceHoldMode {
+                        WeChatHoldToTalkButton(
+                            isRecording: voiceEngine.isRecording,
+                            isCancelZone: $voiceCancelZone,
+                            height: 32,
+                            palette: palette,
+                            onStartRecording: {
+                                voiceBaseDraft = imeDraft
+                                voiceEngine.start { text, isFinal in
+                                    let prefix = voiceBaseDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    imeDraft = prefix.isEmpty ? text : "\(prefix) \(text)"
+                                    if isFinal && !text.isEmpty {
+                                        voiceHoldMode = false
+                                    }
+                                }
+                            },
+                            onFinishRecording: {
+                                voiceEngine.stopGracefully()
+                            },
+                            onCancelRecording: {
+                                voiceEngine.cancel()
+                                imeDraft = voiceBaseDraft
+                            }
+                        )
+                    } else {
+                        DirectDictationTextField(
+                            placeholder: isSecureField
+                                ? "输入密码后点击发送…"
+                                : l10n.t("ws.ime_placeholder"),
+                            text: $imeDraft,
+                            isFocused: isImeFieldFocused,
+                            isSecure: isSecureField,
+                            textColor: UIColor(palette.ink),
+                            placeholderColor: UIColor(palette.muted),
+                            onCommitDirect: { chunk in
+                                viewModel.commitImeText(chunk)
+                            },
+                            onSubmit: {
+                                submitDraftOrReturn()
+                            },
+                            onFocusChanged: { focused in
+                                isImeFieldFocused = focused
+                            }
+                        )
+                        .frame(height: 32)
+                        .padding(.horizontal, 8)
+                        .background(palette.recessed, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
 
                     Button {
                         submitDraftOrReturn()
@@ -306,7 +338,7 @@ public struct RemoteKeyboardStrip: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(palette.ctaInk)
                             .padding(.horizontal, 10)
-                            .frame(height: 30)
+                            .frame(height: 32)
                             .background(palette.ctaStart, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)

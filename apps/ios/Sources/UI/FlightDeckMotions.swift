@@ -541,3 +541,191 @@ public struct SwipeToActionSpringRow<Content: View>: View {
         .clipped()
     }
 }
+
+// MARK: - 7. WeChat-Style Hold-to-Talk Button & Live Recording HUD
+
+public struct WeChatHoldToTalkButton: View {
+    public let isRecording: Bool
+    @Binding public var isCancelZone: Bool
+    public var idleLabel: String
+    public var holdingLabel: String
+    public var cancelLabel: String
+    public var height: CGFloat
+    public let palette: DingPinMobilePalette
+    public let onStartRecording: () -> Void
+    public let onFinishRecording: () -> Void
+    public let onCancelRecording: () -> Void
+
+    @State private var isHolding = false
+
+    public init(
+        isRecording: Bool,
+        isCancelZone: Binding<Bool>,
+        idleLabel: String = "按住 说话",
+        holdingLabel: String = "松开 转写 · 上滑取消",
+        cancelLabel: String = "松开手指，取消录音",
+        height: CGFloat = 44,
+        palette: DingPinMobilePalette,
+        onStartRecording: @escaping () -> Void,
+        onFinishRecording: @escaping () -> Void,
+        onCancelRecording: @escaping () -> Void
+    ) {
+        self.isRecording = isRecording
+        self._isCancelZone = isCancelZone
+        self.idleLabel = idleLabel
+        self.holdingLabel = holdingLabel
+        self.cancelLabel = cancelLabel
+        self.height = height
+        self.palette = palette
+        self.onStartRecording = onStartRecording
+        self.onFinishRecording = onFinishRecording
+        self.onCancelRecording = onCancelRecording
+    }
+
+    public var body: some View {
+        let active = isRecording || isHolding
+        let bg: Color = active ? (isCancelZone ? palette.vermilion : palette.stateInfo) : palette.recessed
+        let fg: Color = active ? .white : palette.ink
+        let border: Color = active ? (isCancelZone ? palette.vermilion : palette.selectedViolet) : palette.border
+
+        ZStack {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(bg)
+            SonarPulseRingOverlay(active: active && !isCancelZone)
+            HStack(spacing: 6) {
+                Image(systemName: active ? (isCancelZone ? "xmark" : "waveform") : "mic.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                Text(active ? (isCancelZone ? cancelLabel : holdingLabel) : idleLabel)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(fg)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .scaleEffect(active ? 0.985 : 1.0)
+        .animation(.spring(response: 0.22, dampingFraction: 0.72), value: active)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(border, lineWidth: 0.8)
+        )
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    if !isHolding {
+                        isHolding = true
+                        isCancelZone = false
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        onStartRecording()
+                    }
+                    let nextCancel = value.translation.height < -56
+                    if nextCancel != isCancelZone {
+                        isCancelZone = nextCancel
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+                }
+                .onEnded { _ in
+                    let shouldCancel = isCancelZone
+                    isHolding = false
+                    isCancelZone = false
+                    if shouldCancel {
+                        onCancelRecording()
+                    } else {
+                        onFinishRecording()
+                    }
+                }
+        )
+    }
+}
+
+public struct WeChatVoiceRecordingHud: View {
+    public let isRecording: Bool
+    public let isCancelZone: Bool
+    public let audioLevel: Float
+    public var partialText: String = ""
+    public let palette: DingPinMobilePalette
+
+    @State private var elapsedSeconds: Int = 0
+
+    public init(
+        isRecording: Bool,
+        isCancelZone: Bool,
+        audioLevel: Float,
+        partialText: String = "",
+        palette: DingPinMobilePalette
+    ) {
+        self.isRecording = isRecording
+        self.isCancelZone = isCancelZone
+        self.audioLevel = audioLevel
+        self.partialText = partialText
+        self.palette = palette
+    }
+
+    public var body: some View {
+        if isRecording {
+            HStack(spacing: 12) {
+                if isCancelZone {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.white)
+                } else {
+                    TimelineView(.animation(minimumInterval: 0.06)) { timeline in
+                        let t = timeline.date.timeIntervalSinceReferenceDate
+                        let lvl = max(0.14, min(1.0, Double(audioLevel)))
+                        HStack(spacing: 2.5) {
+                            ForEach(0..<7, id: \.self) { idx in
+                                let wave = 0.55 + 0.45 * sin(t * 7.0 + Double(idx) * 0.9)
+                                let h = max(4, min(20, 4 + 16 * lvl * wave))
+                                Capsule()
+                                    .fill(Color.white)
+                                    .frame(width: 2.6, height: h)
+                            }
+                        }
+                        .frame(width: 34, height: 20)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(isCancelZone ? "松开手指，取消本次录音" : "正在录音 · 上滑取消，松开转写")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if !isCancelZone && !partialText.isEmpty {
+                        Text(partialText)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Text(String(format: "%02d:%02d", elapsedSeconds / 60, elapsedSeconds % 60))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                (isCancelZone ? palette.vermilion : palette.stageBg).opacity(0.96),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7)
+            )
+            .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
+            .transition(.scale(scale: 0.94).combined(with: .opacity))
+            .task(id: isRecording) {
+                elapsedSeconds = 0
+                while !Task.isCancelled && isRecording {
+                    try? await Task.sleep(for: .seconds(1))
+                    if !Task.isCancelled && isRecording {
+                        elapsedSeconds += 1
+                    }
+                }
+            }
+        }
+    }
+}

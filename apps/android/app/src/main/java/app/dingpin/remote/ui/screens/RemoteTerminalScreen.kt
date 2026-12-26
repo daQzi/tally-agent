@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
@@ -67,6 +68,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dingpin.remote.core.voice.AndroidVoiceInputEngine
 import app.dingpin.remote.core.voice.VoiceEngineCapability
+import app.dingpin.remote.ui.components.WeChatHoldToTalkButton
+import app.dingpin.remote.ui.components.WeChatVoiceRecordingHud
 import app.dingpin.remote.ui.theme.LocalDingPinColors
 import java.util.Locale
 import ren.onekb.openuu.L10n
@@ -89,6 +92,8 @@ fun RemoteTerminalSheetContent(
 
     var commandText by remember { mutableStateOf("") }
     var voiceBaseText by remember { mutableStateOf("") }
+    var voiceHoldMode by remember { mutableStateOf(false) }
+    var voiceCancelZone by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     val voiceEngine = remember(context) { AndroidVoiceInputEngine(context) }
     val voiceState by voiceEngine.state.collectAsState()
@@ -111,6 +116,7 @@ fun RemoteTerminalSheetContent(
                         if (ok && text.isNotBlank()) {
                             val base = voiceBaseText.trim()
                             commandText = if (base.isEmpty()) text else "$base $text"
+                            voiceHoldMode = false
                             voiceEngine.markHostTranscriptionFinished(null)
                         } else {
                             val hint = when (err) {
@@ -138,6 +144,7 @@ fun RemoteTerminalSheetContent(
                             val base = voiceBaseText.trim()
                             if (finalText.isNotBlank()) {
                                 commandText = if (base.isEmpty()) finalText else "$base $finalText"
+                                voiceHoldMode = false
                             }
                         },
                         onFallbackToIntent = { focusTerminalForImeVoice() }
@@ -152,7 +159,8 @@ fun RemoteTerminalSheetContent(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            startVoiceFlow()
+            voiceHoldMode = true
+            voiceEngine.clearError()
         } else {
             voiceEngine.showPermissionDenied(L10n.t("mobile.agent.voice_perm_denied"))
         }
@@ -322,46 +330,18 @@ fun RemoteTerminalSheetContent(
             }
         }
 
-        // Inline Voice status / permission / IME guidance banner (always visible inside sheet)
-        if (voiceState.isListening) {
-            HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.vermilionSoft)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(colors.vermilion)
-                )
-                Text(
-                    text = voiceState.partialText.ifBlank { tr("mobile.agent.voice_listening") },
-                    color = colors.ink,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Surface(
-                    onClick = { voiceEngine.finishListening() },
-                    shape = CircleShape,
-                    color = colors.vermilion
-                ) {
-                    Text(
-                        text = "完成",
-                        color = Color.White,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
-        } else if (!voiceState.errorMessage.isNullOrBlank() || voiceState.suggestKeyboardMicFallback) {
+        // WeChat-style floating recording HUD + permission / IME guidance banner
+        WeChatVoiceRecordingHud(
+            isListening = voiceState.isListening,
+            isTranscribing = voiceState.isTranscribing,
+            isCancelZone = voiceCancelZone,
+            rmsLevel = voiceState.rmsLevel,
+            partialText = voiceState.partialText,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+        if (!voiceState.isListening && !voiceState.isTranscribing &&
+            (!voiceState.errorMessage.isNullOrBlank() || voiceState.suggestKeyboardMicFallback)
+        ) {
             HorizontalDivider(thickness = 0.5.dp, color = colors.border)
             Row(
                 modifier = Modifier
@@ -454,7 +434,7 @@ fun RemoteTerminalSheetContent(
             }
         }
 
-        // Input bar
+        // Input bar (WeChat-style toggle between Keyboard Input & Hold-to-Talk Bar)
         HorizontalDivider(thickness = 0.5.dp, color = colors.border)
         Row(
             modifier = Modifier
@@ -467,60 +447,88 @@ fun RemoteTerminalSheetContent(
             Surface(
                 onClick = {
                     if (voiceState.isListening) {
-                        voiceEngine.finishListening()
-                    } else if (voiceEngine.hasAudioPermission()) {
-                        startVoiceFlow()
-                    } else {
+                        voiceEngine.cancel()
+                    }
+                    if (!voiceHoldMode && !voiceEngine.hasAudioPermission()) {
                         micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        voiceHoldMode = !voiceHoldMode
+                        if (voiceHoldMode) {
+                            keyboardController?.hide()
+                        } else {
+                            runCatching { inputFocusRequester.requestFocus() }
+                            keyboardController?.show()
+                        }
                     }
                 },
                 shape = CircleShape,
-                color = if (voiceState.isListening) colors.vermilionSoft else colors.canvas,
+                color = if (voiceHoldMode) colors.azureSoft else colors.canvas,
                 modifier = Modifier.size(38.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        if (voiceState.isListening) Icons.Rounded.Close else Icons.Rounded.Mic,
+                        if (voiceHoldMode) Icons.Rounded.Keyboard else Icons.Rounded.Mic,
                         contentDescription = tr("mobile.agent.voice_btn"),
-                        tint = if (voiceState.isListening) colors.vermilion else colors.ink,
+                        tint = if (voiceHoldMode) colors.azure else colors.ink,
                         modifier = Modifier.size(18.dp)
                     )
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(38.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(colors.canvas)
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (commandText.isEmpty()) {
-                    Text(
-                        text = tr("mobile.term.input_placeholder"),
-                        color = colors.muted,
-                        fontSize = 13.5.sp,
-                        fontFamily = FontFamily.Monospace
+            if (voiceHoldMode) {
+                WeChatHoldToTalkButton(
+                    isListening = voiceState.isListening,
+                    isTranscribing = voiceState.isTranscribing,
+                    isCancelZone = voiceCancelZone,
+                    hasPermission = voiceEngine.hasAudioPermission(),
+                    height = 38.dp,
+                    modifier = Modifier.weight(1f),
+                    onCancelZoneChanged = { voiceCancelZone = it },
+                    onRequestPermission = {
+                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onStartRecording = { startVoiceFlow() },
+                    onFinishRecording = { voiceEngine.finishListening() },
+                    onCancelRecording = {
+                        voiceEngine.cancel()
+                        commandText = voiceBaseText
+                    }
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(colors.canvas)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (commandText.isEmpty()) {
+                        Text(
+                            text = tr("mobile.term.input_placeholder"),
+                            color = colors.muted,
+                            fontSize = 13.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    BasicTextField(
+                        value = commandText,
+                        onValueChange = { commandText = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = colors.ink,
+                            fontSize = 13.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        ),
+                        cursorBrush = SolidColor(colors.azure),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendLine() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(inputFocusRequester)
                     )
                 }
-                BasicTextField(
-                    value = commandText,
-                    onValueChange = { commandText = it },
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        color = colors.ink,
-                        fontSize = 13.5.sp,
-                        fontFamily = FontFamily.Monospace
-                    ),
-                    cursorBrush = SolidColor(colors.azure),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { sendLine() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(inputFocusRequester)
-                )
             }
 
             Surface(

@@ -23,12 +23,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -53,16 +56,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -500,6 +507,316 @@ fun SonarVoicePulseButton(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+/**
+ * WeChat-style Hold-to-Talk bar: press & hold to record, slide up > 56dp to cancel,
+ * release to transcribe into the editable draft.
+ */
+@Composable
+fun WeChatHoldToTalkButton(
+    isListening: Boolean,
+    isTranscribing: Boolean,
+    isCancelZone: Boolean,
+    hasPermission: Boolean,
+    idleLabel: String = "按住 说话",
+    holdingLabel: String = "松开 转写 · 上滑取消",
+    cancelLabel: String = "松开手指，取消录音",
+    transcribingLabel: String = "正在转写…",
+    modifier: Modifier = Modifier,
+    height: Dp = 44.dp,
+    onCancelZoneChanged: (Boolean) -> Unit,
+    onRequestPermission: () -> Unit,
+    onStartRecording: () -> Unit,
+    onFinishRecording: () -> Unit,
+    onCancelRecording: () -> Unit
+) {
+    val colors = LocalDingPinColors.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val cancelThresholdPx = with(density) { 56.dp.toPx() }
+
+    val latestTranscribing by rememberUpdatedState(isTranscribing)
+    val latestHasPermission by rememberUpdatedState(hasPermission)
+    val latestOnCancelZone by rememberUpdatedState(onCancelZoneChanged)
+    val latestOnRequestPerm by rememberUpdatedState(onRequestPermission)
+    val latestOnStart by rememberUpdatedState(onStartRecording)
+    val latestOnFinish by rememberUpdatedState(onFinishRecording)
+    val latestOnCancel by rememberUpdatedState(onCancelRecording)
+
+    var isPressed by remember { mutableStateOf(false) }
+    val active = isListening || isPressed
+
+    val infinite = rememberInfiniteTransition(label = "wechatHoldPulse")
+    val wave1 by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1250, easing = LinearEasing), RepeatMode.Restart),
+        label = "wechatWave1"
+    )
+    val wave2 by infinite.animateFloat(
+        initialValue = 0.5f,
+        targetValue = 1.5f,
+        animationSpec = infiniteRepeatable(tween(1250, easing = LinearEasing), RepeatMode.Restart),
+        label = "wechatWave2"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (active) 0.985f else 1f,
+        animationSpec = spring(stiffness = 420f, dampingRatio = 0.65f),
+        label = "wechatHoldScale"
+    )
+
+    val bgColor = when {
+        isTranscribing -> colors.recessed
+        active && isCancelZone -> colors.vermilion
+        active -> colors.stateInfo
+        else -> colors.recessed
+    }
+    val fgColor = when {
+        isTranscribing -> colors.muted
+        active -> Color.White
+        else -> colors.ink
+    }
+    val borderColor = when {
+        active && isCancelZone -> colors.vermilion
+        active -> colors.selectedViolet
+        else -> colors.border
+    }
+
+    Box(
+        modifier = modifier
+            .scale(scale)
+            .height(height)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+            .border(width = 0.8.dp, color = borderColor, shape = RoundedCornerShape(12.dp))
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (latestTranscribing) {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            if (ev.changes.all { !it.pressed }) break
+                        }
+                        return@awaitEachGesture
+                    }
+                    if (!latestHasPermission) {
+                        latestOnRequestPerm()
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            if (ev.changes.all { !it.pressed }) break
+                        }
+                        return@awaitEachGesture
+                    }
+
+                    down.consume()
+                    val startY = down.position.y
+                    var inCancel = false
+                    isPressed = true
+                    latestOnCancelZone(false)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    latestOnStart()
+
+                    var cancelledBySystem = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                        if (change == null || !change.pressed) {
+                            if (change == null) cancelledBySystem = true
+                            break
+                        }
+                        change.consume()
+                        val dy = change.position.y - startY
+                        val nextCancel = dy < -cancelThresholdPx
+                        if (nextCancel != inCancel) {
+                            inCancel = nextCancel
+                            latestOnCancelZone(inCancel)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    }
+
+                    isPressed = false
+                    latestOnCancelZone(false)
+                    if (inCancel || cancelledBySystem) {
+                        latestOnCancel()
+                    } else {
+                        latestOnFinish()
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (active && !isCancelZone && !isTranscribing) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width * 0.22f, size.height / 2f)
+                val maxR = size.width * 0.65f
+                listOf(wave1, wave2 % 1f).forEach { progress ->
+                    val radius = 10.dp.toPx() + progress * maxR
+                    val alpha = (1f - progress).pow(1.6f) * 0.50f
+                    drawCircle(
+                        color = Color.White.copy(alpha = alpha),
+                        radius = radius,
+                        center = center,
+                        style = Stroke(width = 1.6.dp.toPx())
+                    )
+                }
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp)
+        ) {
+            Icon(
+                imageVector = if (active && isCancelZone) Icons.Rounded.Close else Icons.Rounded.Mic,
+                contentDescription = null,
+                tint = fgColor,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = when {
+                    isTranscribing -> transcribingLabel
+                    active && isCancelZone -> cancelLabel
+                    active -> holdingLabel
+                    else -> idleLabel
+                },
+                color = fgColor,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * WeChat-style floating recording HUD displaying live audio waveform bars, elapsed seconds,
+ * partial preview, and slide-up cancel warning.
+ */
+@Composable
+fun WeChatVoiceRecordingHud(
+    isListening: Boolean,
+    isTranscribing: Boolean,
+    isCancelZone: Boolean,
+    rmsLevel: Float,
+    partialText: String = "",
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalDingPinColors.current
+    var elapsedSec by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isListening) {
+        if (!isListening) {
+            elapsedSec = 0
+            return@LaunchedEffect
+        }
+        elapsedSec = 0
+        while (isActive && isListening) {
+            delay(1_000L)
+            elapsedSec += 1
+        }
+    }
+
+    AnimatedVisibility(
+        visible = isListening || isTranscribing,
+        enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.94f, animationSpec = tween(140)),
+        exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.96f, animationSpec = tween(120)),
+        modifier = modifier
+    ) {
+        val bg = when {
+            isTranscribing -> colors.stagePanel
+            isCancelZone -> colors.vermilion
+            else -> colors.stageBg
+        }
+        Surface(
+            color = bg.copy(alpha = 0.96f),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.14f)),
+            shadowElevation = 8.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (isListening && !isCancelZone) {
+                    val infinite = rememberInfiniteTransition(label = "hudBars")
+                    val phase by infinite.animateFloat(
+                        initialValue = 0f,
+                        targetValue = (2f * PI).toFloat(),
+                        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
+                        label = "hudBarPhase"
+                    )
+                    val level = rmsLevel.coerceIn(0.12f, 1f)
+                    Canvas(modifier = Modifier.width(34.dp).height(20.dp)) {
+                        val count = 7
+                        val barW = 2.6.dp.toPx()
+                        val gap = (size.width - barW * count) / (count - 1).coerceAtLeast(1)
+                        for (i in 0 until count) {
+                            val env = 0.55f + 0.45f * sin(phase + i * 0.9f)
+                            val h = (size.height * (0.22f + 0.78f * level * env)).coerceIn(3.dp.toPx(), size.height)
+                            val left = i * (barW + gap)
+                            val top = (size.height - h) / 2f
+                            drawRoundRect(
+                                color = Color.White,
+                                topLeft = Offset(left, top),
+                                size = Size(barW, h),
+                                cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                            )
+                        }
+                    }
+                } else {
+                    Icon(
+                        imageVector = if (isCancelZone) Icons.Rounded.Close else Icons.Rounded.Mic,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = when {
+                            isTranscribing -> "正在转写语音，完成后自动填入草稿…"
+                            isCancelZone -> "松开手指，取消本次录音"
+                            else -> "正在录音 · 上滑取消，松开转写"
+                        },
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!isCancelZone && !isTranscribing && partialText.isNotBlank() && !partialText.startsWith("正在录音")) {
+                        Text(
+                            text = partialText,
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (isListening) {
+                    val mins = elapsedSec / 60
+                    val secs = elapsedSec % 60
+                    Text(
+                        text = String.format("%02d:%02d", mins, secs),
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
         }
     }
 }

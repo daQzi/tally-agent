@@ -67,3 +67,17 @@ foreach (var item in layouts.RootElement.GetProperty("requests").EnumerateArray(
     Check(seq.Accept(request, 123, true) == "stale_target", "Reused window after retirement");
 }
 Console.WriteLine("Window layout replay passed");
+
+var focusedQuiet = AlertPresenceRouter.Route(
+    new PresenceSnapshot(false, 2, true, false, 45, AlwaysExternalPush: false, AlertsPaused: false),
+    allowRemote: true,
+    externalPushConfigured: true);
+Check(focusedQuiet == AlertRoutingDecision.Silent, "Focused window without always-external stays silent");
+
+var focusedPush = AlertPresenceRouter.Route(
+    new PresenceSnapshot(false, 2, true, false, 45, AlwaysExternalPush: true, AlertsPaused: false),
+    allowRemote: true,
+    externalPushConfigured: true);
+Check(!focusedPush.ShowDesktopBanner && !focusedPush.UpdateCapsuleAndDock && focusedPush.PushOnlineMobile && focusedPush.DispatchExternalWebhook,
+    "Focused window with AlwaysExternalPush forwards mobile/external push without local desktop noise");
+Console.WriteLine("AlertPresenceRouter checks passed");

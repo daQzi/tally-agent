@@ -390,7 +390,7 @@ public struct MobileAgentFeedView: View {
                 // Flight Deck single-row capsule action strip (clean hairline, zero thick borders)
                 HStack(spacing: 8) {
                     Button {
-                        openReplySheet(for: session, startVoiceImmediately: true)
+                        openReplySheet(for: session, startVoiceImmediately: false)
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "mic.fill")
@@ -710,57 +710,30 @@ public struct MobileAgentFeedView: View {
 
                 Spacer(minLength: 4)
 
-                // Hold-to-Speak with Sonar Pulse + Paper Plane Flight Send + Listening Aurora Edge Glow
+                // WeChat-style Floating Recording HUD + Press-and-Hold Bar (release fills draft for review)
+                WeChatVoiceRecordingHud(
+                    isRecording: voiceEngine.isRecording,
+                    isCancelZone: cancelVoiceSwipe,
+                    audioLevel: voiceEngine.audioLevel,
+                    partialText: voiceEngine.latestTranscript,
+                    palette: palette
+                )
+
                 HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(
-                                voiceEngine.isRecording
-                                    ? (cancelVoiceSwipe ? palette.muted : palette.stateInfo)
-                                    : palette.recessed
-                            )
-                        SonarPulseRingOverlay(active: voiceEngine.isRecording && !cancelVoiceSwipe)
-                        HStack(spacing: 6) {
-                            Image(systemName: voiceEngine.isRecording ? "waveform" : "mic.fill")
-                                .font(.system(size: 14, weight: .semibold))
-                            Text(
-                                cancelVoiceSwipe
-                                    ? l10n.t("mobile.agent.voice_release_cancel")
-                                    : (voiceEngine.isRecording ? l10n.t("mobile.agent.voice_listening") : l10n.t("mobile.agent.voice_btn"))
-                            )
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .lineLimit(1)
+                    WeChatHoldToTalkButton(
+                        isRecording: voiceEngine.isRecording,
+                        isCancelZone: $cancelVoiceSwipe,
+                        palette: palette,
+                        onStartRecording: {
+                            beginVoiceRecording()
+                        },
+                        onFinishRecording: {
+                            voiceEngine.stopGracefully()
+                        },
+                        onCancelRecording: {
+                            voiceEngine.cancel()
+                            draftText = voiceBaseDraft
                         }
-                        .foregroundStyle(voiceEngine.isRecording ? Color.white : palette.ink)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(voiceEngine.isRecording ? palette.selectedViolet : palette.border, lineWidth: 0.75)
-                    )
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                if !isHoldingVoice {
-                                    isHoldingVoice = true
-                                    cancelVoiceSwipe = false
-                                    beginVoiceRecording()
-                                }
-                                cancelVoiceSwipe = value.translation.height < -48
-                            }
-                            .onEnded { _ in
-                                let shouldCancel = cancelVoiceSwipe
-                                isHoldingVoice = false
-                                cancelVoiceSwipe = false
-                                if shouldCancel {
-                                    voiceEngine.cancel()
-                                    draftText = voiceBaseDraft
-                                } else {
-                                    voiceEngine.stopGracefully()
-                                }
-                            }
                     )
 
                     SendPaperPlaneButton(

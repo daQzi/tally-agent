@@ -102,8 +102,9 @@ import app.dingpin.remote.ui.components.FlightDeckStateTone
 import app.dingpin.remote.ui.components.ListeningAuroraEdgeGlow
 import app.dingpin.remote.ui.components.MobileMarkdownContent
 import app.dingpin.remote.ui.components.SendPaperPlaneButton
-import app.dingpin.remote.ui.components.SonarVoicePulseButton
 import app.dingpin.remote.ui.components.SwipeToActionSpringRow
+import app.dingpin.remote.ui.components.WeChatHoldToTalkButton
+import app.dingpin.remote.ui.components.WeChatVoiceRecordingHud
 import app.dingpin.remote.ui.components.stripMarkdownForPreview
 import app.dingpin.remote.ui.theme.BrushedReelTokens
 import app.dingpin.remote.ui.theme.LocalDingPinColors
@@ -1021,31 +1022,45 @@ fun AgentFeedTab(
                     )
                 }
 
-                // 60fps Voice Sonar Pulse + Paper Plane Flight Send + Aurora Edge Glow
+                // WeChat-style Hold-to-Talk HUD + Press-and-Hold Bar (release fills draft for review)
+                var voiceCancelZone by remember { mutableStateOf(false) }
+                WeChatVoiceRecordingHud(
+                    isListening = voiceState.isListening,
+                    isTranscribing = voiceState.isTranscribing,
+                    isCancelZone = voiceCancelZone,
+                    rmsLevel = voiceState.rmsLevel,
+                    partialText = voiceState.partialText
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SonarVoicePulseButton(
+                    WeChatHoldToTalkButton(
                         isListening = voiceState.isListening,
-                        label = if (voiceState.isTranscribing) "转写中…" else tr("mobile.agent.voice_btn"),
-                        listeningLabel = "停止并转写",
+                        isTranscribing = voiceState.isTranscribing,
+                        isCancelZone = voiceCancelZone,
+                        hasPermission = voiceEngine.hasAudioPermission(),
                         modifier = Modifier.weight(1f),
-                        onClick = {
-                            if (voiceState.isTranscribing) return@SonarVoicePulseButton
-                            if (voiceState.isListening) {
-                                voiceEngine.finishListening()
-                            } else if (voiceEngine.hasAudioPermission()) {
-                                startVoiceCapture()
-                            } else {
-                                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
+                        onCancelZoneChanged = { voiceCancelZone = it },
+                        onRequestPermission = {
+                            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        onStartRecording = {
+                            startVoiceCapture()
+                        },
+                        onFinishRecording = {
+                            voiceEngine.finishListening()
+                        },
+                        onCancelRecording = {
+                            voiceEngine.cancel()
+                            draftText = voiceBaseDraft
                         }
                     )
 
                     SendPaperPlaneButton(
                         text = tr("mobile.agent.send_btn"),
-                        enabled = draftText.isNotBlank(),
+                        enabled = draftText.isNotBlank() && !voiceState.isTranscribing,
                         modifier = Modifier.weight(1f),
                         onSend = {
                             voiceEngine.cancel()
@@ -1054,7 +1069,7 @@ fun AgentFeedTab(
                         }
                     )
                 }
-                ListeningAuroraEdgeGlow(active = voiceState.isListening)
+                ListeningAuroraEdgeGlow(active = voiceState.isListening && !voiceCancelZone)
                 Spacer(Modifier.height(6.dp))
             }
         }

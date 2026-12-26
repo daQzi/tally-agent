@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CryptoKit
 import DingPinCore
 import Foundation
@@ -785,18 +786,24 @@ import Foundation
 
         activateSessionWindow(target)
 
-        // Wait up to 350ms for the target app/window to become frontmost before pasting.
+        // Wait up to 500ms for the target app/window to become frontmost before pasting.
         let targetPIDs = Set(([target.matchedPID].compactMap { $0 } + target.ancestorPIDs).filter { $0 > 0 })
-        let deadline = Date().addingTimeInterval(0.35)
+        let matchedBundle = target.matchedBundleID ?? ""
+        var resolvedFrontApp: NSRunningApplication?
+        let deadline = Date().addingTimeInterval(0.50)
         while Date() < deadline {
             if let front = NSWorkspace.shared.frontmostApplication {
                 let frontPID = front.processIdentifier
-                let pidOk = targetPIDs.contains(frontPID) || AgentWindowTargetResolver.isDirectAgentApp(
-                    bundleID: front.bundleIdentifier ?? "",
-                    appName: front.localizedName ?? "",
-                    agent: target.agent
-                )
+                let frontBundle = front.bundleIdentifier ?? ""
+                let pidOk = targetPIDs.contains(frontPID)
+                    || (!matchedBundle.isEmpty && frontBundle.caseInsensitiveCompare(matchedBundle) == .orderedSame)
+                    || AgentWindowTargetResolver.isDirectAgentApp(
+                        bundleID: frontBundle,
+                        appName: front.localizedName ?? "",
+                        agent: target.agent
+                    )
                 if pidOk {
+                    resolvedFrontApp = front
                     if let expectedWID = target.matchedWindowID, expectedWID != 0 {
                         if AXWindowLookup.focusedWindowID(pid: frontPID) == expectedWID { break }
                     } else {
@@ -806,13 +813,59 @@ import Foundation
             }
             try? await Task.sleep(for: .milliseconds(25))
         }
-        try? await Task.sleep(for: .milliseconds(45))
+
+        // Fallback: if activation didn't bring the direct app forward (e.g. Electron app on another
+        // Space or stale window ID after restart), explicitly activate by bundle ID / agent match.
+        if resolvedFrontApp == nil {
+            let fallbackApp = NSWorkspace.shared.runningApplications.first { app in
+                guard !app.isTerminated, app.activationPolicy == .regular else { return false }
+                let bid = app.bundleIdentifier ?? ""
+                if !matchedBundle.isEmpty, bid.caseInsensitiveCompare(matchedBundle) == .orderedSame {
+                    return true
+                }
+                return AgentWindowTargetResolver.isDirectAgentApp(
+                    bundleID: bid,
+                    appName: app.localizedName ?? "",
+                    agent: target.agent
+                )
+            }
+            if let fallbackApp {
+                _ = fallbackApp.activate(options: NSApplication.ActivationOptions.activateAllWindows)
+                let fbDeadline = Date().addingTimeInterval(0.35)
+                while Date() < fbDeadline {
+                    if NSWorkspace.shared.frontmostApplication?.processIdentifier == fallbackApp.processIdentifier {
+                        resolvedFrontApp = fallbackApp
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+                if resolvedFrontApp == nil {
+                    resolvedFrontApp = fallbackApp
+                }
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(60))
+
+        // Electron / Chromium desktop apps (DeepSeek Harness, Antigravity, Cursor, Codex, etc.)
+        // may activate with focus on the message list or sidebar; focus the bottom chat composer
+        // via Accessibility before pasting so Cmd+V + Return never lands in thin air.
+        if let frontApp = resolvedFrontApp ?? NSWorkspace.shared.frontmostApplication {
+            let didFocusComposer = Self.focusComposerInputIfNeeded(
+                pid: frontApp.processIdentifier,
+                bundleID: frontApp.bundleIdentifier ?? "",
+                preferredWindowID: target.matchedWindowID
+            )
+            if didFocusComposer {
+                try? await Task.sleep(for: .milliseconds(90))
+            }
+        }
 
         let pb = NSPasteboard.general
         let savedString = pb.string(forType: .string)
         pb.clearContents()
         pb.setString(text, forType: .string)
         let injectedChangeCount = pb.changeCount
+        try? await Task.sleep(for: .milliseconds(35))
 
         let src = CGEventSource(stateID: .hidSystemState)
         if let vDown = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: true),
@@ -820,13 +873,16 @@ import Foundation
             vDown.flags = .maskCommand
             vUp.flags = .maskCommand
             vDown.post(tap: .cghidEventTap)
+            try? await Task.sleep(for: .milliseconds(18))
             vUp.post(tap: .cghidEventTap)
         }
         if reply.submit {
-            try? await Task.sleep(for: .milliseconds(85))
+            // Give Electron / React controlled composers time to absorb pasted text before Return.
+            try? await Task.sleep(for: .milliseconds(160))
             if let rDown = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: true),
                let rUp = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: false) {
                 rDown.post(tap: .cghidEventTap)
+                try? await Task.sleep(for: .milliseconds(18))
                 rUp.post(tap: .cghidEventTap)
             }
         }
@@ -834,7 +890,7 @@ import Foundation
         // Restore previous user clipboard after paste settles if nothing else modified it.
         if let savedString {
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(220))
+                try? await Task.sleep(for: .milliseconds(550))
                 if pb.changeCount == injectedChangeCount {
                     pb.clearContents()
                     pb.setString(savedString, forType: .string)
@@ -984,6 +1040,161 @@ import Foundation
                 Self.runQuickCLI("/usr/bin/osascript", args: ["-e", script])
             }
         }
+    }
+
+    /// Ensures Electron / Chromium / IDE desktop apps (such as DeepSeek Harness, Antigravity,
+    /// Cursor, Codex, Claude Desktop) have keyboard focus inside their chat composer input before
+    /// posting Cmd+V + Return. Native terminal emulators are skipped since the whole terminal accepts paste.
+    private static func focusComposerInputIfNeeded(
+        pid: pid_t,
+        bundleID: String,
+        preferredWindowID: UInt32?
+    ) -> Bool {
+        guard pid > 0, AXIsProcessTrusted() else { return false }
+        let lowerBundle = bundleID.lowercased()
+        let terminalHints = [
+            "apple.terminal", "iterm", "ghostty", "wezterm", "alacritty",
+            "kitty", "warp", "tabby", "hyper", "rio", "cmux"
+        ]
+        if terminalHints.contains(where: { lowerBundle.contains($0) }) {
+            return false
+        }
+
+        let appAX = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appAX, 0.10)
+        // Wake Chromium / Electron Accessibility trees when dormant.
+        _ = AXUIElementSetAttributeValue(appAX, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        _ = AXUIElementSetAttributeValue(appAX, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+
+        func axString(_ el: AXUIElement, _ attr: CFString) -> String? {
+            var ref: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(el, attr, &ref) == .success else { return nil }
+            return ref as? String
+        }
+
+        func axBool(_ el: AXUIElement, _ attr: CFString) -> Bool? {
+            var ref: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(el, attr, &ref) == .success, let num = ref as? NSNumber else {
+                return nil
+            }
+            return num.boolValue
+        }
+
+        func isEditableTextElement(_ el: AXUIElement) -> (editable: Bool, isTextArea: Bool) {
+            let role = axString(el, kAXRoleAttribute as CFString) ?? ""
+            guard role == "AXTextArea" || role == "AXTextField" || role == "AXComboBox" else {
+                return (false, false)
+            }
+            if axBool(el, kAXEnabledAttribute as CFString) == false {
+                return (false, false)
+            }
+            var settable = DarwinBoolean(false)
+            let canSetValue = AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
+            // Some Chromium contenteditable AXTextAreas report non-settable AXValue even though they accept typing/paste.
+            let isEditable = canSetValue || role == "AXTextArea"
+            return (isEditable, role == "AXTextArea")
+        }
+
+        // 1. If the app already has keyboard focus inside an editable composer, keep it undisturbed.
+        var focusedRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(appAX, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+           let focusedRef, CFGetTypeID(focusedRef) == AXUIElementGetTypeID() {
+            var cursor: AXUIElement? = (focusedRef as! AXUIElement)
+            for _ in 0..<3 {
+                guard let el = cursor else { break }
+                if isEditableTextElement(el).editable {
+                    return false
+                }
+                var parentRef: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
+                      let parentRef, CFGetTypeID(parentRef) == AXUIElementGetTypeID() else {
+                    break
+                }
+                cursor = (parentRef as! AXUIElement)
+            }
+        }
+
+        // 2. Otherwise locate the bottom-most visible editable composer in the target window.
+        let targetWin: AXUIElement? = {
+            if let wid = preferredWindowID, wid != 0,
+               let matched = AXWindowLookup.allWindows(pid: pid).first(where: { AXWindowLookup.windowID(of: $0) == wid }) {
+                return matched
+            }
+            var focusedWinRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appAX, kAXFocusedWindowAttribute as CFString, &focusedWinRef) == .success,
+               let focusedWinRef, CFGetTypeID(focusedWinRef) == AXUIElementGetTypeID() {
+                return (focusedWinRef as! AXUIElement)
+            }
+            return AXWindowLookup.allWindows(pid: pid).first
+        }()
+        guard let targetWin, let winFrame = AXWindowLookup.frame(of: targetWin),
+              winFrame.width >= 200, winFrame.height >= 160 else {
+            return false
+        }
+
+        struct Candidate {
+            let element: AXUIElement
+            let frame: CGRect
+            let score: Double
+        }
+
+        var best: Candidate?
+        var queue: [AXUIElement] = [targetWin]
+        var idx = 0
+        let maxNodes = 420
+        let deadline = CFAbsoluteTimeGetCurrent() + 0.16
+
+        while idx < queue.count && idx < maxNodes && CFAbsoluteTimeGetCurrent() < deadline {
+            let node = queue[idx]
+            idx += 1
+
+            let check = isEditableTextElement(node)
+            if check.editable, let frame = AXWindowLookup.frame(of: node),
+               frame.width >= 120, frame.height >= 20,
+               frame.width <= winFrame.width * 0.98,
+               frame.height <= winFrame.height * 0.65,
+               winFrame.insetBy(dx: -8, dy: -8).contains(CGPoint(x: frame.midX, y: frame.midY)) {
+                let relY = Double((frame.midY - winFrame.minY) / max(1, winFrame.height))
+                let relW = Double(frame.width / max(1, winFrame.width))
+                // Chat composers live in the lower half of the window and are wide AXTextAreas;
+                // top search bars (relY < 0.22) are strongly penalized.
+                var score = relY * 120.0 + relW * 55.0
+                if check.isTextArea { score += 60.0 }
+                if relY < 0.22 { score -= 90.0 }
+                if best == nil || score > best!.score {
+                    best = Candidate(element: node, frame: frame, score: score)
+                }
+            }
+
+            var childrenRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(node, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+               let children = childrenRef as? [AXUIElement] {
+                for child in children where queue.count < maxNodes {
+                    queue.append(child)
+                }
+            }
+        }
+
+        guard let chosen = best else { return false }
+        _ = AXUIElementSetAttributeValue(chosen.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+
+        // Click the composer center while preserving the user's desktop cursor location so
+        // Chromium / React controlled inputs reliably activate their caret before Cmd+V.
+        let clickPoint = CGPoint(x: chosen.frame.midX, y: chosen.frame.midY)
+        let savedCursor = CGEvent(source: nil)?.location
+        if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: clickPoint, mouseButton: .left),
+           let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: clickPoint, mouseButton: .left) {
+            down.post(tap: .cghidEventTap)
+            usleep(16_000)
+            up.post(tap: .cghidEventTap)
+        }
+        if let savedCursor {
+            usleep(12_000)
+            CGWarpMouseCursorPosition(savedCursor)
+            CGAssociateMouseAndMouseCursorPosition(1)
+        }
+        DiagnosticLogger.app.info("Focused composer via AX for bundle=\(bundleID) score=\(Int(chosen.score))")
+        return true
     }
 
     nonisolated private static func runQuickCLI(_ path: String, args: [String]) {

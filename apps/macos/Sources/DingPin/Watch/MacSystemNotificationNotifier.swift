@@ -64,8 +64,10 @@ public final class MacSystemNotificationNotifier: NSObject, UNUserNotificationCe
 
         let identifier = "dingpin-watch-\(pinID.uuidString)-\(UUID().uuidString.prefix(8))"
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
-        center.add(request) { error in
-            if let error {
+        Task {
+            do {
+                try await center.add(request)
+            } catch {
                 DiagnosticLogger.app.error("UNUserNotificationCenter.add failed: \(error.localizedDescription)")
             }
         }
@@ -74,23 +76,28 @@ public final class MacSystemNotificationNotifier: NSObject, UNUserNotificationCe
     func dismissBotAlerts(_ events: Set<UUID>) {
         guard Self.canUseUserNotifications else { return }
         let ids = Set(events.map(\.uuidString))
-        UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
+        let center = UNUserNotificationCenter.current()
+        Task {
+            let notifications = await center.deliveredNotifications()
             let matching = notifications.compactMap { item -> String? in
                 guard let id = item.request.content.userInfo["eventID"] as? String, ids.contains(id) else { return nil }
                 return item.request.identifier
             }
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: matching)
+            if !matching.isEmpty {
+                center.removeDeliveredNotifications(withIdentifiers: matching)
+            }
         }
     }
 
     private func requestAuthorizationIfNeeded(center: UNUserNotificationCenter) {
         guard !authorizationRequested else { return }
         authorizationRequested = true
-        center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
-            if let error {
-                DiagnosticLogger.app.error("UNUserNotificationCenter authorization error: \(error.localizedDescription)")
-            } else {
+        Task {
+            do {
+                let granted = try await center.requestAuthorization(options: [.alert, .sound, .badge])
                 DiagnosticLogger.app.info("macOS notification authorization granted=\(granted)")
+            } catch {
+                DiagnosticLogger.app.error("UNUserNotificationCenter authorization error: \(error.localizedDescription)")
             }
         }
     }

@@ -326,8 +326,9 @@ internal sealed class AgentHookService : IDisposable
         var activated = ForceActivateWindow(hwnd);
         if (!activated) return (false, "window_activation_failed");
 
-        // Small settle delay so target window receives focus before SendInput.
-        System.Threading.Thread.Sleep(60);
+        // Allow Electron / Chromium desktop apps (DeepSeek Harness, Antigravity, Cursor, Codex)
+        // enough time to settle foreground focus before injecting text and Return.
+        System.Threading.Thread.Sleep(120);
 
         var hwndVal = unchecked((ulong)hwnd.ToInt64());
         var ptr = Marshal.StringToCoTaskMemUTF8(text);
@@ -347,7 +348,7 @@ internal sealed class AgentHookService : IDisposable
 
         if (reply.Submit)
         {
-            System.Threading.Thread.Sleep(55);
+            System.Threading.Thread.Sleep(150);
             try
             {
                 WinMediaBridge.dp_win_inject_key(hwndVal, MacKeyReturn, 1, 0, 0);

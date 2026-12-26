@@ -154,11 +154,14 @@ done
 
 VALID_CODESIGN_IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
 ALL_CODESIGN_IDENTITIES="$(security find-identity -p codesigning 2>/dev/null || true)"
+LEGACY_LOCAL_SIGN_IDENTITY="DingPin Local Dev"
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   SIGN_IDENTITY="$CODESIGN_IDENTITY"
 elif [[ -z "${CI:-}" ]]; then
   if grep -Fq "\"$DEFAULT_LOCAL_SIGN_IDENTITY\"" <<<"$VALID_CODESIGN_IDENTITIES"; then
     SIGN_IDENTITY="$DEFAULT_LOCAL_SIGN_IDENTITY"
+  elif grep -Fq "\"$LEGACY_LOCAL_SIGN_IDENTITY\"" <<<"$VALID_CODESIGN_IDENTITIES"; then
+    SIGN_IDENTITY="$LEGACY_LOCAL_SIGN_IDENTITY"
   else
     if [[ "$CONFIG" == "debug" ]] && grep -Fq "\"$DEFAULT_LOCAL_SIGN_IDENTITY\"" <<<"$ALL_CODESIGN_IDENTITIES"; then
       echo "[bundle_app] WARNING: Certificate '$DEFAULT_LOCAL_SIGN_IDENTITY' exists in Keychain but is not trusted for Code Signing (set Trust -> Code Signing -> Always Trust in Keychain Access). Falling back to ad-hoc '-'." >&2

@@ -133,6 +133,7 @@ public sealed partial class RemoteHostController : IDisposable
             _paused);
     }
     public bool IsClientConnected { get; private set; }
+    public bool IsMobileClientBackgrounded { get; private set; }
     public bool IsPrivacyCurtainActive { get; private set; }
     public ushort BoundPort { get; private set; }
     public string PairingFingerprint { get; private set; } = string.Empty;
@@ -304,6 +305,7 @@ public sealed partial class RemoteHostController : IDisposable
         lock (_targetGate)
         {
             IsClientConnected = false;
+            IsMobileClientBackgrounded = false;
             _remoteDevice = "";
             RefreshAccessStateSnapshot();
         }
@@ -497,6 +499,7 @@ public sealed partial class RemoteHostController : IDisposable
                 _requestedLongEdge = 0;
                 RecomputeAdaptiveStreamTargets();
                 IsClientConnected = true;
+                IsMobileClientBackgrounded = false;
                 RefreshAccessStateSnapshot();
             }
             ApplyEffectiveKeepAwake();
@@ -514,6 +517,7 @@ public sealed partial class RemoteHostController : IDisposable
             lock (_targetGate)
             {
                 IsClientConnected = false;
+                IsMobileClientBackgrounded = false;
                 _remoteDevice = "";
                 _pendingBundleAfterUnlock = null;
                 _pendingWindowIdAfterUnlock = null;
@@ -917,6 +921,37 @@ public sealed partial class RemoteHostController : IDisposable
 
             case "request_agent_hooks_feed":
                 PushAgentHooksFeed();
+                break;
+
+            case "mobile_presence":
+                try
+                {
+                    using var doc = JsonDocument.Parse(payloadJson);
+                    if (doc.RootElement.TryGetProperty("background", out var bgEl) &&
+                        (bgEl.ValueKind == JsonValueKind.True || bgEl.ValueKind == JsonValueKind.False))
+                    {
+                        IsMobileClientBackgrounded = bgEl.GetBoolean();
+                    }
+                }
+                catch { }
+                break;
+
+            case "agent_voice_transcribe":
+                try
+                {
+                    var reqId = string.Empty;
+                    using var doc = JsonDocument.Parse(payloadJson);
+                    if (doc.RootElement.TryGetProperty("request_id", out var ridEl))
+                        reqId = ridEl.GetString() ?? string.Empty;
+                    _bridge?.SendDingPinExt("agent_voice_transcribe_result", JsonSerializer.Serialize(new
+                    {
+                        request_id = reqId,
+                        ok = false,
+                        text = "",
+                        error = "host_speech_unavailable"
+                    }));
+                }
+                catch { }
                 break;
 
             case "agent_voice_reply":

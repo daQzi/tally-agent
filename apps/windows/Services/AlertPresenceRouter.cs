@@ -32,7 +32,11 @@ internal static class AlertPresenceRouter
             return new AlertRoutingDecision(true, true, allowRemote, externalPushConfigured);
 
         if (snapshot.IsTargetWindowFocused)
+        {
+            if (snapshot.AlwaysExternalPush)
+                return new AlertRoutingDecision(false, false, allowRemote, externalPushConfigured);
             return AlertRoutingDecision.Silent;
+        }
 
         return new AlertRoutingDecision(true, true, false, externalPushConfigured && snapshot.AlwaysExternalPush);
     }

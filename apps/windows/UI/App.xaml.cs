@@ -109,7 +109,8 @@ public partial class App : System.Windows.Application
         });
         _agentHooks.MobileAlertTriggered += ev =>
         {
-            if (_remoteHost?.IsClientConnected == true) return;
+            var mobileForegroundConnected = _remoteHost?.IsClientConnected == true && !_remoteHost.IsMobileClientBackgrounded;
+            if (mobileForegroundConnected) return;
             if (_cloudAccount == null || !_cloudAccount.IsFeatureEnabled || !_cloudAccount.IsAuthenticated) return;
             var hide = _settings.Current.HideNotificationDetails;
             var phase = ev.Phase == AgentHookPhase.Failed

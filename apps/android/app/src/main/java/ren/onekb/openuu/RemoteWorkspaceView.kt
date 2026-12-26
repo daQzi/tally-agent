@@ -1330,6 +1330,8 @@ fun RemoteWorkspaceView(
             onKeyCombo = { code, mods -> viewModel.sendKeyTap(code, mods, false) },
             onQuickCommand = { cmd -> viewModel.sendQuickCommand(cmd) },
             onCommitText = { text -> viewModel.commitImeText(text) },
+            isHostVoiceAvailable = viewModel.isConnectedToHostForVoice,
+            onHostVoiceTranscribe = { wav, cb -> viewModel.requestHostVoiceTranscription(wavBytes = wav, onResult = cb) },
             onPasteClipboard = { viewModel.pushClipboardTextToHost() },
             onDismissKeyboard = {
                 imeRequested = false

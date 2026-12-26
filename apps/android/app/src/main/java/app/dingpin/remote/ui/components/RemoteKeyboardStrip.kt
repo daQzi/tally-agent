@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
 import androidx.compose.material3.Icon
@@ -82,6 +83,8 @@ fun RemoteKeyboardStrip(
     onKeyCombo: (Int, Int) -> Unit = { _, _ -> },
     onQuickCommand: (String) -> Unit = {},
     onCommitText: (String) -> Unit = {},
+    isHostVoiceAvailable: Boolean = false,
+    onHostVoiceTranscribe: ((ByteArray, (Boolean, String, String) -> Unit) -> Unit)? = null,
     onPasteClipboard: () -> Unit,
     onDismissKeyboard: () -> Unit,
     modifier: Modifier = Modifier
@@ -90,6 +93,8 @@ fun RemoteKeyboardStrip(
     val context = LocalContext.current
     var showMoreShortcuts by rememberSaveable { mutableStateOf(false) }
     var showVoiceBar by rememberSaveable { mutableStateOf(false) }
+    var voiceHoldMode by rememberSaveable { mutableStateOf(true) }
+    var voiceCancelZone by remember { mutableStateOf(false) }
     var voiceDraft by rememberSaveable { mutableStateOf("") }
     val draftFocusRequester = remember { FocusRequester() }
 
@@ -104,6 +109,7 @@ fun RemoteKeyboardStrip(
 
     fun focusVoiceBarForIme(message: String? = null) {
         showVoiceBar = true
+        voiceHoldMode = false
         voiceEngine.showFallbackGuidance(message ?: "请直接点击键盘上的麦克风键语音输入")
         runCatching { draftFocusRequester.requestFocus() }
         keyboardController?.show()
@@ -112,9 +118,31 @@ fun RemoteKeyboardStrip(
     fun startVoiceFlow() {
         showVoiceBar = true
         voiceEngine.clearError()
+        voiceBaseDraft = voiceDraft
+        if (isHostVoiceAvailable && onHostVoiceTranscribe != null) {
+            voiceEngine.startHostAssistedRecording(
+                onAudioReady = { wavBytes ->
+                    onHostVoiceTranscribe(wavBytes) { ok, text, err ->
+                        if (ok && text.isNotBlank()) {
+                            val prefix = voiceBaseDraft.trim()
+                            voiceDraft = if (prefix.isEmpty()) text else "$prefix $text"
+                            voiceHoldMode = false
+                            voiceEngine.markHostTranscriptionFinished(null)
+                        } else {
+                            val hint = when (err) {
+                                "host_speech_permission_denied" -> "请在 Mac「系统设置 → 语音识别」授权 Tally，或点键盘麦克风输入"
+                                else -> "端侧转写暂不可用，请点击键盘麦克风语音输入"
+                            }
+                            voiceEngine.markHostTranscriptionFinished(hint)
+                        }
+                    }
+                },
+                onError = { focusVoiceBarForIme(it) }
+            )
+            return
+        }
         when (voiceEngine.detectCapability()) {
             VoiceEngineCapability.IN_APP_STREAMING -> {
-                voiceBaseDraft = voiceDraft
                 voiceEngine.startStreaming(
                     onPartial = { partial ->
                         val prefix = voiceBaseDraft.trim()
@@ -123,6 +151,7 @@ fun RemoteKeyboardStrip(
                     onFinal = { finalText ->
                         val prefix = voiceBaseDraft.trim()
                         voiceDraft = if (prefix.isEmpty()) finalText else "$prefix $finalText"
+                        voiceHoldMode = false
                     },
                     onFallbackToIntent = { focusVoiceBarForIme() }
                 )
@@ -135,7 +164,9 @@ fun RemoteKeyboardStrip(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            startVoiceFlow()
+            showVoiceBar = true
+            voiceHoldMode = true
+            voiceEngine.clearError()
         } else {
             voiceEngine.showPermissionDenied(L10n.t("mobile.agent.voice_perm_denied"))
         }
@@ -209,6 +240,14 @@ fun RemoteKeyboardStrip(
             }
 
             if (showVoiceBar && !isSecureField) {
+                WeChatVoiceRecordingHud(
+                    isListening = voiceState.isListening,
+                    isTranscribing = voiceState.isTranscribing,
+                    isCancelZone = voiceCancelZone,
+                    rmsLevel = voiceState.rmsLevel,
+                    partialText = voiceState.partialText,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -219,67 +258,90 @@ fun RemoteKeyboardStrip(
                     Surface(
                         onClick = {
                             if (voiceState.isListening) {
-                                voiceEngine.finishListening()
-                            } else if (voiceEngine.hasAudioPermission()) {
-                                startVoiceFlow()
+                                voiceEngine.cancel()
+                            }
+                            voiceHoldMode = !voiceHoldMode
+                            if (!voiceHoldMode) {
+                                runCatching { draftFocusRequester.requestFocus() }
+                                keyboardController?.show()
                             } else {
-                                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                keyboardController?.hide()
                             }
                         },
                         shape = RoundedCornerShape(8.dp),
-                        color = if (voiceState.isListening) colors.vermilion else colors.recessed
+                        color = colors.recessed
                     ) {
                         Box(
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(34.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (voiceState.isListening) Icons.Rounded.Close else Icons.Rounded.Mic,
+                                imageVector = if (voiceHoldMode) Icons.Rounded.Keyboard else Icons.Rounded.Mic,
                                 contentDescription = tr("mobile.remote.voice"),
-                                tint = if (voiceState.isListening) Color.White else colors.ink,
+                                tint = colors.ink,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(32.dp)
-                            .background(colors.recessed, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (voiceDraft.isEmpty()) {
-                            Text(
-                                text = if (voiceState.isListening) tr("mobile.agent.voice_listening")
-                                else tr("ws.ime_placeholder"),
-                                color = colors.muted,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                    if (voiceHoldMode) {
+                        WeChatHoldToTalkButton(
+                            isListening = voiceState.isListening,
+                            isTranscribing = voiceState.isTranscribing,
+                            isCancelZone = voiceCancelZone,
+                            hasPermission = voiceEngine.hasAudioPermission(),
+                            height = 34.dp,
+                            modifier = Modifier.weight(1f),
+                            onCancelZoneChanged = { voiceCancelZone = it },
+                            onRequestPermission = {
+                                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            },
+                            onStartRecording = { startVoiceFlow() },
+                            onFinishRecording = { voiceEngine.finishListening() },
+                            onCancelRecording = {
+                                voiceEngine.cancel()
+                                voiceDraft = voiceBaseDraft
+                            }
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .background(colors.recessed, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (voiceDraft.isEmpty()) {
+                                Text(
+                                    text = tr("ws.ime_placeholder"),
+                                    color = colors.muted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = voiceDraft,
+                                onValueChange = { voiceDraft = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = colors.ink, fontSize = 12.5.sp),
+                                cursorBrush = SolidColor(colors.azure),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = {
+                                    if (voiceState.isListening) voiceEngine.finishListening()
+                                    if (voiceDraft.isNotEmpty()) {
+                                        onCommitText(voiceDraft)
+                                        voiceDraft = ""
+                                    } else {
+                                        onKeyTap(MacKeyCodes.RETURN)
+                                    }
+                                }),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(draftFocusRequester)
                             )
                         }
-                        BasicTextField(
-                            value = voiceDraft,
-                            onValueChange = { voiceDraft = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = colors.ink, fontSize = 12.5.sp),
-                            cursorBrush = SolidColor(colors.azure),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = {
-                                if (voiceState.isListening) voiceEngine.finishListening()
-                                if (voiceDraft.isNotEmpty()) {
-                                    onCommitText(voiceDraft)
-                                    voiceDraft = ""
-                                } else {
-                                    onKeyTap(MacKeyCodes.RETURN)
-                                }
-                            }),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(draftFocusRequester)
-                        )
                     }
 
                     Surface(
@@ -300,7 +362,7 @@ fun RemoteKeyboardStrip(
                             color = colors.ctaInk,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                         )
                     }
                 }
@@ -338,9 +400,9 @@ fun RemoteKeyboardStrip(
                         onClick = {
                             if (!showVoiceBar) {
                                 showVoiceBar = true
-                                if (voiceEngine.hasAudioPermission()) {
-                                    startVoiceFlow()
-                                } else {
+                                voiceHoldMode = true
+                                keyboardController?.hide()
+                                if (!voiceEngine.hasAudioPermission()) {
                                     audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 }
                             } else if (voiceState.isListening) {
