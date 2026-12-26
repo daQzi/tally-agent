@@ -73,16 +73,16 @@ public sealed class LaunchCamera : FrameworkElement
         dc.PushTransform(new TranslateTransform(offsetX, offsetY));
         dc.PushTransform(new ScaleTransform(scale, scale));
 
-        // 1. Deep anodized midnight-slate chassis
+        // 1. Deep anodized Flight Deck midnight-slate chassis
         var chassisBrush = new LinearGradientBrush
         {
             StartPoint = new Point(0.5, 0),
             EndPoint = new Point(0.5, 1),
             GradientStops = new GradientStopCollection
             {
-                new(Color.FromRgb(45, 56, 73), 0.0),
-                new(Color.FromRgb(24, 32, 45), 0.52),
-                new(Color.FromRgb(14, 19, 28), 1.0)
+                new(Color.FromRgb(45, 53, 74), 0.0),
+                new(Color.FromRgb(26, 30, 45), 0.48),
+                new(Color.FromRgb(14, 17, 26), 1.0)
             }
         };
         var rimPen = new Pen(new LinearGradientBrush
@@ -91,9 +91,9 @@ public sealed class LaunchCamera : FrameworkElement
             EndPoint = new Point(0.5, 1),
             GradientStops = new GradientStopCollection
             {
-                new(Color.FromArgb(62, 255, 255, 255), 0.0),
+                new(Color.FromArgb(66, 255, 255, 255), 0.0),
                 new(Color.FromArgb(12, 255, 255, 255), 0.5),
-                new(Color.FromArgb(115, 0, 0, 0), 1.0)
+                new(Color.FromArgb(122, 0, 0, 0), 1.0)
             }
         }, 3.5);
         dc.DrawRoundedRectangle(chassisBrush, rimPen, new Rect(2, 2, 508, 508), 112, 112);
@@ -115,7 +115,7 @@ public sealed class LaunchCamera : FrameworkElement
         };
         StrokeTrack(silverBrush, 23);
 
-        // 3. Recessed workbench window interior
+        // 3. Recessed Flight Deck workbench window interior
         var innerRect = new Rect(77, 77, 358, 358);
         var innerBrush = new LinearGradientBrush
         {
@@ -123,9 +123,9 @@ public sealed class LaunchCamera : FrameworkElement
             EndPoint = new Point(0.5, 1),
             GradientStops = new GradientStopCollection
             {
-                new(Color.FromRgb(37, 46, 60), 0.0),
-                new(Color.FromRgb(27, 34, 45), 0.5),
-                new(Color.FromRgb(21, 27, 37), 1.0)
+                new(Color.FromRgb(38, 36, 54), 0.0),
+                new(Color.FromRgb(27, 29, 40), 0.45),
+                new(Color.FromRgb(20, 22, 31), 1.0)
             }
         };
         dc.DrawRoundedRectangle(innerBrush, null, innerRect, 47, 47);
@@ -134,12 +134,12 @@ public sealed class LaunchCamera : FrameworkElement
         dc.PushClip(innerClip);
 
         var topBarY = innerRect.Top + innerRect.Height * 0.285;
-        var sidebarX = innerRect.Left + innerRect.Width * 0.255;
+        var sidebarX = innerRect.Left + innerRect.Width * 0.245;
 
         // Animated engraved workbench split grooves
         var hWidth = innerRect.Width * grooveSweep;
         var vHeight = (innerRect.Bottom - topBarY) * grooveSweep;
-        var grooveBrush = new SolidColorBrush(Color.FromRgb(8, 11, 18));
+        var grooveBrush = new SolidColorBrush(Color.FromRgb(8, 10, 18));
         var hiBrush = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255));
         if (hWidth > 0.5)
         {
@@ -150,6 +150,32 @@ public sealed class LaunchCamera : FrameworkElement
         {
             dc.DrawRectangle(grooveBrush, null, new Rect(sidebarX - 2, topBarY, 4, vHeight));
             dc.DrawRectangle(hiBrush, null, new Rect(sidebarX + 2, topBarY + 1.5, 1.5, vHeight));
+        }
+        if (grooveSweep > 0.02)
+        {
+            var paneCx = (sidebarX + innerRect.Right) / 2.0 - 4.0;
+            var paneCy = (topBarY + innerRect.Bottom) / 2.0;
+            var chevron = new StreamGeometry();
+            using (var g = chevron.Open())
+            {
+                g.BeginFigure(new Point(paneCx - 65, paneCy - 40), false, false);
+                g.LineTo(new Point(paneCx - 17, paneCy), true, true);
+                g.LineTo(new Point(paneCx - 65, paneCy + 40), true, true);
+            }
+            chevron.Freeze();
+            var chevronBrush = new LinearGradientBrush(Color.FromRgb(245, 247, 252), Color.FromRgb(182, 192, 212), new Point(0.5, 0), new Point(0.5, 1));
+            var violetBrush = new LinearGradientBrush(Color.FromRgb(168, 155, 255), Color.FromRgb(133, 113, 245), new Point(0.5, 0), new Point(0.5, 1));
+            var shadowPen = new Pen(new SolidColorBrush(Color.FromArgb(115, 0, 0, 0)), 21) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
+            var chevronPen = new Pen(chevronBrush, 21) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
+            var cursorPen = new Pen(violetBrush, 21) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            dc.PushOpacity(grooveSweep);
+            dc.PushTransform(new TranslateTransform(0, 3));
+            dc.DrawGeometry(null, shadowPen, chevron);
+            dc.DrawLine(shadowPen, new Point(paneCx + 1, paneCy + 40), new Point(paneCx + 65, paneCy + 40));
+            dc.Pop();
+            dc.DrawGeometry(null, chevronPen, chevron);
+            dc.DrawLine(cursorPen, new Point(paneCx + 1, paneCy + 40), new Point(paneCx + 65, paneCy + 40));
+            dc.Pop();
         }
         dc.DrawRoundedRectangle(null, new Pen(new SolidColorBrush(Color.FromArgb(190, 0, 0, 0)), 5), innerRect, 47, 47);
         dc.Pop();

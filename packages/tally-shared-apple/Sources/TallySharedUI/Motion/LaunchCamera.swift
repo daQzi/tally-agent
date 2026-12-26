@@ -94,11 +94,11 @@ public struct LaunchCamera: View, Animatable {
             let canvasRect = CGRect(x: 0, y: 0, width: 512, height: 512)
             let outerShape = Path(roundedRect: canvasRect, cornerRadius: 114, style: .continuous)
 
-            // 1. Deep anodized midnight-slate chassis
+            // 1. Deep anodized Flight Deck midnight-slate chassis
             let bodyGradient = Gradient(colors: [
-                Color(red: 0.175, green: 0.220, blue: 0.285),
-                Color(red: 0.095, green: 0.125, blue: 0.175),
-                Color(red: 0.055, green: 0.075, blue: 0.110),
+                Color(red: 0.176, green: 0.208, blue: 0.290),
+                Color(red: 0.102, green: 0.118, blue: 0.176),
+                Color(red: 0.055, green: 0.067, blue: 0.102),
             ])
             ctx.fill(
                 outerShape,
@@ -107,8 +107,8 @@ public struct LaunchCamera: View, Animatable {
             ctx.fill(
                 outerShape,
                 with: .radialGradient(
-                    Gradient(colors: [.white.opacity(0.08), .clear]),
-                    center: CGPoint(x: 190, y: 90),
+                    Gradient(colors: [Color(red: 0.557, green: 0.486, blue: 0.973).opacity(0.18), .clear]),
+                    center: CGPoint(x: 180, y: 82),
                     startRadius: 20,
                     endRadius: 340
                 )
@@ -117,7 +117,7 @@ public struct LaunchCamera: View, Animatable {
             ctx.stroke(
                 rimPath,
                 with: .linearGradient(
-                    Gradient(colors: [.white.opacity(0.24), .white.opacity(0.04), .black.opacity(0.45)]),
+                    Gradient(colors: [.white.opacity(0.26), .white.opacity(0.04), .black.opacity(0.48)]),
                     startPoint: CGPoint(x: 256, y: 0),
                     endPoint: CGPoint(x: 256, y: 512)
                 ),
@@ -142,14 +142,14 @@ public struct LaunchCamera: View, Animatable {
                 endPoint: CGPoint(x: bezelRect.maxX, y: bezelRect.maxY)
             ), style: StrokeStyle(lineWidth: 23, lineCap: .round))
 
-            // 3. Recessed workbench window interior
+            // 3. Recessed Flight Deck workbench window interior
             let innerRect = bezelRect.insetBy(dx: 23, dy: 23)
             let innerPath = Path(roundedRect: innerRect, cornerRadius: 47)
 
             let windowGradient = Gradient(colors: [
-                Color(red: 0.145, green: 0.180, blue: 0.235),
-                Color(red: 0.105, green: 0.132, blue: 0.176),
-                Color(red: 0.082, green: 0.106, blue: 0.145),
+                Color(red: 0.149, green: 0.141, blue: 0.212),
+                Color(red: 0.106, green: 0.114, blue: 0.157),
+                Color(red: 0.078, green: 0.086, blue: 0.122),
             ])
             ctx.fill(
                 innerPath,
@@ -164,7 +164,7 @@ public struct LaunchCamera: View, Animatable {
             innerCtx.clip(to: innerPath)
 
             let topBarY = innerRect.minY + innerRect.height * 0.285
-            let sidebarX = innerRect.minX + innerRect.width * 0.255
+            let sidebarX = innerRect.minX + innerRect.width * 0.245
 
             innerCtx.fill(
                 Path(CGRect(x: innerRect.minX, y: innerRect.minY, width: innerRect.width, height: topBarY - innerRect.minY)),
@@ -183,7 +183,7 @@ public struct LaunchCamera: View, Animatable {
             if hWidth > 0.5 {
                 innerCtx.fill(
                     Path(CGRect(x: innerRect.minX, y: topBarY - grooveW / 2, width: hWidth, height: grooveW)),
-                    with: .color(Color(red: 0.03, green: 0.045, blue: 0.07))
+                    with: .color(Color(red: 0.031, green: 0.039, blue: 0.071))
                 )
                 innerCtx.fill(
                     Path(CGRect(x: innerRect.minX, y: topBarY + grooveW / 2, width: hWidth, height: hiW)),
@@ -193,11 +193,54 @@ public struct LaunchCamera: View, Animatable {
             if vHeight > 0.5 {
                 innerCtx.fill(
                     Path(CGRect(x: sidebarX - grooveW / 2, y: topBarY, width: grooveW, height: vHeight)),
-                    with: .color(Color(red: 0.03, green: 0.045, blue: 0.07))
+                    with: .color(Color(red: 0.031, green: 0.039, blue: 0.071))
                 )
                 innerCtx.fill(
                     Path(CGRect(x: sidebarX + grooveW / 2, y: topBarY + hiW, width: hiW, height: vHeight)),
                     with: .color(.white.opacity(0.09))
+                )
+            }
+
+            // Machined `>_` terminal command prompt revealed with the workbench grooves
+            if grooveSweep > 0.02 {
+                let paneCenterX = (sidebarX + innerRect.maxX) / 2 - 4
+                let paneCenterY = (topBarY + innerRect.maxY) / 2
+                var promptCtx = innerCtx
+                promptCtx.opacity *= Double(grooveSweep)
+                let style = StrokeStyle(lineWidth: 21, lineCap: .round, lineJoin: .round)
+                var chevron = Path()
+                chevron.move(to: CGPoint(x: paneCenterX - 65, y: paneCenterY - 40))
+                chevron.addLine(to: CGPoint(x: paneCenterX - 17, y: paneCenterY))
+                chevron.addLine(to: CGPoint(x: paneCenterX - 65, y: paneCenterY + 40))
+                var cursor = Path()
+                cursor.move(to: CGPoint(x: paneCenterX + 1, y: paneCenterY + 40))
+                cursor.addLine(to: CGPoint(x: paneCenterX + 65, y: paneCenterY + 40))
+                let shadowOffset = CGAffineTransform(translationX: 0, y: 3)
+                promptCtx.stroke(chevron.applying(shadowOffset), with: .color(.black.opacity(0.45)), style: style)
+                promptCtx.stroke(cursor.applying(shadowOffset), with: .color(.black.opacity(0.45)), style: style)
+                promptCtx.stroke(
+                    chevron,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color(red: 0.961, green: 0.969, blue: 0.988),
+                            Color(red: 0.714, green: 0.753, blue: 0.831),
+                        ]),
+                        startPoint: CGPoint(x: paneCenterX, y: paneCenterY - 48),
+                        endPoint: CGPoint(x: paneCenterX, y: paneCenterY + 48)
+                    ),
+                    style: style
+                )
+                promptCtx.stroke(
+                    cursor,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color(red: 0.659, green: 0.608, blue: 1.000),
+                            Color(red: 0.522, green: 0.443, blue: 0.961),
+                        ]),
+                        startPoint: CGPoint(x: paneCenterX, y: paneCenterY + 26),
+                        endPoint: CGPoint(x: paneCenterX, y: paneCenterY + 56)
+                    ),
+                    style: style
                 )
             }
 

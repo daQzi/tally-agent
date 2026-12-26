@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
@@ -74,13 +75,13 @@ internal fun LaunchCamera(modifier: Modifier, progress: () -> Float) {
 
         translate(offsetX, offsetY) {
             scale(scaleFactor, Offset.Zero) {
-                // 1. Deep anodized midnight-slate chassis
+                // 1. Deep anodized Flight Deck midnight-slate chassis
                 drawRoundRect(
                     brush = Brush.verticalGradient(
                         listOf(
-                            Color(0xFF2D3849),
-                            Color(0xFF18202D),
-                            Color(0xFF0E131C),
+                            Color(0xFF2D354A),
+                            Color(0xFF1A1E2D),
+                            Color(0xFF0E111A),
                         ),
                         startY = 0f,
                         endY = 512f,
@@ -93,9 +94,9 @@ internal fun LaunchCamera(modifier: Modifier, progress: () -> Float) {
                 drawRoundRect(
                     brush = Brush.verticalGradient(
                         listOf(
-                            Color.White.copy(alpha = 0.24f),
+                            Color.White.copy(alpha = 0.26f),
                             Color.White.copy(alpha = 0.04f),
-                            Color.Black.copy(alpha = 0.45f),
+                            Color.Black.copy(alpha = 0.48f),
                         ),
                         startY = 0f,
                         endY = 512f,
@@ -126,7 +127,7 @@ internal fun LaunchCamera(modifier: Modifier, progress: () -> Float) {
                     alpha = alpha,
                 )
 
-                // 3. Recessed workbench window interior
+                // 3. Recessed Flight Deck workbench window interior
                 val innerLeft = 77f
                 val innerTop = 77f
                 val innerSize = 358f
@@ -136,9 +137,9 @@ internal fun LaunchCamera(modifier: Modifier, progress: () -> Float) {
                 drawRoundRect(
                     brush = Brush.verticalGradient(
                         listOf(
-                            Color(0xFF252E3C),
-                            Color(0xFF1B222D),
-                            Color(0xFF151B25),
+                            Color(0xFF262436),
+                            Color(0xFF1B1D28),
+                            Color(0xFF14161F),
                         ),
                         startY = innerTop,
                         endY = innerBottom,
@@ -150,7 +151,7 @@ internal fun LaunchCamera(modifier: Modifier, progress: () -> Float) {
                 )
 
                 val topBarY = innerTop + innerSize * 0.285f
-                val sidebarX = innerLeft + innerSize * 0.255f
+                val sidebarX = innerLeft + innerSize * 0.245f
                 val innerClip = Path().apply {
                     addRoundRect(
                         RoundRect(
@@ -162,7 +163,7 @@ internal fun LaunchCamera(modifier: Modifier, progress: () -> Float) {
                 clipPath(innerClip) {
                     val hWidth = innerSize * grooveSweep
                     val vHeight = (innerBottom - topBarY) * grooveSweep
-                    val groove = Color(0xFF080B12)
+                    val groove = Color(0xFF080A12)
                     val hi = Color.White.copy(alpha = 0.11f)
                     if (hWidth > 0.5f) {
                         drawRect(groove, Offset(innerLeft, topBarY - 2f), Size(hWidth, 4f), alpha = alpha)
@@ -171,6 +172,53 @@ internal fun LaunchCamera(modifier: Modifier, progress: () -> Float) {
                     if (vHeight > 0.5f) {
                         drawRect(groove, Offset(sidebarX - 2f, topBarY), Size(4f, vHeight), alpha = alpha)
                         drawRect(hi, Offset(sidebarX + 2f, topBarY + 1.5f), Size(1.5f, vHeight), alpha = alpha)
+                    }
+                    if (grooveSweep > 0.02f) {
+                        val paneCx = (sidebarX + innerRight) / 2f - 4f
+                        val paneCy = (topBarY + innerBottom) / 2f
+                        val promptAlpha = alpha * grooveSweep
+                        val chevronPath = Path().apply {
+                            moveTo(paneCx - 65f, paneCy - 40f)
+                            lineTo(paneCx - 17f, paneCy)
+                            lineTo(paneCx - 65f, paneCy + 40f)
+                        }
+                        val chevronShadow = Path().apply {
+                            moveTo(paneCx - 65f, paneCy - 37f)
+                            lineTo(paneCx - 17f, paneCy + 3f)
+                            lineTo(paneCx - 65f, paneCy + 43f)
+                        }
+                        val promptStroke = Stroke(width = 21f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        drawPath(chevronShadow, Color.Black.copy(alpha = 0.45f), alpha = promptAlpha, style = promptStroke)
+                        drawLine(
+                            color = Color.Black.copy(alpha = 0.45f),
+                            start = Offset(paneCx + 1f, paneCy + 43f),
+                            end = Offset(paneCx + 65f, paneCy + 43f),
+                            strokeWidth = 21f,
+                            cap = StrokeCap.Round,
+                            alpha = promptAlpha,
+                        )
+                        drawPath(
+                            path = chevronPath,
+                            brush = Brush.verticalGradient(
+                                listOf(Color(0xFFF5F7FC), Color(0xFFB6C0D4)),
+                                startY = paneCy - 48f,
+                                endY = paneCy + 48f,
+                            ),
+                            alpha = promptAlpha,
+                            style = promptStroke,
+                        )
+                        drawLine(
+                            brush = Brush.verticalGradient(
+                                listOf(Color(0xFFA89BFF), Color(0xFF8571F5)),
+                                startY = paneCy + 26f,
+                                endY = paneCy + 56f,
+                            ),
+                            start = Offset(paneCx + 1f, paneCy + 40f),
+                            end = Offset(paneCx + 65f, paneCy + 40f),
+                            strokeWidth = 21f,
+                            cap = StrokeCap.Round,
+                            alpha = promptAlpha,
+                        )
                     }
                     drawRoundRect(
                         color = Color.Black.copy(alpha = 0.75f),

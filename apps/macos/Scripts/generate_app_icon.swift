@@ -10,9 +10,9 @@ private let root = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .deletingLastPathComponent()
 
-/// Pure vector "Tally Window" (哨灯视窗) brand mark:
-/// Deep anodized slate chassis, precision brushed-silver window bezel,
-/// engraved workbench split lines, and a single luminous signal-red tally lamp.
+/// Pure vector "Tally Agent" (哨灯视窗 · 终端工作台) brand mark:
+/// Deep Flight Deck midnight-slate chassis, precision brushed-silver window bezel,
+/// engraved workbench split lines, machined `>_` prompt glyph, and a luminous signal-red tally lamp.
 struct TallyWindowMark: View {
     var compact: Bool = false
     var fullBleed: Bool = false
@@ -27,11 +27,11 @@ struct TallyWindowMark: View {
                 ? Path(canvasRect)
                 : Path(roundedRect: canvasRect, cornerRadius: 114, style: .continuous)
 
-            // 1. Deep anodized midnight-slate chassis
+            // 1. Deep anodized Flight Deck midnight-slate chassis
             let bodyGradient = Gradient(colors: [
-                Color(red: 0.175, green: 0.220, blue: 0.285),
-                Color(red: 0.095, green: 0.125, blue: 0.175),
-                Color(red: 0.055, green: 0.075, blue: 0.110),
+                Color(red: 0.176, green: 0.208, blue: 0.290),
+                Color(red: 0.102, green: 0.118, blue: 0.176),
+                Color(red: 0.055, green: 0.067, blue: 0.102),
             ])
             ctx.fill(
                 outerShape,
@@ -42,12 +42,12 @@ struct TallyWindowMark: View {
                 )
             )
 
-            // Subtle radial sheen on chassis
+            // Subtle Flight Deck violet-tinted radial sheen on upper-left chassis
             ctx.fill(
                 outerShape,
                 with: .radialGradient(
-                    Gradient(colors: [.white.opacity(0.08), .clear]),
-                    center: CGPoint(x: 190, y: 90),
+                    Gradient(colors: [Color(red: 0.557, green: 0.486, blue: 0.973).opacity(0.18), .clear]),
+                    center: CGPoint(x: 180, y: 82),
                     startRadius: 20,
                     endRadius: 340
                 )
@@ -60,7 +60,7 @@ struct TallyWindowMark: View {
                 ctx.stroke(
                     rimPath,
                     with: .linearGradient(
-                        Gradient(colors: [.white.opacity(0.24), .white.opacity(0.04), .black.opacity(0.45)]),
+                        Gradient(colors: [.white.opacity(0.26), .white.opacity(0.04), .black.opacity(0.48)]),
                         startPoint: CGPoint(x: 256, y: 0),
                         endPoint: CGPoint(x: 256, y: 512)
                     ),
@@ -108,16 +108,16 @@ struct TallyWindowMark: View {
                 lineWidth: compact ? 3 : 2.5
             )
 
-            // 3. Recessed workbench window interior
+            // 3. Recessed Flight Deck workbench window interior
             let bezelThickness: CGFloat = compact ? 28 : 23
             let innerRect = bezelRect.insetBy(dx: bezelThickness, dy: bezelThickness)
             let innerRadius = max(24, bezelRadius - bezelThickness)
             let innerPath = Path(roundedRect: innerRect, cornerRadius: innerRadius, style: .continuous)
 
             let windowGradient = Gradient(colors: [
-                Color(red: 0.145, green: 0.180, blue: 0.235),
-                Color(red: 0.105, green: 0.132, blue: 0.176),
-                Color(red: 0.082, green: 0.106, blue: 0.145),
+                Color(red: 0.149, green: 0.141, blue: 0.212),
+                Color(red: 0.106, green: 0.114, blue: 0.157),
+                Color(red: 0.078, green: 0.086, blue: 0.122),
             ])
             ctx.fill(
                 innerPath,
@@ -128,13 +128,13 @@ struct TallyWindowMark: View {
                 )
             )
 
-            // Clip engraved workbench layout & ambient lamp spill inside window interior
+            // Clip engraved workbench layout & prompt glyph inside window interior
             var innerCtx = ctx
             innerCtx.clip(to: innerPath)
 
             // Subtle top-bar tint for depth
             let topBarY = innerRect.minY + (compact ? innerRect.height * 0.34 : innerRect.height * 0.285)
-            let sidebarX = innerRect.minX + (compact ? innerRect.width * 0.30 : innerRect.width * 0.255)
+            let sidebarX = innerRect.minX + innerRect.width * 0.245
 
             innerCtx.fill(
                 Path(CGRect(x: innerRect.minX, y: innerRect.minY, width: innerRect.width, height: topBarY - innerRect.minY)),
@@ -150,21 +150,84 @@ struct TallyWindowMark: View {
             let hiW: CGFloat = compact ? 2.5 : 1.5
             innerCtx.fill(
                 Path(CGRect(x: innerRect.minX, y: topBarY - grooveW / 2, width: innerRect.width, height: grooveW)),
-                with: .color(Color(red: 0.03, green: 0.045, blue: 0.07))
+                with: .color(Color(red: 0.031, green: 0.039, blue: 0.071))
             )
             innerCtx.fill(
                 Path(CGRect(x: innerRect.minX, y: topBarY + grooveW / 2, width: innerRect.width, height: hiW)),
                 with: .color(.white.opacity(compact ? 0.16 : 0.11))
             )
 
-            // Engraved vertical sidebar groove
-            innerCtx.fill(
-                Path(CGRect(x: sidebarX - grooveW / 2, y: topBarY, width: grooveW, height: innerRect.maxY - topBarY)),
-                with: .color(Color(red: 0.03, green: 0.045, blue: 0.07))
+            if !compact {
+                // Engraved vertical sidebar groove
+                innerCtx.fill(
+                    Path(CGRect(x: sidebarX - grooveW / 2, y: topBarY, width: grooveW, height: innerRect.maxY - topBarY)),
+                    with: .color(Color(red: 0.031, green: 0.039, blue: 0.071))
+                )
+                innerCtx.fill(
+                    Path(CGRect(x: sidebarX + grooveW / 2, y: topBarY + hiW, width: hiW, height: innerRect.maxY - topBarY)),
+                    with: .color(.white.opacity(0.09))
+                )
+            }
+
+            // Machined `>_` terminal command prompt in primary pane
+            let paneLeft = compact ? innerRect.minX : sidebarX
+            let paneCenterX = (paneLeft + innerRect.maxX) / 2
+            let paneCenterY = (topBarY + innerRect.maxY) / 2
+            let promptScale = innerRect.width / 358.0
+            let strokeW: CGFloat = (compact ? 28.0 : 21.0) * promptScale
+            let strokeStyle = StrokeStyle(lineWidth: strokeW, lineCap: .round, lineJoin: .round)
+
+            var chevron = Path()
+            var cursor = Path()
+            if compact {
+                let cx = paneCenterX - 7 * promptScale
+                let cy = paneCenterY + 6 * promptScale
+                chevron.move(to: CGPoint(x: cx - 85 * promptScale, y: cy - 48 * promptScale))
+                chevron.addLine(to: CGPoint(x: cx - 27 * promptScale, y: cy))
+                chevron.addLine(to: CGPoint(x: cx - 85 * promptScale, y: cy + 48 * promptScale))
+                cursor.move(to: CGPoint(x: cx - 3 * promptScale, y: cy + 48 * promptScale))
+                cursor.addLine(to: CGPoint(x: cx + 85 * promptScale, y: cy + 48 * promptScale))
+            } else {
+                let cx = paneCenterX - 4 * promptScale
+                let cy = paneCenterY
+                chevron.move(to: CGPoint(x: cx - 65 * promptScale, y: cy - 40 * promptScale))
+                chevron.addLine(to: CGPoint(x: cx - 17 * promptScale, y: cy))
+                chevron.addLine(to: CGPoint(x: cx - 65 * promptScale, y: cy + 40 * promptScale))
+                cursor.move(to: CGPoint(x: cx + 1 * promptScale, y: cy + 40 * promptScale))
+                cursor.addLine(to: CGPoint(x: cx + 65 * promptScale, y: cy + 40 * promptScale))
+            }
+
+            // Subtle engraved shadow behind prompt strokes
+            let shadowOffset = CGAffineTransform(translationX: 0, y: 3 * promptScale)
+            innerCtx.stroke(chevron.applying(shadowOffset), with: .color(.black.opacity(0.45)), style: strokeStyle)
+            innerCtx.stroke(cursor.applying(shadowOffset), with: .color(.black.opacity(0.45)), style: strokeStyle)
+
+            let chevronGradient = Gradient(colors: [
+                Color(red: 0.961, green: 0.969, blue: 0.988),
+                Color(red: 0.714, green: 0.753, blue: 0.831),
+            ])
+            innerCtx.stroke(
+                chevron,
+                with: .linearGradient(
+                    chevronGradient,
+                    startPoint: CGPoint(x: paneCenterX, y: paneCenterY - 48 * promptScale),
+                    endPoint: CGPoint(x: paneCenterX, y: paneCenterY + 48 * promptScale)
+                ),
+                style: strokeStyle
             )
-            innerCtx.fill(
-                Path(CGRect(x: sidebarX + grooveW / 2, y: topBarY + hiW, width: hiW, height: innerRect.maxY - topBarY)),
-                with: .color(.white.opacity(compact ? 0.14 : 0.09))
+
+            let violetGradient = Gradient(colors: [
+                Color(red: 0.659, green: 0.608, blue: 1.000),
+                Color(red: 0.522, green: 0.443, blue: 0.961),
+            ])
+            innerCtx.stroke(
+                cursor,
+                with: .linearGradient(
+                    violetGradient,
+                    startPoint: CGPoint(x: paneCenterX, y: paneCenterY + 26 * promptScale),
+                    endPoint: CGPoint(x: paneCenterX, y: paneCenterY + 56 * promptScale)
+                ),
+                style: strokeStyle
             )
 
             // Inner recess border shadow
